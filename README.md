@@ -1,4 +1,9 @@
-# Ectoplasm
+# ![Ectoplasm](assets/spirit-valley.png)
+
+> “That is not dead which can eternal lie,<br>
+> And with strange aeons even death may die.”
+>
+> — H. P. Lovecraft, [*The Nameless City*](https://www.hplovecraft.com/writings/texts/fiction/nc.aspx)
 
 A Game Boy Advance emulator for macOS written in [Blood](https://github.com/anomalyco/blood).
 Play the built-in paddle game or load an external `.gba` file. No external ROMs or BIOS files are included.
