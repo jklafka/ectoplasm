@@ -1,0 +1,111 @@
+namespace gba
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() > 0 && (args[0] == "--replay" || args[0] == "--diff-mgba") {
+        provide { Reference } { return replay(args)? }
+    }
+    let probe = args.len() > 0 && args[0] == "--probe"
+    if probe {
+        if args.len() < 2 || args.len() > 3 {
+            std.sys.Stdio.eprintln("usage: gba --probe ROM [ticks]")
+            return 2
+        }
+        args = args.slice(1, args.len())
+    }
+    if args.len() == 1 && args[0] == "--paddle-rom" {
+        std.sys.Stdio.write_out(paddle())?
+        return 0
+    }
+    if args.len() >= 1 && args.len() <= 2 && args[0] == "--play" {
+        let cart = if args.len() == 1 { paddle() } else { std.sys.Fs.read(args[1])? }
+        if cart.len() < 4 || cart.len() > 0x2000000 {
+            std.sys.Stdio.eprintln("Expected a 4-byte to 32 MiB ROM.")
+            return 2
+        }
+        provide { Window } { return player(cart, if args.len() == 2 { "${args[1]}.blood.sav" } else { "" })? }
+    }
+    if args.len() == 1 && args[0] == "--demo-rom" {
+        std.sys.Stdio.write_out(demo())?
+        return 0
+    }
+    if args.len() > 2 || (args.len() > 0 && args[0].starts_with("-")) {
+        std.sys.Stdio.eprintln("usage: gba --diff-mgba LIB ROM FRAMES:KEYS... | gba [--probe] [ROM [ticks]] | gba --replay ROM FRAMES:KEYS... > frame.ppm  |  gba --play [ROM]  |  gba --demo-rom or --paddle-rom > ROM")
+        return 2
+    }
+    let budget: u64 = if args.len() == 2 { std.num.parse_u64(args[1]) ?? 0 } else { 4000000 }
+    let cart = if args.len() == 0 { demo() } else { std.sys.Fs.read(args[0])? }
+    if budget == 0 || cart.len() < 4 || cart.len() > 0x2000000 {
+        std.sys.Stdio.eprintln("Expected a 4-byte to 32 MiB ROM and a positive tick count.")
+        return 2
+    }
+    let m = boot(move cart)
+    m.trace = probe
+    let ok = run(mut m, budget)
+    if probe || !ok { report(m) }
+    if !ok {
+        std.sys.Stdio.eprintln("Invalid fetch or unsupported instruction at PC ${m.r[15]}")
+        return 1
+    }
+    let control = load(m, 0x04000000, 2)
+    if (control & 7) > 5 {
+        std.sys.Stdio.eprintln("Unsupported display mode. DISPCNT was $control.")
+        return 1
+    }
+    std.sys.Stdio.write_out(frame(m))?
+    0
+}
+
+priv fn hex(value: u64) -> str {
+    let digits = "0123456789abcdef"
+    let out = "0x"
+    for i in 0..8 {
+        let index = (value >> ((7 - i) * 4)) & 15
+        out.push(digits[index..index + 1])
+    }
+    out
+}
+
+priv fn report(m: Machine) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("stereo_samples=${m.sound.frames} peak=${m.sound.peak}")
+    std.sys.Stdio.eprintln("irq_depth=${m.irq_waits.len()} wait_mask=${hex(m.wait_mask)}")
+    let pc = m.r[15]
+    let op = load(m, pc, if m.thumb { 2 } else { 4 })
+    std.sys.Stdio.eprintln("ticks=${m.ticks} pc=${hex(pc)} opcode=${hex(op)} thumb=${m.thumb} halted=${m.halted} cpsr=${hex(cpsr(m))}")
+    std.sys.Stdio.eprintln("DISPCNT=${hex(load(m, 0x04000000, 2))} DISPSTAT=${hex(load(m, 0x04000004, 2))} IE/IF=${hex(load(m, 0x04000200, 4))} IME=${load(m, 0x04000208, 2)} handler=${hex(load(m, 0x03007ffc, 4))}")
+    for i in 0..4 {
+        let dma = 0x040000b0 + 12 * i
+        let obj = 0x07000000 + i * 8
+        std.sys.Stdio.eprintln("dma$i=${hex(load(m,dma+8,4))} dst=${hex(load(m,dma+4,4))} obj=${hex(load(m,obj,4))} ${hex(load(m,obj+4,4))} bg=${hex(load(m,0x04000008+i*2,2))}")
+    }
+    for row in 0..4 {
+        let line = ""
+        for col in 0..4 {
+            let i = row * 4 + col
+            line.push("r$i=${hex(m.r[i])} ")
+        }
+        std.sys.Stdio.eprintln(line)
+    }
+    for i in 0..m.history.len() {
+        let entry = m.history[(m.cursor + i) % m.history.len()]
+        let addr = entry & 0xfffffffe
+        let size: u64 = if (entry & 1) == 1 { 2 } else { 4 }
+        std.sys.Stdio.eprintln("${hex(addr)} ${hex(load(m, addr, size))}")
+    }
+}
+
+priv fn replay_keys(text: str) -> u64 {
+    if text == "-" { return 0 }
+    if text.is_empty() { return 1024 }
+    let result: u64 = 0
+    for key in text.chars() {
+        if key == 't' { result = result | 8 }
+        else if key == 'h' { result = result | 4 }
+        else if key >= 'a' && key <= 'z' {
+            let button = buttons(1 << (key.to_u64() - 97))
+            if button == 0 { return 1024 }
+            result = result | button
+        } else { return 1024 }
+    }
+    result
+}

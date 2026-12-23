@@ -1,0 +1,93 @@
+namespace gba
+
+/// Append an ARM BL to the rectangle routine at word 1. PC reads two words ahead.
+priv fn rectangle_call(mut words: Vec<u64>) {
+    let offset = 0xffffff - words.len()
+    words.push(0xeb000000 | offset)
+}
+
+priv fn scene(mut words: Vec<u64>, erase: bool) {
+    // r8 = color, r10 = x, r11 = y, r12 = width.
+    words.push(if erase { 0xe3a08000 } else { 0xe3a08c7f }) // blue-green
+    words.push(0xe1a0a002)
+    words.push(0xe3a0b090)
+    words.push(0xe3a0c028)
+    rectangle_call(mut words)
+    words.push(if erase { 0xe3a08000 } else { 0xe3a08fff }) // yellow
+    words.push(0xe1a0a003)
+    words.push(0xe1a0b004)
+    words.push(0xe3a0c004)
+    rectangle_call(mut words)
+}
+
+/// An original bare ARM cartridge. Registers 2–6 hold paddle X, ball X/Y and
+/// velocity X/Y. The cartridge owns drawing, input, collisions and serving.
+priv fn paddle() -> Vec<u8> {
+    let words: Vec<u64> = [
+        0xea00000d, // skip rectangle
+        0xe1a0d40b, 0xe04dd20b, // y * (256 - 16)
+        0xe08dd00a, 0xe081d08d, // VRAM + 2 * (y * 240 + x)
+        0xe3a07004, // four rows
+        0xe1a0a00c, // row: reset width
+        0xe0cd80b2, 0xe25aa001, 0x1afffffc, // STRH, SUBS, BNE
+        0xe04dd08c, 0xe28dde1e, // advance 480 bytes minus width * 2
+        0xe2577001, 0x1afffff7, 0xe12fff1e, // next row or BX LR
+
+        0xe3a00301, 0xe3a01406, // IO, VRAM
+        0xe3a08b01, 0xe2888003, 0xe1c080b0, // mode 3, BG2
+        0xe3a08008, 0xe1c080b4, // DISPSTAT VBlank request
+        0xe3a08001, 0xe5c08200, // IE VBlank
+        0xe3a02064, 0xe3a03076, 0xe3a0408a, 0xe3a05000, // initial serve
+        0xe5c08301, // HALT until VBlank
+    ]
+    let loop_start = words.len() - 1
+    scene(mut words, true)
+    let update: Vec<u64> = [
+        0xe5907130, 0xe1e07007, // invert active-low KEYINPUT
+        0xe3170020, 0x12422004, // left
+        0xe3170010, 0x12822004, // right
+        0xe3520000, 0xb3a02000, 0xe35200c8, 0xc3a020c8, // clamp
+        0xe3550000, 0x1a000005, // moving? skip serve
+        0xe2823012, 0xe3a0408a, // center ball above paddle
+        0xe3170009, 0x13a05002, 0x13e06001, // A or Start launches
+        0xea00000f, // draw
+        0xe0833005, 0xe0844006, // advance
+        0xe35300ec, 0x03e05001, // right wall
+        0xe3530000, 0x03a05002, // left wall
+        0xe3540000, 0x03a06002, // ceiling
+        0xe354008c, 0x1a000003, // paddle at y = 144
+        0xe0438002, 0xe2888003, 0xe358002b, 0x33e06001, // overlap
+        0xe354009c, 0xa3a05000, // missed: serve again
+    ]
+    for word in update { words.push(word) }
+    scene(mut words, false)
+    words.push(0xe3a08001)
+    words.push(0xe5c08202) // acknowledge VBlank
+    let back = 0x1000000 + loop_start - words.len() - 2
+    words.push(0xea000000 | back)
+    arm_bytes(words)
+}
+
+test "returning the first serve reverses the vertical velocity" {
+    let m = boot(paddle())
+    assert next_frame(mut m, 1)
+    for _ in 0..10 { assert next_frame(mut m, 32) }
+    for _ in 0..129 { assert next_frame(mut m, 0) }
+    assert m.r[2] == 60 && m.r[3] == 76 && m.r[4] == 140
+    assert next_frame(mut m, 0)
+    assert m.r[4] == 138
+    assert load(m, 0x04000202, 2) == 0
+}
+
+test "paddle serves, moves, misses and relaunches" {
+    let m = boot(paddle())
+    assert next_frame(mut m, 0)
+    assert m.halted && m.r[2] == 100
+    assert pixel(m, 0x403, 100, 144) != 0
+    assert next_frame(mut m, 33)
+    assert m.r[2] == 96 && m.r[5] == 2
+    for _ in 0..150 { assert next_frame(mut m, 16) }
+    assert m.r[2] == 200 && m.r[5] == 0
+    assert next_frame(mut m, 8)
+    assert m.r[5] == 2
+}

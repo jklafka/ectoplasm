@@ -1,0 +1,64 @@
+namespace gba
+
+/// WIN0 and WIN1 use an exclusive endpoint and wrap at the coordinate limit.
+priv fn inside_window(bounds: u64, point: u64) -> bool {
+    let left = bounds >> 8
+    let right = bounds & 255
+    if left <= right { point >= left && point < right } else { point >= left || point < right }
+}
+
+/// Each working dot holds two raw colors and their layer masks. Delay the
+/// effect until the front two visible layers are known.
+priv fn overlay(mut row: Vec<u64>, x: u64, color: u64, layer: u64, translucent: bool) {
+    let old = row[x]
+    if ((old >> 48) & layer) == 0 { return }
+    let under = if layer == 16 && ((old >> 16) & 63) == 16 {
+        (old >> 24) & 0x3fffff
+    } else { old & 0x3fffff }
+    let flag: u64 = if translucent { 0x400000 } else { 0 }
+    row[x] = (old & 0x3f000000000000) | (under << 24) | flag | (layer << 16) | (color & 32767)
+}
+
+priv fn effect(dot: u64, blend: u64, weights: u64, brightness: u64) -> u64 {
+    let color = dot & 32767
+    if ((dot >> 48) & 32) == 0 { return color }
+    let first = ((dot >> 16) & blend & 63) != 0
+    let second = ((dot >> 40) & (blend >> 8) & 63) != 0
+    let alpha = (dot & 0x400000) != 0 && second
+    if !first && !alpha { return color }
+    let mode: u64 = if alpha { 1 } else { (blend >> 6) & 3 }
+    if mode == 0 || (mode == 1 && !second) { return color }
+    let eva = std.num.min(weights & 31, 16)
+    let evb = std.num.min((weights >> 8) & 31, 16)
+    let evy = std.num.min(brightness & 31, 16)
+    let result: u64 = 0
+    for i in 0..3 {
+        let shift = i * 5
+        let a = (color >> shift) & 31
+        let b = (dot >> (24 + shift)) & 31
+        let c = if mode == 1 {
+            std.num.min(31, (a * eva + b * evb) >> 4)
+        } else if mode == 2 {
+            a + (((31 - a) * evy) >> 4)
+        } else { a - ((a * evy) >> 4) }
+        result = result | (c << shift)
+    }
+    result
+}
+
+priv fn windows(m: Machine, control: u64, y: u64, mut row: Vec<u64>) {
+    if (control & 0xe000) == 0 { return }
+    let outside = load(m, 0x0400004a, 2)
+    for x in 0..240 { row[x] = (row[x] & 0x3fffff) | ((outside & 63) << 48) }
+    if (control & 0x9000) == 0x9000 { objects(m, control, 4, y, mut row) }
+    for n in 0..2 {
+        let win = 1 - n
+        if (control & (8192 << win)) == 0 { continue }
+        if !inside_window(load(m, 0x04000044 + 2 * win, 2), y) { continue }
+        let horizontal = load(m, 0x04000040 + 2 * win, 2)
+        let mask = read_byte(m, 0x04000048 + win) & 63
+        for x in 0..240 {
+            if inside_window(horizontal, x) { row[x] = (row[x] & 0x3fffff) | (mask << 48) }
+        }
+    }
+}

@@ -1,0 +1,111 @@
+namespace gba
+
+priv extern service Reference {
+    fn open(path: [u8], rom: [u8]) -> u64 = "gba_reference_open"
+    fn frame(keys: u64, mut out: [u16]) -> u64 = "gba_reference_frame"
+    fn close() = "gba_reference_close"
+}
+
+priv fn replay(args: Vec<str>) -> u8 needs { Reference, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let compare = args[0] == "--diff-mgba"
+    let pos: u64 = if compare { 2 } else { 1 }
+    if args.len() < pos + 2 {
+        std.sys.Stdio.eprintln("usage: gba --replay ROM FRAMES:KEYS ... or gba --diff-mgba /path/to/mgba_libretro.dylib ROM FRAMES:KEYS ...")
+        return 2
+    }
+    let cart = std.sys.Fs.read(args[pos])?
+    if cart.len() < 4 || cart.len() > 0x2000000 { return 2 }
+    let m = boot(move cart)
+    m.trace = true
+    if compare && Reference.open(args[1], m.cart.view_of()) != 1 {
+        std.sys.Stdio.eprintln("Could not load the reference core or cartridge. Use an absolute path to a trusted mGBA libretro library.")
+        return 2
+    }
+    defer { if compare { Reference.close() } }
+    provide { std.mem.Arena } {
+        let expected: [u16] = std.slice.new(38400, 0)
+        session(mut m, args, pos + 1, compare, mut expected)?
+    }
+}
+
+priv fn session(mut m: Machine, args: Vec<str>, start: u64, compare: bool, mut expected: [u16]) -> u8 needs { Reference, std.sys.Stdio } fails { std.sys.IoError } {
+    let number: u64 = 0
+    let mismatches: u64 = 0
+    let last: u64 = 0
+    for i in start..args.len() {
+        let pair = args[i].split(":")
+        if pair.len() != 2 { return 2 }
+        let frames = std.num.parse_u64(pair[0]) ?? 0
+        let keys = replay_keys(pair[1])
+        if frames == 0 || keys > 1023 {
+            std.sys.Stdio.eprintln("Use a positive frame count and wasdjkuith or - for release.")
+            return 2
+        }
+        for _ in 0..frames {
+            number += 1
+            if !next_frame(mut m, keys) {
+                report(m)
+                return 1
+            }
+            if compare {
+                if Reference.frame(keys, mut expected) == 0 {
+                    std.sys.Stdio.eprintln("Reference did not return a 240x160 image on frame $number")
+                    return 2
+                }
+                last = differences(m.screen, expected, number, mismatches == 0)
+                if last > 0 {
+                    if mismatches == 0 {
+                        report(m)
+                        write_pair(m.screen, expected)?
+                    }
+                    mismatches += 1
+                }
+            }
+        }
+    }
+    if compare {
+        std.sys.Stdio.eprintln("frames=$number differing_frames=$mismatches final_differing_pixels=$last")
+        return if mismatches == 0 { 0 } else { 1 }
+    }
+    report(m)
+    std.sys.Stdio.write_out(frame(m))?
+    0
+}
+
+priv fn differences(actual: Vec<u16>, expected: [u16], number: u64, first: bool) -> u64 needs { std.sys.Stdio } {
+    let count: u64 = 0
+    for p in 0..expected.len() {
+        let value = actual[p].to_u64()
+        if value != expected[p].to_u64() {
+            if first && count == 0 {
+                std.sys.Stdio.eprintln("first difference frame=$number x=${p % 240} y=${p / 240} blood=${hex(value)} mgba=${hex(expected[p].to_u64())}")
+            }
+            count += 1
+        }
+    }
+    count
+}
+
+/// Emit the first mismatched frame as Blood, mGBA and a changed-pixel mask.
+priv fn write_pair(actual: Vec<u16>, expected: [u16]) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let image = Vec.with_capacity<u8>(345615)
+    let header = "P6\n720 160\n255\n"
+    for i in 0..header.len() { image.push(header.byte(i)) }
+    for y in 0..160 {
+        for pane in 0..3 {
+            for x in 0..240 {
+                let index = y * 240 + x
+                let value: u64 = match pane {
+                    0 => actual[index].to_u64(),
+                    1 => expected[index].to_u64(),
+                    _ => if actual[index] != expected[index] { 31 } else { 0 },
+                }
+                for channel in 0..3 {
+                    let c = (value >> (channel * 5)) & 31
+                    image.push(((c << 3) | (c >> 2)).to_u8())
+                }
+            }
+        }
+    }
+    std.sys.Stdio.write_out(image.view_of())?
+}

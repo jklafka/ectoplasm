@@ -1,0 +1,16 @@
+.blood/
+target/
+.DS_Store
+*.dSYM/
+*.dylib
+*.o
+*.[gG][bB][aA]
+*.[sS][aA][vV]
+*.srm
+*.bin
+*.zip
+*.7z
+*.ppm
+*.log
+roms/
+saves/

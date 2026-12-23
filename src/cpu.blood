@@ -1,0 +1,216 @@
+namespace gba
+
+/// Register shifts take the low eight bits. A zero immediate encodes
+/// LSR/ASR #32 or RRX, whereas zero in a register leaves carry unchanged.
+priv fn shift32(mut m: Machine, value: u64, kind: u64, amount: u64, immediate: bool, flags: bool) -> u64 {
+    let n = amount & 255
+    let carry = m.carry
+    let result = value
+    if n == 0 {
+        if !immediate || kind == 0 { return value }
+        if kind == 3 {
+            if flags { m.carry = (value & 1) != 0 }
+            return (value >> 1) | (if carry { 0x80000000 } else { 0 })
+        }
+        n = 32
+    }
+    if kind == 3 {
+        n = n % 32
+        result = ((value >> n) | (value << (32 - n))) & MASK
+        carry = result >= 0x80000000
+    } else if kind == 0 {
+        carry = n <= 32 && ((value >> (32 - n)) & 1) != 0
+        result = if n >= 32 { 0 } else { (value << n) & MASK }
+    } else {
+        if kind == 2 && n > 32 { n = 32 }
+        carry = n <= 32 && ((value >> (n - 1)) & 1) != 0
+        result = if n >= 32 { 0 } else { value >> n }
+        if kind == 2 && value >= 0x80000000 { result = result | (MASK ^ (MASK >> n)) }
+    }
+    if flags { m.carry = carry }
+    result
+}
+
+priv fn multiple(mut m: Machine, base: u64, list: u64, user_bank: bool, up: bool, before: bool, writeback: bool, reading: bool) -> bool {
+    let regs = if list == 0 { 32768 } else { list }
+    if base == 15 { return false }
+    let bytes: u64 = 0
+    for i in 0..16 { bytes += ((regs >> i) & 1) * 4 }
+    if list == 0 { bytes = 64 }
+    let start = m.r[base]
+    let end = advance(start, if up { 0 } else { 1 }, bytes)
+    let addr = if up { start } else { end }
+    if before == up { addr = (addr + 4) & MASK }
+    let first = true
+    for i in 0..16 {
+        if (regs & (1 << i)) != 0 {
+            if user_bank && bank(m.control) != 0 && i >= 8 && i <= 14 && (i >= 13 || bank(m.control) == 1) {
+                let current = m.r[i]
+                if !reading {
+                    m.r[i] = if i == 13 { m.sp[0] } else if i == 14 { m.lr[0] } else { m.fiq[i - 8] }
+                }
+                transfer(mut m, addr & 0xfffffffc, i, 4, reading)
+                if reading {
+                    if i == 13 { m.sp[0] = m.r[i] } else if i == 14 { m.lr[0] = m.r[i] } else { m.fiq[i - 8] = m.r[i] }
+                }
+                m.r[i] = current
+            } else if !reading && i == 15 {
+                let data = (m.r[15] + (if m.thumb { 4 } else { 8 })) & MASK
+                store(mut m, addr, 4, data)
+            } else {
+                if !reading && writeback && i == base && !first { m.r[base] = end }
+                transfer(mut m, addr & 0xfffffffc, i, 4, reading)
+            }
+            addr = (addr + 4) & MASK
+            first = false
+        }
+    }
+    if writeback && (!reading || (regs & (1 << base)) == 0) { m.r[base] = end }
+    if reading && (regs & 32768) != 0 {
+        m.r[15] = m.r[15] & (if m.thumb { 0xfffffffe } else { 0xfffffffc })
+    }
+    true
+}
+
+priv fn signed_load(mut m: Machine, addr: u64, dst: u64, half: bool) {
+    let size: u64 = if half && (addr & 1) == 0 { 2 } else { 1 }
+    let value = load(m, addr, size)
+    m.r[dst] = extend(value, size * 8)
+}
+
+priv fn thumb_extra(mut m: Machine, pc: u64, ins: u64) -> bool {
+    let dst = ins & 7
+    let src = (ins >> 3) & 7
+    let a = m.r[dst]
+    let b = m.r[src]
+    if ins < 0x1800 {
+        let value = shift32(mut m, b, ins >> 11, (ins >> 6) & 31, true, true)
+        alu(mut m, 13, dst, 0, value, true)
+    } else if (ins & 0xfc00) == 0x4000 {
+        let op = (ins >> 6) & 15
+        if (op >= 2 && op <= 4) || op == 7 {
+            let kind = if op == 7 { 3 } else { op - 2 }
+            let value = shift32(mut m, a, kind, b, false, true)
+            alu(mut m, 13, dst, 0, value, true)
+        } else if op == 9 {
+            alu(mut m, 2, dst, 0, b, true)
+        } else if op == 13 {
+            alu(mut m, 13, dst, 0, (a * b) & MASK, true)
+        } else {
+            alu(mut m, op, dst, a, b, true)
+        }
+    } else if ins >= 0x4400 && ins < 0x4700 {
+        let d = dst | ((ins >> 4) & 8)
+        let s = (ins >> 3) & 15
+        let lhs = if d == 15 { pc + 4 } else { m.r[d] }
+        let rhs = if s == 15 { pc + 4 } else { m.r[s] }
+        let op: u64 = match (ins >> 8) & 3 { 0 => 4, 1 => 10, _ => 13 }
+        alu(mut m, op, d, lhs, rhs, op == 10)
+        if d == 15 { m.r[15] = m.r[15] & 0xfffffffe }
+    } else if (ins >> 12) == 5 {
+        let addr = (b + m.r[(ins >> 6) & 7]) & MASK
+        let op = (ins >> 9) & 7
+        if op == 3 || op == 7 {
+            signed_load(mut m, addr, dst, op == 7)
+        } else {
+            let size: u64 = match op & 3 { 0 => 4, 1 => 2, _ => 1 }
+            transfer(mut m, addr, dst, size, op >= 4)
+        }
+    } else if (ins >> 12) == 9 {
+        let addr = (m.r[13] + (ins & 255) * 4) & MASK
+        transfer(mut m, addr, (ins >> 8) & 7, 4, (ins & 2048) != 0)
+    } else if (ins >> 12) == 10 {
+        let base = if (ins & 2048) != 0 { m.r[13] } else { (pc + 4) & 0xfffffffc }
+        m.r[(ins >> 8) & 7] = (base + (ins & 255) * 4) & MASK
+    } else if (ins >> 8) == 0xb0 {
+        m.r[13] = advance(m.r[13], (ins >> 7) & 1, (ins & 127) * 4)
+    } else if (ins & 0xf600) == 0xb400 {
+        let pop = (ins & 2048) != 0
+        let regs = ins & 255
+        if (ins & 256) != 0 { regs = regs | (if pop { 32768 } else { 16384 }) }
+        return multiple(mut m, 13, regs, false, pop, !pop, true, pop)
+    } else if (ins >> 12) == 12 {
+        return multiple(mut m, (ins >> 8) & 7, ins & 255, false, true, false, true, (ins & 2048) != 0)
+    } else if (ins >> 11) == 30 {
+        m.r[14] = (pc + 4 + (extend(ins & 2047, 11) << 12)) & MASK
+    } else if (ins >> 11) == 31 {
+        m.r[15] = (m.r[14] + (ins & 2047) * 2) & MASK
+        m.r[14] = (pc + 2) | 1
+    } else {
+        return false
+    }
+    true
+}
+
+priv fn cpsr(m: Machine) -> u64 {
+    let bits = m.control
+    if m.negative { bits = bits | 0x80000000 }
+    if m.zero { bits = bits | 0x40000000 }
+    if m.carry { bits = bits | 0x20000000 }
+    if m.overflow { bits = bits | 0x10000000 }
+    if m.thumb { bits = bits | 32 }
+    bits
+}
+
+priv fn bank(mode: u64) -> u64 {
+    match mode & 31 {
+        17 => 1, 18 => 2, 19 => 3, 23 => 4, 27 => 5, _ => 0,
+    }
+}
+
+priv fn write_status(mut m: Machine, value: u64, fields: u64) {
+    if (fields & 8) != 0 {
+        m.negative = (value & 0x80000000) != 0
+        m.zero = (value & 0x40000000) != 0
+        m.carry = (value & 0x20000000) != 0
+        m.overflow = (value & 0x10000000) != 0
+    }
+    if (fields & 1) != 0 && (m.control & 31) != 16 {
+        let old = bank(m.control)
+        let next = bank(value)
+        if old != next {
+            if old == 1 || next == 1 {
+                for i in 0..5 {
+                    let tmp = m.r[8 + i]
+                    m.r[8 + i] = m.fiq[i]
+                    m.fiq[i] = tmp
+                }
+            }
+            m.sp[old] = m.r[13]
+            m.lr[old] = m.r[14]
+            m.r[13] = m.sp[next]
+            m.r[14] = m.lr[next]
+        }
+        if (m.control & 128) != 0 && (value & 128) == 0 { m.irq_check = true }
+        m.control = value & 0xdf
+    }
+}
+
+@overflow(wrap)
+priv fn multiply(mut m: Machine, ins: u64, wide: bool) {
+    let lo = (ins >> 12) & 15
+    let hi = (ins >> 16) & 15
+    let a = m.r[ins & 15]
+    let b = m.r[(ins >> 8) & 15]
+    let value = a * b
+    if wide && (ins & 0x400000) != 0 {
+        if a >= 0x80000000 { value -= b << 32 }
+        if b >= 0x80000000 { value -= a << 32 }
+    }
+    if (ins & 0x200000) != 0 {
+        value += m.r[lo]
+        if wide { value += m.r[hi] << 32 }
+    }
+    if wide { m.r[lo] = value & MASK }
+    m.r[hi] = if wide { value >> 32 } else { value & MASK }
+    if (ins & 0x100000) != 0 {
+        m.negative = m.r[hi] >= 0x80000000
+        m.zero = m.r[hi] == 0 && (!wide || m.r[lo] == 0)
+    }
+}
+
+priv fn restore_status(mut m: Machine) {
+    let saved = m.saved[bank(m.control)]
+    write_status(mut m, saved, 9)
+    m.thumb = (saved & 32) != 0
+}

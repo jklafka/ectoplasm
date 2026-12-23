@@ -1,0 +1,169 @@
+namespace gba
+
+priv fn texel(m: Machine, base: u64, x: u64, y: u64, full: bool, palette: u64) -> u64 {
+    if full { return read_byte(m, base + y * 8 + x) }
+    let packed = read_byte(m, base + y * 4 + x / 2)
+    let index = (packed >> ((x & 1) * 4)) & 15
+    if index == 0 { 0 } else { palette * 16 + index }
+}
+
+/// Text backgrounds are grids of 32-by-32 screen blocks, each with its
+/// own row-major map. Tile entries carry both flips and a palette bank.
+priv fn background(m: Machine, bg: u64, attr: u64, y: u64, mut row: Vec<u64>) {
+    let full = (attr & 128) != 0
+    let wide = (attr & 0x4000) != 0
+    let tall = (attr & 0x8000) != 0
+    let map_base = VRAM + ((attr >> 8) & 31) * 2048
+    let tiles = VRAM + ((attr >> 2) & 3) * 16384
+    let scroll = load(m, 0x04000010 + bg * 4, 4)
+    let mosaic = if (attr & 64) != 0 { read_byte(m, 0x0400004c) } else { 0 }
+    let sy = (y - y % (1 + (mosaic >> 4)) + (scroll >> 16)) & (if tall { 511 } else { 255 })
+    let page = (sy >> 8) * (if wide { 2 } else { 1 })
+    let line = map_base + page * 2048 + ((sy >> 3) & 31) * 64
+    for x in 0..240 {
+        let sx = (x - x % (1 + (mosaic & 15)) + (scroll & 511)) & (if wide { 511 } else { 255 })
+        let entry = load(m, line + (sx >> 8) * 2048 + ((sx >> 3) & 31) * 2, 2)
+        let tx = (sx & 7) ^ (if (entry & 1024) != 0 { 7 } else { 0 })
+        let ty = (sy & 7) ^ (if (entry & 2048) != 0 { 7 } else { 0 })
+        let tile = tiles + (entry & 1023) * (if full { 64 } else { 32 })
+        let index = texel(m, tile, tx, ty, full, entry >> 12)
+        if index != 0 { overlay(mut row, x, load(m, 0x05000000 + index * 2, 2), 1 << bg, false) }
+    }
+}
+
+priv fn matrix_term(m: Machine, addr: u64) -> i64 {
+    let v = load(m, addr, 2).to_i64()
+    if v >= 32768 { v - 65536 } else { v }
+}
+
+/// Inverse-map each visible dot through the signed 8.8 OAM matrix.
+/// Double-size changes the clipping rectangle, not the source tile dimensions.
+priv fn objects(m: Machine, control: u64, priority: u64, y: u64, mut row: Vec<u64>) {
+    let widths: [u64; 12] = [8,16,32,64, 16,32,32,64, 8,8,16,32]
+    let heights: [u64; 12] = [8,16,32,64, 8,8,16,32, 16,32,32,64]
+    for n in 0..128 {
+        let addr = 0x07000000 + (127 - n) * 8
+        let a = load(m, addr, 2)
+        if (a & 0x300) == 512 || (a >> 14) == 3 || (a & 0xc00) == 0xc00 { continue }
+        if ((a & 0xc00) == 0x800) != (priority == 4) { continue }
+        let b = load(m, addr + 2, 2)
+        let shape = (a >> 14) * 4 + (b >> 14)
+        let height = heights[shape]
+        let width = widths[shape]
+        let scale: u64 = if (a & 512) != 0 { 2 } else { 1 }
+        let mosaic = if (a & 4096) != 0 { read_byte(m, 0x0400004d) } else { 0 }
+        let dy = (y + 256 - (a & 255)) & 255
+        if dy >= height * scale { continue }
+        let c = load(m, addr + 4, 2)
+        if priority != 4 && ((c >> 10) & 3) != priority { continue }
+        let full = (a & 0x2000) != 0
+        let stride: u64 = if full { 2 } else { 1 }
+        let pitch: u64 = if (control & 64) != 0 { width / 8 * stride } else { 32 }
+        let affine = (a & 256) != 0
+        let matrix = 0x07000006 + ((b >> 9) & 31) * 32
+        for dx in 0..width * scale {
+            let x = (b + dx) & 511
+            if x >= 240 { continue }
+            let sx = dx - dx % (1 + (mosaic & 15))
+            let sy = dy - dy % (1 + (mosaic >> 4))
+            if affine {
+                let u = sx.to_i64() - (width * scale / 2).to_i64()
+                let v = sy.to_i64() - (height * scale / 2).to_i64()
+                let tx = matrix_term(m, matrix) * u + matrix_term(m, matrix + 8) * v + width.to_i64() * 128
+                let ty = matrix_term(m, matrix + 16) * u + matrix_term(m, matrix + 24) * v + height.to_i64() * 128
+                if tx < 0 || ty < 0 { continue }
+                sx = tx.to_u64() >> 8
+                sy = ty.to_u64() >> 8
+                if sx >= width || sy >= height { continue }
+            } else {
+                if (b & 4096) != 0 { sx = width - 1 - sx }
+                if (b & 8192) != 0 { sy = height - 1 - sy }
+            }
+            let tile = (c & 1023) + (sy >> 3) * pitch
+            let base = VRAM + 0x10000 + ((tile + (sx >> 3) * stride) & 1023) * 32
+            let index = texel(m, base, sx & 7, sy & 7, full, c >> 12)
+            if index == 0 { continue }
+            if priority == 4 {
+                let mask = read_byte(m, 0x0400004b) & 63
+                row[x] = (row[x] & 0x3fffff) | (mask << 48)
+            } else {
+                overlay(mut row, x, load(m, 0x05000200 + index * 2, 2), 16, (a & 1024) != 0)
+            }
+        }
+    }
+}
+
+priv fn reference_point(m: Machine, addr: u64) -> i64 {
+    let value = (load(m, addr, 4) & 0xfffffff).to_i64()
+    if value >= 0x8000000 { value - 0x10000000 } else { value }
+}
+
+/// BG2/BG3 affine maps use one byte per tile and signed 24.8 coordinates.
+priv fn affine_background(m: Machine, bg: u64, attr: u64, y: u64, mut row: Vec<u64>) {
+    let matrix = 0x04000020 + (bg - 2) * 16
+    let dx = matrix_term(m, matrix)
+    let dy = matrix_term(m, matrix + 4)
+    let start_x = reference_point(m, matrix + 8) + y.to_i64() * matrix_term(m, matrix + 2)
+    let start_y = reference_point(m, matrix + 12) + y.to_i64() * matrix_term(m, matrix + 6)
+    let size: u64 = 128 << (attr >> 14)
+    let wrap = (attr & 8192) != 0
+    let map_base = VRAM + ((attr >> 8) & 31) * 2048
+    let tiles = VRAM + ((attr >> 2) & 3) * 16384
+    for x in 0..240 {
+        let tx = start_x + x.to_i64() * dx
+        let ty = start_y + x.to_i64() * dy
+        let limit = size.to_i64() * 256
+        if !wrap && (tx < 0 || ty < 0 || tx >= limit || ty >= limit) { continue }
+        let sx = ((tx + 0x10000000).to_u64() >> 8) & (size - 1)
+        let sy = ((ty + 0x10000000).to_u64() >> 8) & (size - 1)
+        let tile = read_byte(m, map_base + (sy >> 3) * (size >> 3) + (sx >> 3))
+        let index = read_byte(m, tiles + tile * 64 + (sy & 7) * 8 + (sx & 7))
+        if index != 0 { overlay(mut row, x, load(m, 0x05000000 + index * 2, 2), 1 << bg, false) }
+    }
+}
+
+priv fn tile_row(m: Machine, control: u64, y: u64, mut row: Vec<u64>) {
+    let backdrop = load(m, 0x05000000, 2)
+    row.clear()
+    for _ in 0..240 { row.push((backdrop & 32767) | (32 << 16) | (63 << 48)) }
+    windows(m, control, y, mut row)
+    for p in 0..4 {
+        let priority = 3 - p
+        for i in 0..4 {
+            let bg = 3 - i
+            if (control & (256 << bg)) == 0 { continue }
+            let mode = control & 7
+            if (mode == 1 && bg == 3) || (mode == 2 && bg < 2) { continue }
+            let attr = load(m, 0x04000008 + bg * 2, 2)
+            if (attr & 3) != priority { continue }
+            if mode != 0 && bg >= 2 {
+                affine_background(m, bg, attr, y, mut row)
+            } else {
+                background(m, bg, attr, y, mut row)
+            }
+        }
+        if (control & 4096) != 0 { objects(m, control, priority, y, mut row) }
+    }
+    let blend = load(m, 0x04000050, 2)
+    let weights = load(m, 0x04000052, 2)
+    let brightness = read_byte(m, 0x04000054)
+    for x in 0..240 {
+        let final_color = effect(row[x], blend, weights, brightness)
+        row[x] = final_color
+    }
+}
+
+/// Latch pixels at the end of visible drawing, before HBlank DMA. Writes
+/// during VBlank affect the next frame, never a previously displayed row.
+priv fn scanline(mut m: Machine, y: u64) {
+    let control = load(m, 0x04000000, 2)
+    let tiled = (control & 128) == 0 && (control & 7) <= 2
+    let row = std.mem.replace(mut m.row, Vec.new<u64>())
+    if tiled { tile_row(m, control, y, mut row) }
+    for x in 0..240 {
+        let color = if tiled { row[x] } else { pixel(m, control, x, y) }
+        let index = y * 240 + x
+        m.drawing[index] = (color & 32767).to_u16()
+    }
+    m.row = row
+}

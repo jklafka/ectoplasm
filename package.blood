@@ -1,0 +1,13 @@
+Package {
+    name: "gba"
+    src: "src"
+    entry: "gba.main"
+    ffi: .Some { value: Ffi {
+        symbols: ["gba_window_*", "gba_reference_*"]
+        macos: Link {
+            c_sources: ["mac/window.m", "mac/reference.m", "mac/sound.m"]
+            c_flags: ["-fobjc-arc"]
+            frameworks: ["AppKit", "QuartzCore", "CoreGraphics", "AudioToolbox"]
+        }
+    } }
+}

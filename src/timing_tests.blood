@@ -1,0 +1,181 @@
+namespace gba
+
+test "rechecking IME during a scanline IRQ preserves the caller's VBlank wait" {
+    let m = boot(arm_bytes([0xe1c300b8, 0xe12fff1e]))
+    m.r[15] = 0x03000000
+    m.halted = true
+    m.wait_mask = 1
+    store(mut m, 0x03007ffc, 4, ROM)
+    store(mut m, 0x04000200, 2, 5)
+    store(mut m, 0x04000208, 2, 1)
+    request_irq(mut m, 4)
+    deliver_irq(mut m)
+    assert !m.halted && bank(m.control) == 2
+    m.r[0] = 1
+    m.r[3] = 0x04000200
+    assert step(mut m)
+    assert m.irq_check
+    deliver_irq(mut m)
+    assert !m.halted && m.wait_mask == 0 && m.irq_waits[0] == 1
+    store(mut m, 0x04000202, 2, 0)
+    assert step(mut m) && step(mut m)
+    assert m.halted && m.r[15] == 0x03000000
+    request_irq(mut m, 1)
+    deliver_irq(mut m)
+    assert !m.halted && m.wait_mask == 0
+}
+
+test "nested audio interrupt returns to an active scanline handler before VBlank" {
+    let m = boot([])
+    store(mut m, 0x03007ffc, 4, ROM)
+    store(mut m, 0x04000208, 2, 1)
+    store(mut m, 0x04000200, 2, 21)
+    m.wait_mask = 1
+    m.halted = true
+    request_irq(mut m, 4)
+    deliver_irq(mut m)
+    let parent = m.saved[2]
+    write_status(mut m, 31, 1)
+    m.r[15] = ROM + 64
+    store(mut m, 0x04000202, 2, 16)
+    deliver_irq(mut m)
+    assert m.irq_waits.len() == 2
+    finish_irq(mut m)
+    assert m.r[15] == ROM + 64 && !m.halted
+    write_status(mut m, 0x92, 1)
+    m.saved[2] = parent
+    finish_irq(mut m)
+    assert m.halted && m.wait_mask == 1 && m.irq_waits.len() == 0
+}
+
+test "WAITCNT changes only the selected banks and restarts at 128 KiB" {
+    let m = boot([])
+    assert bus_cycles(m, ROM, 4, false) == 8
+    assert bus_cycles(m, ROM + 4, 4, true) == 6
+    assert bus_cycles(m, ROM + 0x20000, 4, true) == 8
+    store(mut m, 0x04000204, 2, 0x18)
+    assert bus_cycles(m, ROM, 4, false) == 5
+    assert bus_cycles(m, ROM + 4, 4, true) == 4
+    assert bus_cycles(m, 0x0a000000, 4, false) == 10
+    assert bus_cycles(m, 0x02000000, 4, false) == 6
+    assert bus_cycles(m, VRAM, 4, false) == 2
+}
+
+test "a short run preserves unfinished instruction costs across budgets" {
+    let m = boot(arm_bytes([0xe3a00001, 0xe2800001, 0xeafffffe]))
+    assert run(mut m, 1)
+    assert m.busy == 7 && m.r[0] == 1
+    assert run(mut m, 7)
+    assert m.busy == 0 && m.r[0] == 1
+    assert run(mut m, 1)
+    assert m.r[0] == 2 && m.busy == 5
+}
+
+test "timers wake HALT between display events and retain prescaler phase" {
+    let m = boot(arm_bytes([0xe3a00001, 0xeafffffe]))
+    m.halted = true
+    timer_write(mut m, 0x04000100, 4, 0x00c1ffff)
+    store(mut m, 0x04000200, 2, 8)
+    assert run(mut m, 63)
+    assert m.halted && m.elapsed[0] == 63
+    assert run(mut m, 1)
+    assert load(m, 0x04000202, 2) == 8
+    assert run(mut m, 1)
+    assert !m.halted && m.r[0] == 1
+}
+
+test "pending interrupts survive masking and combined IE and IF writes" {
+    let m = boot([])
+    m.halted = true
+    request_irq(mut m, 9)
+    deliver_irq(mut m)
+    assert m.halted
+    m.r[0] = 0x00010008
+    transfer(mut m, 0x04000200, 0, 4, false)
+    assert m.irq_check
+    deliver_irq(mut m)
+    assert !m.halted && load(m, 0x04000202, 2) == 8
+}
+
+test "DMA stalls the CPU while timer counters keep advancing" {
+    let m = boot(arm_bytes([0xe3a00001, 0xeafffffe]))
+    store(mut m, 0x040000d4, 4, 0x02000000)
+    store(mut m, 0x040000d8, 4, VRAM)
+    store(mut m, 0x040000dc, 4, 0x84000002)
+    dma_start(mut m, 3)
+    assert m.busy == 18
+    timer_write(mut m, 0x04000100, 4, 0x00800000)
+    assert run(mut m, 18)
+    assert m.r[0] == 0 && m.timers[0] == 18
+    assert run(mut m, 1)
+    assert m.r[0] == 1
+}
+
+test "VBlank writes do not redraw the completed screen" {
+    let m = boot([])
+    m.halted = true
+    store(mut m, 0x04000000, 2, 0x403)
+    store(mut m, VRAM + 126 * 480, 2, 31)
+    assert run(mut m, 197120 - LCD_START + 1)
+    store(mut m, VRAM + 126 * 480, 2, 1024)
+    assert m.screen[126 * 240] == 31
+    assert run(mut m, FRAME_TICKS)
+    assert m.screen[126 * 240] == 1024
+}
+
+test "window endpoints wrap and disable selected layers and effects" {
+    assert inside_window(0xe010, 4) && inside_window(0xe010, 230)
+    assert !inside_window(0xe010, 16)
+    let row: Vec<u64> = [1 << 48]
+    overlay(mut row, 0, 31, 1, false)
+    overlay(mut row, 0, 992, 2, false)
+    assert effect(row[0], 0x81, 0, 16) == 31
+}
+
+test "alpha uses the next visible layer while brightness clamps at sixteen" {
+    let row: Vec<u64> = [63 << 48]
+    overlay(mut row, 0, 31, 2, false)
+    overlay(mut row, 0, 992, 1, false)
+    assert effect(row[0], 0x241, 0x808, 0) == 495
+    assert effect(row[0], 0x81, 0, 31) == 32767
+    assert effect(row[0], 0xc1, 0, 31) == 0
+}
+
+test "Direct Sound timer selection, stereo routing and DMA refill" {
+    let m = boot([])
+    store(mut m, 0x04000084, 2, 128)
+    store(mut m, 0x04000082, 2, 0x0204)
+    store(mut m, 0x040000bc, 4, 0x02000000)
+    store(mut m, 0x040000c0, 4, 0x040000a0)
+    store(mut m, 0x040000c4, 4, 0xb6000000)
+    dma_start(mut m, 1)
+    enqueue(mut m.sound, 0, 0x80, 1)
+    sound_tick(mut m, 1)
+    assert m.sound.count[0] == 1
+    sound_tick(mut m, 0)
+    assert m.sound.count[0] == 16 && m.dma_src[1] == 0x02000010
+    sample(mut m)
+    assert m.sound.pcm[0] == -16384 && m.sound.pcm[1] == 0
+}
+
+test "audio clock stays synchronized across split frame budgets" {
+    let m = boot(paddle())
+    for _ in 0..8 {
+        assert run(mut m, 501)
+        assert run(mut m, FRAME_TICKS - 501)
+    }
+    assert m.sound.frames == 4389
+}
+
+test "BIOS data reads expose the prefetched word for the active service" {
+    let m = boot([])
+    assert load(m, 0, 4) == 0xe129f000
+    assert bios(mut m, 8)
+    assert load(m, 0x3ffe, 2) == 0xe3a0
+    store(mut m, 0x04000208, 2, 1)
+    store(mut m, 0x03007ffc, 4, ROM)
+    interrupt(mut m)
+    assert load(m, 0, 4) == 0xe25ef004
+    finish_irq(mut m)
+    assert load(m, 0, 4) == 0xe55ec002
+}

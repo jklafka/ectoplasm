@@ -1,0 +1,149 @@
+namespace gba
+
+test "Thumb BX PC enters the adjacent ARM veneer" {
+    let m = boot([0x78, 0x47, 0xfd, 0xe7, 0x2a, 0x00, 0xa0, 0xe3])
+    m.thumb = true
+    assert step(mut m)
+    assert !m.thumb && m.r[15] == ROM + 4
+    assert step(mut m)
+    assert m.r[0] == 42
+}
+
+test "ARM function prologue and return preserve the stack and use MLA" {
+    let m = boot(arm_bytes([0xe92d4010, 0xe0243291, 0xe8bd8010]))
+    m.r[1] = 6
+    m.r[2] = 7
+    m.r[3] = 5
+    m.r[4] = 88
+    m.r[14] = ROM + 48
+    assert step(mut m)
+    assert step(mut m)
+    assert m.r[4] == 47
+    assert step(mut m)
+    assert m.r[4] == 88 && m.r[13] == 0x03007f00 && m.r[15] == ROM + 48
+}
+
+test "register shifts and FIQ banking survive exception return" {
+    let m = boot([])
+    assert shift32(mut m, 1, 0, 32, false, true) == 0
+    assert m.carry
+    assert shift32(mut m, 0x80000000, 2, 45, false, true) == MASK
+    m.r[8] = 22
+    write_status(mut m, 17, 1)
+    m.r[8] = 33
+    m.saved[1] = 0x6000003f
+    restore_status(mut m)
+    assert m.r[8] == 22 && m.thumb && m.zero && m.carry
+}
+
+test "BIOS LZ supports overlapping copies and refuses invalid distances" {
+    let m = boot([16, 8, 0, 0, 0x20, 65, 66, 0x30, 1])
+    m.r[0] = ROM
+    m.r[1] = VRAM
+    assert bios(mut m, 18)
+    assert load(m, VRAM + 4, 4) == 0x42414241
+    m.cart[8] = 9
+    assert !bios(mut m, 18)
+}
+
+test "VBlank invokes a cartridge IRQ handler and restores the interrupted Thumb state" {
+    let m = boot(arm_bytes([0xe3a0402a, 0xe12fff1e]))
+    m.thumb = true
+    m.r[15] = 0x03000000
+    m.r[0] = 99
+    m.halted = true
+    m.wait_mask = 1
+    store(mut m, 0x03007ffc, 4, ROM)
+    store(mut m, 0x04000200, 2, 1)
+    store(mut m, 0x04000208, 2, 1)
+    store(mut m, 0x04000004, 2, 8)
+    assert run(mut m, 197120 - LCD_START)
+    for _ in 0..64 {
+        assert run(mut m, 1)
+        if m.r[4] == 42 && m.thumb { break }
+    }
+    assert m.r[4] == 42 && m.r[0] == 99
+    assert m.thumb && !m.halted && m.r[15] == 0x03000000
+}
+
+test "HBlank DMA repeats with a fixed destination and records per-line scroll" {
+    let m = boot([3, 0, 5, 0])
+    m.halted = true
+    store(mut m, 0x040000d4, 4, ROM)
+    store(mut m, 0x040000d8, 4, 0x04000010)
+    m.r[0] = 0xa2400001
+    transfer(mut m, 0x040000dc, 0, 4, false)
+    assert run(mut m, 117)
+    assert load(m, 0x04000010, 2) == 0
+    assert run(mut m, 1232)
+    assert load(m, 0x04000010, 2) == 3
+    assert run(mut m, 1)
+    assert load(m, 0x04000010, 2) == 5
+}
+
+test "timer cascade counts every overflow" {
+    let m = boot([])
+    timer_write(mut m, 0x04000100, 4, 0x00c0fffc)
+    timer_write(mut m, 0x04000104, 4, 0x00840000)
+    assert advance_timers(mut m, 13) == 8
+    assert m.timers[0] == 65533 && m.timers[1] == 3
+}
+
+test "mode zero uses flipped tile data, palette banks and transparent dots" {
+    let m = boot([])
+    store(mut m, 0x04000008, 2, 256)
+    store(mut m, VRAM + 2048, 2, 0x2401)
+    store(mut m, VRAM + 34, 2, 0x3000)
+    store(mut m, 0x05000046, 2, 0x1234)
+    let row = Vec.new<u64>()
+    tile_row(m, 256, 0, mut row)
+    assert row[0] == 0x1234 && row[1] == 0
+}
+
+test "affine background wraps negative coordinates at the map boundary" {
+    let m = boot([])
+    store(mut m, 0x0400000c, 2, 0x2100)
+    store(mut m, 0x04000020, 2, 256)
+    store(mut m, 0x04000028, 4, 0xffffff00)
+    store(mut m, VRAM + 2048 + 14, 2, 0x0100)
+    store(mut m, VRAM + 70, 2, 0x0200)
+    store(mut m, 0x05000004, 2, 31)
+    let row = Vec.new<u64>()
+    tile_row(m, 0x402, 0, mut row)
+    assert row[0] == 31 && row[1] == 0
+}
+
+test "EEPROM serial transfer writes one block and reads four dummy bits then data" {
+    let m = boot([69, 69, 80, 82, 79, 77, 95, 86])
+    let addr: u64 = 0x02000000
+    store(mut m, addr, 2, 1)
+    store(mut m, addr + 14, 2, 1)
+    store(mut m, addr + 16, 2, 1)
+    assert eeprom_dma(mut m, addr, 0x0d000000, 73)
+    assert m.save_data[8] == 128 && m.save_data[0] == 255
+    store(mut m, addr + 2, 2, 1)
+    assert eeprom_dma(mut m, addr, 0x0d000000, 9)
+    assert eeprom_dma(mut m, 0x0d000000, addr, 68)
+    assert load(m, addr, 4) == 0 && load(m, addr + 8, 4) == 1
+}
+
+test "battery save round trip and incorrect file length protection" {
+    provide { std.sys.MemFs } {
+        let m = boot([])
+        store(mut m, 0x0e000004, 1, 37)
+        flush_save_data(mut m, "/game.blood.sav")?
+        let other = boot([])
+        assert restore_save_data(mut other, "/game.blood.sav")?
+        assert load(other, 0x0e000004, 4) == 0x25252525
+        std.sys.Fs.write("/short", [1])?
+        assert !restore_save_data(mut other, "/short")?
+        assert std.sys.Fs.read("/short")?.len() == 1
+    }
+}
+
+test "replay button chords follow the player mapping" {
+    assert replay_keys("dj") == 17
+    assert replay_keys("thui") == 780
+    assert replay_keys("-") == 0
+    assert replay_keys("x") > 1023
+}

@@ -1,0 +1,114 @@
+namespace gba
+
+priv fn marker(cart: Vec<u8>, start: u64, signature: str) -> bool {
+    if start + signature.len() > cart.len() { return false }
+    for j in 0..signature.len() {
+        if cart[start + j] != signature.byte(j) { return false }
+    }
+    true
+}
+
+/// SDK identifiers select the Flash command protocol. Unmarked homebrew
+/// often uses a simple byte-addressable cartridge RAM.
+priv fn save_capacity(cart: Vec<u8>) -> u64 {
+    for i in 0..cart.len() {
+        if cart[i] == 69 && marker(cart, i, "EEPROM_V") { return 8192 }
+        if cart[i] != 70 { continue }
+        if marker(cart, i, "FLASH1M_V") { return 131072 }
+        if marker(cart, i, "FLASH512_V") || marker(cart, i, "FLASH_V") { return 65536 }
+    }
+    32768
+}
+
+priv fn save_read(m: Machine, addr: u64) -> u64 {
+    if m.save_data.len() == 8192 { return 255 }
+    let pos = addr & 65535
+    if m.flash_id {
+        if pos == 0 { return if m.save_data.len() == 131072 { 98 } else { 194 } }
+        if pos == 1 { return if m.save_data.len() == 131072 { 19 } else { 28 } }
+    }
+    m.save_data[(pos + m.flash_bank) % m.save_data.len()].to_u64()
+}
+
+priv fn program_byte(mut m: Machine, pos: u64, value: u64) {
+    if m.save_data[pos].to_u64() != value {
+        m.save_data[pos] = value.to_u8()
+        m.dirty = true
+    }
+}
+
+/// Flash stages 1 and 2 unlock a command, 3–5 authorize erasure, and
+/// 6 and 7 consume a single program or bank byte. Invalid sequences abort.
+priv fn save_write(mut m: Machine, addr: u64, value: u64) {
+    if m.save_data.len() == 8192 { return }
+    if m.save_data.len() == 32768 {
+        program_byte(mut m, addr & 32767, value)
+        return
+    }
+    let pos = addr & 65535
+    let step = m.flash_step
+    m.flash_step = 0
+    if step == 6 {
+        let index = pos + m.flash_bank
+        let data = m.save_data[index].to_u64() & value
+        program_byte(mut m, index, data)
+    } else if value == 240 {
+        m.flash_id = false
+    } else if step == 7 {
+        if pos == 0 && value <= 1 && m.save_data.len() == 131072 { m.flash_bank = value * 65536 }
+    } else if step == 0 || step == 3 {
+        if pos == 0x5555 && value == 0xaa { m.flash_step = step + 1 }
+    } else if step == 1 || step == 4 {
+        if pos == 0x2aaa && value == 0x55 { m.flash_step = step + 1 }
+    } else if step == 2 && pos == 0x5555 {
+        if value == 0x90 { m.flash_id = true }
+        if value == 0x80 { m.flash_step = 3 }
+        if value == 0xa0 { m.flash_step = 6 }
+        if value == 0xb0 { m.flash_step = 7 }
+    } else if step == 5 {
+        let chip = value == 0x10 && pos == 0x5555
+        if !chip && value != 0x30 { return }
+        let start = if chip { 0 } else { m.flash_bank + (pos & 0xf000) }
+        let count: u64 = if chip { m.save_data.len() } else { 4096 }
+        for i in 0..count { program_byte(mut m, start + i, 255) }
+    }
+}
+
+priv fn eeprom_port(m: Machine, addr: u64) -> bool {
+    if m.save_data.len() != 8192 || (addr >> 24) != 13 { return false }
+    m.cart.len() <= 0x1000000 || addr >= 0x0dffff00
+}
+
+/// The EEPROM wire carries one bit per halfword. DMA length distinguishes
+/// six and fourteen address bits. Store both device sizes in an 8 KiB file.
+priv fn eeprom_dma(mut m: Machine, src: u64, dst: u64, count: u64) -> bool {
+    if eeprom_port(m, src) && count == 68 {
+        for i in 0..68 {
+            let bit: u64 = 0
+            if i >= 4 {
+                let byte = m.save_data[m.eeprom_block + (i - 4) / 8].to_u64()
+                bit = (byte >> (7 - ((i - 4) & 7))) & 1
+            }
+            store(mut m, dst + i * 2, 2, bit)
+        }
+        return true
+    }
+    if !eeprom_port(m, dst) { return false }
+    let reading = count == 9 || count == 17
+    if !reading && count != 73 && count != 81 { return false }
+    if (read_byte(m, src) & 1) == 0 || ((read_byte(m, src + 2) & 1) != 0) != reading { return false }
+    let bits: u64 = if count == 9 || count == 73 { 6 } else { 14 }
+    let block: u64 = 0
+    for i in 0..bits { block = block * 2 + (read_byte(m, src + 4 + i * 2) & 1) }
+    m.eeprom_block = (block & 1023) * 8
+    if !reading {
+        let start = src + 4 + bits * 2
+        for i in 0..8 {
+            let value: u64 = 0
+            for j in 0..8 { value = value * 2 + (read_byte(m, start + i * 16 + j * 2) & 1) }
+            let index = m.eeprom_block + i
+            program_byte(mut m, index, value)
+        }
+    }
+    true
+}

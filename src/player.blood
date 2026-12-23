@@ -1,0 +1,167 @@
+namespace gba
+
+priv extern service Window {
+    fn open() -> u64 = "gba_window_open"
+    fn poll() -> u64 = "gba_window_poll"
+    fn present(pixels: [u8], paused: u64) = "gba_window_present"
+    fn close() = "gba_window_close"
+    fn audio(samples: [i16]) -> u64 = "gba_window_audio"
+    fn stop_audio() = "gba_window_stop_audio"
+}
+
+// Native letter bits follow the alphabet. Return and Shift occupy bits 26 and 27.
+priv fn buttons(keys: u64) -> u64 {
+    // A, B, Select, Start, Right, Left, Up, Down, R, L
+    let letters = "jk  dawsiu"
+    let mask: u64 = 0
+    for i in 0..10 {
+        let bit: u64 = match i {
+            2 => 27,
+            3 => 26,
+            _ => letters.byte(i).to_u64() - 97,
+        }
+        if (keys & (1 << bit)) != 0 { mask = mask | (1 << i) }
+    }
+    mask
+}
+
+priv fn rgba(m: Machine, mut out: Vec<u8>) {
+    out.clear()
+    render(m, mut out, true)
+}
+
+@derive(Copy)
+priv struct Controls {
+    priv previous: u64
+    priv paused: bool
+}
+
+/// Consume host commands on rising edges. Cartridge buttons remain level-triggered.
+priv fn update(mut m: Machine, mut controls: Controls, keys: u64, cart: Vec<u8>) -> bool {
+    let edge = keys & (keys ^ controls.previous)
+    controls.previous = keys
+    if (keys & (1 << 29)) != 0 {
+        keypad(mut m, 0)
+        return true
+    }
+    if (edge & (1 << 15)) != 0 { controls.paused = !controls.paused } // P
+    if (edge & (1 << 17)) != 0 { // R
+        let save = m.save_data.clone()
+        m = boot(cart.clone())
+        m.save_data = save
+        controls.paused = false
+    }
+    if controls.paused && (edge & (1 << 13)) == 0 { return true } // N
+    next_frame(mut m, buttons(keys))
+}
+
+priv fn player(cart: Vec<u8>, save_path: str) -> u8 needs { Window, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    if Window.open() == 0 { return 1 }
+    defer Window.close()
+    defer Window.stop_audio()
+    let muted = false
+    let available = true
+    let m = boot(cart.clone())
+    if !restore_save_data(mut m, save_path)? {
+        std.sys.Stdio.eprintln("Expected exactly ${m.save_data.len()} bytes in $save_path. File left unchanged.")
+        return 2
+    }
+    let controls = Controls { previous: 0, paused: false }
+    let out = Vec.with_capacity<u8>(153600)
+    while true {
+        let keys = Window.poll()
+        if (keys & (1 << 28)) != 0 { return 0 }
+        let edge = keys & (keys ^ controls.previous)
+        if (edge & (1 << 12)) != 0 { muted = !muted }
+        if !update(mut m, mut controls, keys, cart) {
+            report(m)
+            std.sys.Stdio.eprintln("Invalid fetch or unsupported instruction at PC ${m.r[15]}")
+            return 1
+        }
+        flush_save_data(mut m, save_path)?
+        rgba(m, mut out)
+        let paused = controls.paused || (keys & (1 << 29)) != 0
+        if paused || muted {
+            Window.stop_audio()
+        } else if available && m.sound.peak > 0 {
+            if Window.audio(m.sound.pcm.view_of()) == 0 {
+                std.sys.Stdio.eprintln("Audio output unavailable. Continuing silently.")
+                available = false
+            }
+        }
+        Window.present(out.view_of(), if paused { 1 } else { 0 })
+    }
+    0
+}
+
+test "WASD, JK, UI, Return and Shift map to the active-low keypad" {
+    let m = boot([])
+    let bits: [u64; 10] = [22, 0, 18, 3, 9, 10, 20, 8, 26, 27]
+    let masks: [u64; 10] = [64, 32, 128, 16, 1, 2, 512, 256, 8, 4]
+    for i in 0..10 {
+        keypad(mut m, buttons(1 << bits[i]))
+        assert load(m, 0x04000130, 2) == 1023 - masks[i]
+    }
+    keypad(mut m, buttons(513))
+    assert load(m, 0x04000130, 2) == 990
+    keypad(mut m, 0)
+    assert load(m, 0x04000130, 2) == 1023
+}
+
+test "focus loss, pause, single step and reset" {
+    let cart = paddle()
+    let m = boot(cart.clone())
+    let c = Controls { previous: 0, paused: false }
+    assert update(mut m, mut c, 513, cart)
+    assert m.r[2] == 96
+    assert update(mut m, mut c, 1 << 29, cart)
+    assert load(m, 0x04000130, 2) == 1023
+    assert update(mut m, mut c, 1 << 15, cart)
+    assert update(mut m, mut c, 1 << 15, cart)
+    assert c.paused && m.ticks == FRAME_TICKS
+    assert update(mut m, mut c, 1 << 13, cart)
+    assert update(mut m, mut c, 1 << 13, cart)
+    assert c.paused && m.ticks == 2 * FRAME_TICKS
+    assert update(mut m, mut c, 1 << 17, cart)
+    assert !c.paused && m.ticks == FRAME_TICKS && m.r[2] == 100
+}
+
+test "600 player frames match direct cartridge input and split execution" {
+    let cart = paddle()
+    let m = boot(cart.clone())
+    let reference = boot(cart.clone())
+    let c = Controls { previous: 0, paused: false }
+    for i in 0..600 {
+        let left = (i / 45) % 2 == 0
+        let serve = i % 100 == 0
+        let keys: u64 = (if left { 1 } else { 8 }) | (if serve { 512 } else { 0 })
+        assert update(mut m, mut c, keys, cart)
+        let pad: u64 = (if left { 32 } else { 16 }) | (if serve { 1 } else { 0 })
+        keypad(mut reference, pad)
+        assert run(mut reference, 197121)
+        assert run(mut reference, FRAME_TICKS - 197121)
+    }
+    for i in 0..16 { assert m.r[i] == reference.r[i] }
+    assert m.ticks == 600 * FRAME_TICKS
+    let pixels = Vec.new<u8>()
+    rgba(m, mut pixels)
+    let ppm = frame(reference)
+    for i in 0..38400 {
+        for j in 0..3 { assert pixels[i * 4 + j] == ppm[15 + i * 3 + j] }
+    }
+}
+
+priv fn restore_save_data(mut m: Machine, path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if path.is_empty() || !std.sys.Fs.exists(path)? { return true }
+    let data = std.sys.Fs.read(path)?
+    if data.len() != m.save_data.len() { return false }
+    m.save_data = data
+    true
+}
+
+priv fn flush_save_data(mut m: Machine, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if m.dirty && !path.is_empty() {
+        std.sys.Fs.write_atomic(path, m.save_data.view_of())?
+        m.dirty = false
+    }
+}

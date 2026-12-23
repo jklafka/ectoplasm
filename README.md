@@ -1,0 +1,151 @@
+# Blood GBA
+
+A Game Boy Advance emulator for macOS written in [Blood](https://github.com/anomalyco/blood).
+Play the built-in paddle game or load an external `.gba` file. No external ROMs or BIOS files are included.
+
+The [cartridge](src/paddle.blood) contains
+original ARM instructions for input, movement, collisions and drawing. The
+[Blood interpreter](src/machine.blood) executes them. The [AppKit binding](mac/window.m)
+handles window events, pacing and pixel presentation.
+
+## Build and play
+
+From the repository root, with [Blood 0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19) and the macOS developer tools installed,
+run the following commands.
+
+```sh
+blood load .
+blood test
+blood check
+blood lint
+mkdir -p target
+blood build gba.main -o target/gba
+./target/gba --play
+```
+
+Press **J** or **Return** to serve. Move the paddle with **A** and **D**.
+Keep the ball in play by catching it on the paddle. After a miss the ball
+returns to the paddle. Press J to serve again. The game uses only these
+controls. The emulator maps the full keypad for other cartridges.
+
+| GBA button | Key |
+|---|---|
+| Up / Left / Down / Right | W / A / S / D |
+| A / B | J / K |
+| L / R | U / I |
+| Start / Select | Return / Shift |
+
+**M** toggles sound, **P** pauses or resumes, **N** advances a single paused frame, **R** resets
+and **Escape** closes the window. Switching away pauses execution and releases
+all buttons. Resize the window for integer scaling.
+
+To run the same game from a file, export the cartridge and supply its path.
+
+```sh
+./target/gba --paddle-rom > target/paddle.gba
+./target/gba --play target/paddle.gba
+```
+
+## Headless mode
+
+Without `--play`, the same binary writes a 240×160 PPM to stdout. It defaults
+to the original color pattern cartridge and a budget of 4,000,000 clocks. The
+image comes from the last completed display frame. The game may have already
+changed VRAM for its next frame.
+
+```sh
+./target/gba > target/frame.ppm
+./target/gba --demo-rom > target/demo.gba
+./target/gba target/demo.gba 4000000 > target/replay.ppm
+cmp target/frame.ppm target/replay.ppm
+./target/gba target/paddle.gba 561792 > target/serve.ppm
+sips -s format png target/serve.ppm --out target/serve.png
+```
+
+## External games and battery saves
+
+Use an uncompressed cartridge image (up to 32 MiB). No separate BIOS file
+is needed. For example, download [2048-GBA](https://basil-termini.itch.io/2048-advance)
+and run the player from this directory after building it.
+
+```sh
+./target/gba --play "$HOME/Downloads/2048.gba"
+```
+
+Use J to advance, WASD to move, and Return for Start. A game decides when
+to save. The player atomically writes changed cartridge storage next to the
+ROM after a frame. For example, `2048.gba.blood.sav` stores 2048-GBA's SRAM.
+Keep the ROM in a writable folder and back up important progress. The player
+rejects an unexpected save length. Reset preserves battery memory.
+
+SDK markers select Flash (64 or 128 KiB) or serial EEPROM (8 KiB backing
+file for both sizes). The fallback is 32 KiB SRAM. Detection and protocol
+support are incomplete. Keep other emulators' saves separate.
+
+## Reproduce a game session
+
+Headless runs start with fresh cartridge storage and leave existing saves
+alone. Both commands write the image to stdout and diagnostics to stderr.
+The probe reports the PC, status, registers, display and interrupt state,
+DMA channels and the last 16 instruction addresses with current memory values.
+
+```sh
+./target/gba --probe game.gba 60000000 > boot.ppm 2> boot.log
+./target/gba --replay 2048.gba 240:- 3:j 120:- 3:t 60:- 3:j 90:- \
+  4:w 30:- 4:a 30:- 4:s 30:- 4:d 90:- > board.ppm 2> board.log
+```
+
+Each replay token holds the named keys for the given number of frames.
+Use lowercase WASD, J/K and U/I, with `t` for Start, `h` for Select and
+`-` for no buttons. For example, `18:dj` holds Right and A together.
+
+## Compare with mGBA
+
+The optional `--diff-mgba` command plays the same input sequence in Blood
+and an mGBA libretro core, starting both with fresh saves. It compares all
+38,400 pixels on every frame at five bits per color channel. Only this command
+loads a reference library. **Use an absolute path to a trusted native build.**
+The library runs inside the player process.
+
+Build the [tested libretro revision](https://github.com/libretro/mgba/tree/0756cfb071bf1031b60777cfa02efa360a015c32)
+with CMake, or supply your own macOS build. From the repository root,
+with CMake and Git on PATH, the following commands build it under target.
+
+```sh
+git clone https://github.com/libretro/mgba.git target/mgba
+git -C target/mgba checkout 0756cfb071bf1031b60777cfa02efa360a015c32
+cmake -S target/mgba -B target/ref -DBUILD_QT=OFF -DBUILD_SDL=OFF \
+  -DBUILD_LIBRETRO=ON -DCMAKE_BUILD_TYPE=Release -DUSE_FFMPEG=OFF \
+  -DUSE_DISCORD_RPC=OFF -DUSE_LUA=OFF -DUSE_SQLITE3=OFF -DUSE_LIBZIP=OFF
+cmake --build target/ref --target mgba_libretro
+./target/gba --diff-mgba "$PWD/target/ref/mgba_libretro.dylib" 2048.gba \
+  240:- 3:j 120:- 3:t 60:- 3:j 90:- 4:w 30:- 4:a 30:- 4:s 30:- 4:d 90:- \
+  > target/mismatch.ppm 2> target/compare.log
+```
+
+A match returns zero and leaves the image empty. A difference returns one
+and writes the first differing frame as three panels showing Blood, mGBA and
+the changed pixels in red. The log gives a one-based frame number, zero-based
+coordinates, the two colors, the Blood CPU trace and total differing frames.
+Execution failures also return one. Invalid arguments or library errors return
+two. Use the log to distinguish failures. This is a video comparison. It does
+not establish CPU, audio or save equivalence.
+
+## Timing, sound and limits
+
+The scheduler tracks Game Pak wait states, sequential fetches, branch refills,
+DMA stalls and timer overflows. It captures each scanline before HBlank DMA
+and presents completed frames at VBlank. Instructions still take effect at
+issue and DMA copies are immediate with a timing charge. Prefetch, bus
+contention, interrupts and BIOS timing remain approximate.
+
+The Blood mixer routes timer-driven Direct Sound A/B FIFOs into a 32,768 Hz
+stereo stream. The macOS player queues it through Core Audio. Mute affects
+only playback. Headless diagnostics include stereo sample count and peak.
+The legacy square, wave and noise channels are missing. Some games will be
+silent or have incomplete mixes. Device latency and long-session drift need
+further testing.
+
+Tiled modes support windows, color effects and mosaic on regular backgrounds
+and sprites. Bitmap composition, affine effects, some BIOS calls and peripherals
+are incomplete. See the [test results and roadmap](ROADMAP.md).

@@ -1,0 +1,42 @@
+namespace gba
+
+/// Total bus clocks, including the access itself. A Game Pak word uses
+/// a second sequential halfword even when the first access is nonsequential.
+priv fn bus_cycles(m: Machine, addr: u64, width: u64, sequential: bool) -> u64 {
+    let area_id = addr >> 24
+    if area_id == 2 { return if width == 4 { 6 } else { 3 } }
+    if area_id == 5 || area_id == 6 { return if width == 4 { 2 } else { 1 } }
+    if area_id < 8 || area_id > 15 { return 1 }
+    let wait = load(m, 0x04000204, 2)
+    let first: [u64; 4] = [5, 4, 3, 9]
+    if area_id >= 14 { return first[wait & 3] }
+    let area = (area_id - 8) / 2
+    let config = wait >> (2 + area * 3)
+    let next: u64 = if (config & 4) != 0 { 2 } else { 1 + (2 << area) }
+    let cost = if sequential && (addr & 0x1ffff) != 0 { next } else { first[config & 3] }
+    cost + (if width == 4 { next } else { 0 })
+}
+
+priv fn issue(mut m: Machine) -> bool {
+    let pc = m.r[15]
+    let width: u64 = if m.thumb { 2 } else { 4 }
+    if m.trace {
+        let entry = pc | (if m.thumb { 1 } else { 0 })
+        if m.history.len() < 16 { m.history.push(entry) } else { m.history[m.cursor] = entry }
+        m.cursor = (m.cursor + 1) % 16
+    }
+    let fetch = bus_cycles(m, pc, width, !m.nonseq)
+    m.nonseq = false
+    if !step(mut m) {
+        m.r[15] = pc
+        return false
+    }
+    m.busy += fetch
+    if m.r[15] != pc + width || (width == 2) != m.thumb {
+        let target = m.r[15]
+        let size: u64 = if m.thumb { 2 } else { 4 }
+        let refill = bus_cycles(m, target, size, false) + bus_cycles(m, target + size, size, true)
+        m.busy += refill
+    }
+    true
+}

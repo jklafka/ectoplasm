@@ -1,0 +1,643 @@
+namespace gba
+
+priv const MASK: u64 = 0xffffffff
+priv const ROM: u64 = 0x08000000
+priv const VRAM: u64 = 0x06000000
+
+priv struct Machine {
+    priv sound: Sound
+    priv r: Vec<u64>
+    priv ram: Vec<u8>
+    priv cart: Vec<u8>
+    priv save_data: Vec<u8>
+    priv flash_step: u64
+    priv flash_bank: u64
+    priv eeprom_block: u64
+    priv flash_id: bool
+    priv dirty: bool
+    priv wait_mask: u64
+    priv irq_waits: Vec<u64>
+    priv bios_bus: u64
+    priv dma_src: [u64; 4]
+    priv dma_dst: [u64; 4]
+    priv drawing: Vec<u16>
+    priv row: Vec<u64>
+    priv screen: Vec<u16>
+    priv timers: [u64; 4]
+    priv reload: [u64; 4]
+    priv elapsed: [u64; 4]
+    priv control: u64
+    priv saved: [u64; 6]
+    priv fiq: [u64; 5]
+    priv sp: [u64; 6]
+    priv lr: [u64; 6]
+    priv ticks: u64
+    priv busy: u64
+    priv nonseq: bool
+    priv timer_clock: u64
+    priv timer_due: u64
+    priv irq_check: bool
+    priv trace: bool
+    priv history: Vec<u64>
+    priv cursor: u64
+    priv halted: bool
+    priv thumb: bool
+    priv negative: bool
+    priv zero: bool
+    priv carry: bool
+    priv overflow: bool
+}
+
+priv fn boot(move cart: Vec<u8>) -> Machine {
+    let ram = Vec.with_capacity<u8>(0x60c00)
+    for _ in 0..0x60c00 { ram.push(0) }
+    ram[0x48000] = 128
+    ram[0x48006] = 126
+    ram[0x48300] = 1
+    ram[0x48130] = 255
+    ram[0x48131] = 3
+    let r = Vec.new<u64>()
+    for _ in 0..16 { r.push(0) }
+    r[13] = 0x03007f00
+    r[15] = ROM
+    let screen = Vec.with_capacity<u16>(38400)
+    for _ in 0..38400 { screen.push(32767) }
+    let drawing = screen.clone()
+    let capacity = save_capacity(cart)
+    let save_data = Vec.with_capacity<u8>(capacity)
+    for _ in 0..capacity { save_data.push(255) }
+    return Machine {
+        sound: new_sound(), row: Vec.with_capacity<u64>(240),
+        r: r, ram: ram, cart: cart, save_data: save_data, dirty: false,
+        flash_step: 0, eeprom_block: 0, flash_bank: 0, flash_id: false,
+        bios_bus: 0xe129f000, wait_mask: 0, irq_waits: [], ticks: 0, halted: false, thumb: false,
+        dma_src: [0, 0, 0, 0], dma_dst: [0, 0, 0, 0], drawing: drawing, screen: screen,
+        timers: [0, 0, 0, 0], reload: [0, 0, 0, 0], elapsed: [0, 0, 0, 0],
+        busy: 0, nonseq: true, timer_clock: 0, timer_due: std.u64.MAX, irq_check: false,
+        trace: false, history: [], cursor: 0, control: 31,
+        saved: [0, 0, 0, 0, 0, 0], fiq: [0, 0, 0, 0, 0],
+        sp: [0, 0, 0x03007fa0, 0x03007fe0, 0, 0], lr: [0, 0, 0, 0, 0, 0],
+        negative: false, zero: false, carry: false, overflow: false,
+    }
+}
+
+/// Pack the separate memory banks into one buffer, preserving address mirrors.
+priv fn offset(addr: u64) -> u64 {
+    match addr >> 24 {
+        2 => addr & 0x3ffff,
+        3 => 0x40000 + (addr & 0x7fff),
+        4 => if addr < 0x04000400 { 0x48000 + (addr & 0x3ff) } else { 0x60c00 },
+        5 => 0x48400 + (addr & 0x3ff),
+        6 => {
+            let v = addr & 0x1ffff
+            if v >= 0x18000 { 0x48800 + v - 0x8000 } else { 0x48800 + v }
+        },
+        7 => 0x60800 + (addr & 0x3ff),
+        _ => 0x60c00,
+    }
+}
+
+priv fn read_byte(m: Machine, addr: u64) -> u64 {
+    // A cartridge data read in BIOS space sees the last prefetched bus word.
+    if addr < 0x4000 { return (m.bios_bus >> ((addr & 3) * 8)) & 255 }
+    if addr >= 0x0e000000 && addr < 0x10000000 { return save_read(m, addr) }
+    if addr >= ROM && addr < 0x0e000000 {
+        if eeprom_port(m, addr) { return if (addr & 1) == 0 { 1 } else { 0 } }
+        let i = addr & 0x1ffffff
+        if i < m.cart.len() { return m.cart[i].to_u64() }
+        return 0
+    }
+    let i = offset(addr)
+    if i >= m.ram.len() { return 0 }
+    m.ram[i].to_u64()
+}
+
+priv fn load(m: Machine, addr: u64, size: u64) -> u64 {
+    if addr >= 0x0e000000 && addr < 0x10000000 {
+        let v = save_read(m, addr)
+        return v * (if size == 4 { 0x01010101 } else if size == 2 { 0x101 } else { 1 })
+    }
+    let value: u64 = 0
+    for i in 0..size {
+        value = value | (read_byte(m, addr + i) << (8 * i))
+    }
+    value
+}
+
+priv fn store(mut m: Machine, addr: u64, size: u64, value: u64) {
+    if addr >= 0x0e000000 && addr < 0x10000000 {
+        let byte = (value >> ((addr & (size - 1)) * 8)) & 255
+        save_write(mut m, addr, byte)
+        return
+    }
+    if size == 1 && (addr >> 24) == 7 { return }
+    if size == 1 && ((addr >> 24) == 5 || (addr >> 24) == 6) {
+        let j = offset(addr & 0xfffffffe)
+        let byte = (value & 255).to_u8()
+        m.ram[j] = byte
+        m.ram[j + 1] = byte
+        return
+    }
+    for i in 0..size {
+        let j = offset(addr + i)
+        if j < m.ram.len() { m.ram[j] = ((value >> (8 * i)) & 255).to_u8() }
+    }
+}
+
+priv fn condition(m: Machine, code: u64) -> bool {
+    let yes = match code >> 1 {
+        0 => m.zero,
+        1 => m.carry,
+        2 => m.negative,
+        3 => m.overflow,
+        4 => m.carry && !m.zero,
+        5 => m.negative == m.overflow,
+        6 => !m.zero && m.negative == m.overflow,
+        _ => true,
+    }
+    yes != ((code & 1) == 1)
+}
+
+/// Use a wide intermediate to retain the carry out of bit 31.
+priv fn alu(mut m: Machine, op: u64, dst: u64, a: u64, b: u64, flags: bool) {
+    let value = match op {
+        0 => a & b,
+        1 => a ^ b,
+        2 => a + (MASK ^ b) + 1,
+        3 => b + (MASK ^ a) + 1,
+        4 => a + b,
+        5 => a + b + (if m.carry { 1 } else { 0 }),
+        6 => a + (MASK ^ b) + (if m.carry { 1 } else { 0 }),
+        7 => b + (MASK ^ a) + (if m.carry { 1 } else { 0 }),
+        8 => a & b,
+        9 => a ^ b,
+        10 => a + (MASK ^ b) + 1,
+        11 => a + b,
+        12 => a | b,
+        13 => b,
+        14 => a & (MASK ^ b),
+        _ => MASK ^ b,
+    }
+    let result = value & MASK
+    if flags {
+        m.zero = result == 0
+        m.negative = result >= 0x80000000
+        if (op >= 2 && op <= 7) || op == 10 || op == 11 {
+            m.carry = value > MASK
+            let lhs = if op == 3 || op == 7 { b } else { a }
+            let sub = op == 2 || op == 3 || op == 6 || op == 7 || op == 10
+            m.overflow = (((a ^ b) >> 31) == 1) == sub && ((lhs ^ result) >> 31) == 1
+        }
+    }
+    if op < 8 || op >= 12 { m.r[dst] = result }
+}
+
+test "little endian RAM and cartridge mirrors" {
+    let m = boot([1, 2, 3, 4])
+    assert load(m, 0x0a000000, 4) == 0x04030201
+    store(mut m, 0x02000000, 4, 0x12345678)
+    assert load(m, 0x02040002, 2) == 0x1234
+}
+
+priv fn extend(x: u64, bits: u64) -> u64 {
+    let limit: u64 = 1 << bits
+    if x >= limit / 2 { x + (MASK + 1 - limit) } else { x }
+}
+
+priv fn exchange(mut m: Machine, target: u64) {
+    m.thumb = (target & 1) != 0
+    m.r[15] = if m.thumb { target & 0xfffffffe } else { target & 0xfffffffc }
+}
+
+priv fn advance(addr: u64, mode: u64, size: u64) -> u64 {
+    if mode == 2 { return addr }
+    if mode == 1 { return (addr + MASK + 1 - size) & MASK }
+    (addr + size) & MASK
+}
+
+/// Enabling a channel latches the addresses. Repeating transfers keep the
+/// advanced source address, and optionally reload the destination.
+priv fn dma_start(mut m: Machine, channel: u64) {
+    let base = 0x040000b0 + channel * 12
+    let control = load(m, base + 10, 2)
+    if (control & 0x8000) == 0 { return }
+    let width: u64 = if (control & 1024) == 0 { 2 } else { 4 }
+    let src = load(m, base, 4) & ((if channel == 0 { 0x08000000 } else { 0x10000000 }) - width)
+    let dst = load(m, base + 4, 4) & ((if channel == 3 { 0x10000000 } else { 0x08000000 }) - width)
+    m.dma_src[channel] = src
+    m.dma_dst[channel] = dst
+    let requests = dma_transfer(mut m, channel, 0)
+    request_irq(mut m, requests)
+}
+
+priv fn dma_transfer(mut m: Machine, channel: u64, timing: u64) -> u64 {
+    let base = 0x040000b0 + channel * 12
+    let control = load(m, base + 10, 2)
+    if (control & 0xb000) != (0x8000 | (timing << 12)) { return 0 }
+    let size: u64 = if (control & 1024) == 0 { 2 } else { 4 }
+    let src = m.dma_src[channel]
+    let dst = m.dma_dst[channel]
+    let limit: u64 = if channel == 3 { 65536 } else { 16384 }
+    let count = load(m, base + 8, 2) & (limit - 1)
+    if count == 0 { count = limit }
+    let first = bus_cycles(m, src, size, false) + bus_cycles(m, dst, size, false)
+    let sequential = bus_cycles(m, src, size, true) + bus_cycles(m, dst, size, true)
+    m.busy += 2 + first + (count - 1) * sequential
+    m.nonseq = true
+    if channel == 3 && size == 2 && eeprom_dma(mut m, src, dst, count) {
+        store(mut m, base + 10, 2, control & 0x7fff)
+        return if (control & 0x4000) != 0 { 2048 } else { 0 }
+    }
+    for _ in 0..count {
+        let data = load(m, src, size)
+        store(mut m, dst, size, data)
+        src = advance(src, (control >> 7) & 3, size)
+        dst = advance(dst, (control >> 5) & 3, size)
+    }
+    m.dma_src[channel] = src
+    if ((control >> 5) & 3) != 3 { m.dma_dst[channel] = dst }
+    if timing == 0 || (control & 512) == 0 {
+        store(mut m, base + 10, 2, control & 0x7fff)
+    }
+    if (control & 0x4000) != 0 { 256 << channel } else { 0 }
+}
+
+priv fn transfer(mut m: Machine, addr: u64, reg: u64, size: u64, reading: bool) {
+    let cost = bus_cycles(m, addr, size, false)
+    m.busy += cost + (if reading { 1 } else { 0 })
+    m.nonseq = true
+    if addr >= 0x04000100 && addr < 0x04000110 { sync_timers(mut m) }
+    if !reading && addr >= 0x04000200 && addr < 0x0400020c { m.irq_check = true }
+    if addr >= 0x0e000000 && addr < 0x10000000 {
+        if reading {
+            let value = load(m, addr, size)
+            m.r[reg] = value
+        } else {
+            let value = m.r[reg]
+            store(mut m, addr, size, value)
+        }
+        return
+    }
+    if reading {
+        let raw = load(m, addr & (MASK + 1 - size), size)
+        let data = shift32(mut m, raw, 3, (addr & (size - 1)) * 8, false, false)
+        m.r[reg] = data
+    } else {
+        let data = m.r[reg]
+        if addr >= 0x040000a0 && addr < 0x040000a8 {
+            enqueue(mut m.sound, (addr - 0x040000a0) / 4, data, size)
+            return
+        }
+        if addr == 0x04000130 { return }
+        if addr == 0x04000200 && size == 4 {
+            let pending = load(m, 0x04000202, 2)
+            store(mut m, addr, 2, data)
+            store(mut m, addr + 2, 2, pending & (MASK ^ (data >> 16)))
+            return
+        }
+        if addr >= 0x04000100 && addr < 0x04000110 {
+            timer_write(mut m, addr, size, data)
+            return
+        }
+        if addr == 0x04000202 {
+            let pending = load(m, addr, 2)
+            store(mut m, addr, 2, pending & (MASK ^ data))
+            return
+        }
+        store(mut m, addr & (MASK + 1 - size), size, data)
+        if addr <= 0x04000083 && addr + size > 0x04000083 { sound_control(mut m) }
+        if addr == 0x04000301 && size == 1 { m.halted = true }
+        if addr >= 0x040000b0 && addr <= 0x040000df {
+            let offset = addr - 0x040000b0
+            if offset % 12 + size >= 12 { dma_start(mut m, offset / 12) }
+        }
+    }
+}
+
+priv fn arm(mut m: Machine, pc: u64, ins: u64) -> bool {
+    m.r[15] = pc + 4
+    if !condition(m, ins >> 28) { return true }
+    if (ins & 0x0f000000) == 0x0f000000 { return bios(mut m, (ins >> 16) & 255) }
+    let rm = ins & 15
+    let b = if rm == 15 { pc + 8 } else { m.r[rm] }
+    if (ins & 0x0ffffff0) == 0x012fff10 {
+        exchange(mut m, b)
+        return true
+    }
+    if (ins & 0x0e000000) == 0x0a000000 {
+        if (ins & 0x01000000) != 0 { m.r[14] = pc + 4 }
+        m.r[15] = (pc + 8 + extend(ins & 0xffffff, 24) * 4) & MASK
+        return true
+    }
+    let rn = (ins >> 16) & 15
+    let a = if rn == 15 { pc + 8 } else { m.r[rn] }
+    let dst = (ins >> 12) & 15
+    let flag = (ins & 0x100000) != 0
+    if (ins & 0x0e000000) == 0x08000000 {
+        let restore = flag && (ins & 0x408000) == 0x408000
+        let ok = multiple(mut m, rn, ins & 65535, !restore && (ins & 0x400000) != 0, (ins & 0x800000) != 0,
+            (ins & 0x1000000) != 0, (ins & 0x200000) != 0, flag)
+        if ok && restore { restore_status(mut m) }
+        return ok
+    }
+    if (ins & 0x0fbf0fff) == 0x010f0000 {
+        let bits = if (ins & 0x400000) != 0 { m.saved[bank(m.control)] } else { cpsr(m) }
+        m.r[dst] = bits
+        return true
+    }
+    if (ins & 0x0fb0fff0) == 0x0120f000 || (ins & 0x0fb0f000) == 0x0320f000 {
+        let rot = ((ins >> 8) & 15) * 2
+        let imm = ins & 255
+        let value = if (ins & 0x2000000) == 0 { b } else {
+            ((imm >> rot) | (imm << (32 - rot))) & MASK
+        }
+        if (ins & 0x400000) != 0 {
+            let idx = bank(m.control)
+            let mask: u64 = 0
+            for i in 0..4 { if (rn & (1 << i)) != 0 { mask = mask | (255 << (8 * i)) } }
+            m.saved[idx] = (m.saved[idx] & (MASK ^ mask)) | (value & mask)
+        } else { write_status(mut m, value, rn) }
+        return true
+    }
+    let wide = (ins & 0x0f8000f0) == 0x00800090
+    if wide || (ins & 0x0fc000f0) == 0x00000090 {
+        multiply(mut m, ins, wide)
+        return true
+    }
+    if (ins & 0x0fb00ff0) == 0x01000090 {
+        let size: u64 = if (ins & 0x400000) != 0 { 1 } else { 4 }
+        transfer(mut m, a, dst, size, true)
+        store(mut m, a & (MASK + 1 - size), size, b)
+        return true
+    }
+    let half = (ins & 0x0e000090) == 0x90
+    if half || (ins & 0x0c000000) == 0x04000000 {
+        let delta = ins & 4095
+        let size: u64 = if (ins & 0x400000) != 0 { 1 } else { 4 }
+        if half {
+            if (ins & 96) == 0 || (!flag && (ins & 64) != 0) { return false }
+            size = 2
+            delta = if (ins & 0x400000) != 0 { ((ins >> 4) & 240) | rm } else { b }
+        } else if (ins & 0x2000000) != 0 {
+            if (ins & 16) != 0 { return false }
+            delta = shift32(mut m, b, (ins >> 5) & 3, (ins >> 7) & 31, true, false)
+        }
+        let up = (ins & 0x800000) != 0
+        let next = advance(a, if up { 0 } else { 1 }, delta)
+        let pre = (ins & 0x1000000) != 0
+        let addr = if pre { next } else { a }
+        if half && (ins & 64) != 0 {
+            signed_load(mut m, addr, dst, (ins & 32) != 0)
+        } else {
+            if !flag && dst == 15 { m.r[15] = pc + 12 }
+            transfer(mut m, addr, dst, size, flag)
+            if !flag && dst == 15 { m.r[15] = pc + 4 }
+            if flag && dst == 15 { m.r[15] = m.r[15] & 0xfffffffc }
+        }
+        if (!pre || (ins & 0x200000) != 0) && (!flag || dst != rn) { m.r[rn] = next }
+        return true
+    }
+    if (ins & 0x0c000000) != 0 { return false }
+    let op = (ins >> 21) & 15
+    if op >= 8 && op <= 11 && !flag { return false }
+    let logical = flag && (op < 2 || op == 8 || op == 9 || op >= 12)
+    let operand = b
+    if (ins & 0x2000000) != 0 {
+        operand = shift32(mut m, ins & 255, 3, ((ins >> 8) & 15) * 2, false, logical)
+    } else {
+        let reg = (ins & 16) != 0
+        let amount = if reg { m.r[(ins >> 8) & 15] } else { (ins >> 7) & 31 }
+        if reg && rn == 15 { a = pc + 12 }
+        if reg && rm == 15 { b = pc + 12 }
+        operand = shift32(mut m, b, (ins >> 5) & 3, amount, !reg, logical)
+    }
+    alu(mut m, op, dst, a, operand, flag)
+    if dst == 15 {
+        if flag && bank(m.control) != 0 {
+            restore_status(mut m)
+        }
+        m.r[15] = m.r[15] & (if m.thumb { 0xfffffffe } else { 0xfffffffc })
+    }
+    true
+}
+
+priv fn thumb_step(mut m: Machine, pc: u64, ins: u64) -> bool {
+    m.r[15] = pc + 2
+    if (ins >> 8) == 0xdf { return bios(mut m, ins & 255) }
+    let dst = ins & 7
+    let src = (ins >> 3) & 7
+    let a = m.r[src]
+    if (ins & 0xff87) == 0x4700 {
+        let reg = (ins >> 3) & 15
+        let target = if reg == 15 { pc + 4 } else { m.r[reg] }
+        exchange(mut m, target)
+    } else if (ins & 0xe000) == 0x2000 {
+        let reg = (ins >> 8) & 7
+        let op: u64 = match (ins >> 11) & 3 { 0 => 13, 1 => 10, 2 => 4, _ => 2 }
+        let old = m.r[reg]
+        alu(mut m, op, reg, old, ins & 255, true)
+    } else if (ins & 0xf800) == 0x1800 {
+        let rhs = (ins >> 6) & 7
+        let b = if (ins & 1024) != 0 { rhs } else { m.r[rhs] }
+        alu(mut m, if (ins & 512) != 0 { 2 } else { 4 }, dst, a, b, true)
+    } else if (ins & 0xf800) == 0x4800 {
+        let addr = ((pc + 4) & 0xfffffffc) + (ins & 255) * 4
+        transfer(mut m, addr, (ins >> 8) & 7, 4, true)
+    } else if ins >= 0x6000 && ins < 0x9000 {
+        let size: u64 = if ins >= 0x8000 { 2 } else if ins >= 0x7000 { 1 } else { 4 }
+        transfer(mut m, (a + ((ins >> 6) & 31) * size) & MASK, dst, size, (ins & 2048) != 0)
+    } else if ins >= 0xd000 && ins < 0xde00 {
+        if condition(m, (ins >> 8) & 15) {
+            m.r[15] = (pc + 4 + extend(ins & 255, 8) * 2) & MASK
+        }
+    } else if (ins & 0xf800) == 0xe000 {
+        m.r[15] = (pc + 4 + extend(ins & 2047, 11) * 2) & MASK
+    } else {
+        return thumb_extra(mut m, pc, ins)
+    }
+    true
+}
+
+priv fn step(mut m: Machine) -> bool {
+    if m.r[15] == 0x138 && bank(m.control) == 2 {
+        finish_irq(mut m)
+        return true
+    }
+    let pc = m.r[15]
+    let bank = pc >> 24
+    if bank != 2 && bank != 3 {
+        if pc < ROM || pc >= 0x0e000000 { return false }
+        let width: u64 = if m.thumb { 2 } else { 4 }
+        if (pc & 0x1ffffff) + width > m.cart.len() { return false }
+    }
+    if m.thumb {
+        let ins = load(m, pc, 2)
+        return thumb_step(mut m, pc, ins)
+    }
+    let ins = load(m, pc, 4)
+    arm(mut m, pc, ins)
+}
+
+test "BX switches to Thumb and a conditional branch loops until zero" {
+    let m = boot([0x10, 0xff, 0x2f, 0xe1, 3, 0x21, 1, 0x39, 0xfd, 0xd1])
+    m.r[0] = ROM + 5
+    for _ in 0..8 { assert step(mut m) }
+    assert m.thumb && m.zero && m.carry
+    assert m.r[1] == 0 && m.r[15] == ROM + 10
+}
+
+/// Original ARM program. Each pixel encodes (x XOR y, x, y) modulo 32.
+priv fn demo() -> Vec<u8> {
+    let words: Vec<u64> = [
+        0xe3a00301, 0xe3a01b01, 0xe2811003, 0xe1c010b0, // DISPCNT = BG2 | mode 3
+        0xe3a00406, 0xe3a03000, // r0 = VRAM, r3 = y
+        0xe3a02000, // row: x = 0
+        0xe0224003, 0xe204401f, // pixel: red
+        0xe202501f, 0xe1844285, // green
+        0xe203501f, 0xe1844505, // blue
+        0xe0c040b2, // STRH r4, [r0], #2
+        0xe2822001, 0xe35200f0, 0x1afffff5, // ++x, compare 240, BNE pixel
+        0xe2833001, 0xe35300a0, 0x1afffff1, // ++y, compare 160, BNE row
+        0xeafffffe, // idle
+    ]
+    arm_bytes(words)
+}
+
+priv fn arm_bytes(words: Vec<u64>) -> Vec<u8> {
+    let cart = Vec.new<u8>()
+    for word in words {
+        for i in 0..4 { cart.push(((word >> (i * 8)) & 255).to_u8()) }
+    }
+    cart
+}
+
+priv fn pixel(m: Machine, control: u64, x: u64, y: u64) -> u64 {
+    if (control & 128) != 0 { return 0x7fff }
+    let page: u64 = if (control & 16) != 0 { 0xa000 } else { 0 }
+    let mode = control & 7
+    if (control & 1024) == 0 || mode < 3 || mode > 5 { return 0 }
+    let pos = y * 240 + x
+    if mode == 3 { return load(m, VRAM + pos * 2, 2) }
+    if mode == 4 {
+        let index = read_byte(m, VRAM + page + pos)
+        return load(m, 0x05000000 + index * 2, 2)
+    }
+    if x >= 160 || y >= 128 { return load(m, 0x05000000, 2) }
+    load(m, VRAM + page + (y * 160 + x) * 2, 2)
+}
+
+priv fn frame(m: Machine) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(115215)
+    let header = "P6\n240 160\n255\n"
+    for i in 0..header.len() { out.push(header.byte(i)) }
+    render(m, mut out, false)
+    out
+}
+
+priv fn render(m: Machine, mut out: Vec<u8>, alpha: bool) {
+    for pixel in m.screen {
+        let color = pixel.to_u64()
+        for i in 0..3 {
+            let c = (color >> (i * 5)) & 31
+            out.push(((c << 3) | (c >> 2)).to_u8())
+        }
+        if alpha { out.push(255) }
+    }
+}
+
+
+test "ARM demo fills the entire mode 3 screen" {
+    let m = boot(demo())
+    assert run(mut m, 4000000)
+    assert m.r[15] == ROM + 80
+    assert load(m, 0x04000000, 2) == 0x403
+    for y in 0..160 {
+        for x in 0..240 {
+            let expected = ((x ^ y) & 31) + (x % 32) * 32 + (y % 32) * 1024
+            assert pixel(m, 0x403, x, y) == expected
+        }
+    }
+}
+
+test "DMA3 fills the second mode 4 page from a fixed halfword" {
+    let m = boot([1, 2])
+    store(mut m, 0x05000002, 2, 31)
+    store(mut m, 0x05000004, 2, 0x7c00)
+    store(mut m, 0x040000d4, 4, ROM)
+    store(mut m, 0x040000d8, 4, VRAM + 0xa000)
+    m.r[0] = 0x81000002
+    transfer(mut m, 0x040000dc, 0, 4, false)
+    assert load(m, 0x040000de, 2) == 0x100
+    assert pixel(m, 0x404, 0, 0) == 0
+    assert pixel(m, 0x414, 0, 0) == 31
+    assert pixel(m, 0x414, 3, 0) == 0x7c00
+    assert pixel(m, 0x414, 4, 0) == 0
+}
+
+test "mode 5 page edge, backdrop and forced blank" {
+    let m = boot([])
+    store(mut m, VRAM + 0x13ffe, 2, 0x3e0)
+    store(mut m, 0x05000000, 2, 31)
+    assert pixel(m, 0x415, 159, 127) == 0x3e0
+    assert pixel(m, 0x415, 160, 127) == 31
+    assert pixel(m, 0x495, 159, 127) == 0x7fff
+}
+
+test "ARM arithmetic distinguishes unsigned carry from signed overflow" {
+    let m = boot([])
+    alu(mut m, 4, 1, 0x7fffffff, 1, true)
+    assert m.overflow && !m.carry && m.negative
+    alu(mut m, 4, 1, MASK, 1, true)
+    assert !m.overflow && m.carry && m.zero
+    alu(mut m, 2, 1, 0, 1, true)
+    assert !m.carry && m.negative && m.r[1] == MASK
+}
+
+test "unsupported instructions and truncated cartridges stop execution" {
+    let m = boot([0, 0, 0, 0xef])
+    assert !run(mut m, 1)
+    assert m.r[15] == ROM
+    m.r[15] = ROM + 4
+    assert !step(mut m)
+}
+
+priv const FRAME_TICKS: u64 = 280896
+
+priv fn keypad(mut m: Machine, pressed: u64) {
+    store(mut m, 0x04000130, 2, 1023 ^ (pressed & 1023))
+}
+
+/// Preserve unfinished bus cycles across arbitrary host budget boundaries.
+/// Instructions commit at issue. Events can fire while the CPU is occupied.
+priv fn run(mut m: Machine, budget: u64) -> bool {
+    if budget > std.u64.MAX - m.ticks { return false }
+    let end = m.ticks + budget
+    while m.ticks < end {
+        let phase = (m.ticks % FRAME_TICKS + LCD_START) % 1232
+        if phase == 0 || phase == 1008 { display_event(mut m, phase) }
+        if m.busy == 0 {
+            if m.irq_check { deliver_irq(mut m) }
+            if !m.halted && !issue(mut m) { return false }
+        }
+        let limit: u64 = if phase < 1008 { 1008 } else { 1232 }
+        let delta = std.num.min(limit - phase, end - m.ticks)
+        delta = std.num.min(delta, 512 - (m.ticks % 512))
+        delta = std.num.min(delta, m.timer_due - m.ticks)
+        if m.busy != 0 {
+            delta = std.num.min(delta, m.busy)
+            m.busy -= delta
+        }
+        m.ticks += delta
+        if m.ticks == m.timer_due { sync_timers(mut m) }
+        if m.ticks % 512 == 0 { sample(mut m) }
+    }
+    if m.timer_due != std.u64.MAX { sync_timers(mut m) }
+    true
+}
+
+priv fn next_frame(mut m: Machine, pressed: u64) -> bool {
+    m.sound.pcm.clear()
+    keypad(mut m, pressed)
+    let remaining = FRAME_TICKS - m.ticks % FRAME_TICKS
+    run(mut m, remaining)
+}

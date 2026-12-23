@@ -1,0 +1,128 @@
+namespace gba
+
+priv fn timer_write(mut m: Machine, addr: u64, size: u64, data: u64) {
+    let index = (addr - 0x04000100) / 4
+    let base = 0x04000100 + 4 * index
+    let old = load(m, base + 2, 2)
+    store(mut m, addr, size, data)
+    if addr < base + 2 {
+        let value = load(m, base, 2)
+        m.reload[index] = value
+    }
+    let control = load(m, base + 2, 2)
+    if (old & 7) != (control & 7) { m.elapsed[index] = 0 }
+    if (old & 128) == 0 && (control & 128) != 0 {
+        m.timers[index] = m.reload[index]
+        m.elapsed[index] = 0
+    }
+    let count = m.timers[index]
+    store(mut m, base, 2, count)
+    schedule_timers(mut m)
+}
+
+/// Advance enabled counters to the current bus cycle. Cascaded counters
+/// receive the exact number of overflows from their predecessor.
+priv fn advance_timers(mut m: Machine, ticks: u64) -> u64 {
+    let irqs: u64 = 0
+    let overflows: u64 = 0
+    let divisors: [u64; 4] = [1, 64, 256, 1024]
+    for i in 0..4 {
+        let base = 0x04000100 + i * 4
+        let control = load(m, base + 2, 2)
+        if (control & 128) == 0 {
+            overflows = 0
+            continue
+        }
+        let delta = overflows
+        if i == 0 || (control & 4) == 0 {
+            let divisor = divisors[control & 3]
+            let total = m.elapsed[i] + ticks
+            delta = total / divisor
+            m.elapsed[i] = total % divisor
+        }
+        overflows = 0
+        let count = m.timers[i] + delta
+        if count >= 65536 {
+            let period = 65536 - m.reload[i]
+            overflows = 1 + (count - 65536) / period
+            if i < 2 { sound_tick(mut m, i) }
+            count = m.reload[i] + (count - 65536) % period
+            if (control & 64) != 0 { irqs = irqs | (8 << i) }
+        }
+        m.timers[i] = count
+        store(mut m, base, 2, count)
+    }
+    irqs
+}
+
+/// Match the no-BIOS startup phase of the mGBA reference. The display
+/// is on line 126 with 117 clocks remaining until the first HBlank.
+priv const LCD_START: u64 = 126 * 1232 + 891
+
+priv fn display_event(mut m: Machine, phase: u64) {
+    let line = ((m.ticks % FRAME_TICKS + LCD_START) / 1232) % 228
+    let status = load(m, 0x04000004, 2) & 0xfff8
+    let requests: u64 = 0
+    if line >= 160 && line < 227 { status = status | 1 }
+    if line == (status >> 8) { status = status | 4 }
+    if phase == 0 {
+        store(mut m, 0x04000006, 2, line)
+        if line == 160 { std.mem.swap(mut m.screen, mut m.drawing) }
+        if line == 160 && (status & 8) != 0 { requests = requests | 1 }
+        if (status & 36) == 36 { requests = requests | 4 }
+    } else {
+        status = status | 2
+        if line < 160 { scanline(mut m, line) }
+        if (status & 16) != 0 { requests = requests | 2 }
+    }
+    store(mut m, 0x04000004, 2, status)
+    if (line == 160 && phase == 0) || (line < 160 && phase != 0) {
+        let timing: u64 = if phase == 0 { 1 } else { 2 }
+        for i in 0..4 { requests = requests | dma_transfer(mut m, i, timing) }
+    }
+    request_irq(mut m, requests)
+}
+
+priv fn request_irq(mut m: Machine, requests: u64) {
+    if requests == 0 { return }
+    let pending = load(m, 0x04000202, 2)
+    store(mut m, 0x04000202, 2, pending | requests)
+    m.irq_check = true
+}
+
+/// Delivery waits for the instruction or DMA transfer to finish. HALT can
+/// wake with the master interrupt switch off, independently of IRQ entry.
+priv fn deliver_irq(mut m: Machine) {
+    m.irq_check = false
+    let enabled = load(m, 0x04000200, 2) & load(m, 0x04000202, 2)
+    if enabled == 0 { return }
+    if (enabled & m.wait_mask) != 0 { m.wait_mask = 0 }
+    if bank(m.control) != 2 {
+        m.halted = m.wait_mask != 0
+        interrupt(mut m)
+        if bank(m.control) == 2 {
+            m.halted = false
+            m.nonseq = true
+        }
+    }
+}
+
+priv fn schedule_timers(mut m: Machine) {
+    let divisors: [u64; 4] = [1, 64, 256, 1024]
+    m.timer_clock = m.ticks
+    m.timer_due = std.u64.MAX
+    for i in 0..4 {
+        let control = load(m, 0x04000102 + i * 4, 2)
+        if (control & 128) == 0 || (i != 0 && (control & 4) != 0) { continue }
+        let delta = (65536 - m.timers[i]) * divisors[control & 3] - m.elapsed[i]
+        m.timer_due = std.num.min(m.timer_due, m.ticks + delta)
+    }
+}
+
+priv fn sync_timers(mut m: Machine) {
+    if m.timer_clock == m.ticks { return }
+    let delta = m.ticks - m.timer_clock
+    let requests = advance_timers(mut m, delta)
+    request_irq(mut m, requests)
+    schedule_timers(mut m)
+}
