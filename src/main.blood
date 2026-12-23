@@ -23,14 +23,21 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std
             std.sys.Stdio.eprintln("Expected a 4-byte to 32 MiB ROM.")
             return 2
         }
-        provide { Window } { return player(cart, if args.len() == 2 { "${args[1]}.blood.sav" } else { "" })? }
+        let .Some(config) = read_controls()? else { return 2 }
+        provide { Window } { return player(cart, if args.len() == 2 { "${args[1]}.blood.sav" } else { "" }, config)? }
+    }
+    if args.len() == 1 && args[0] == "--controls" {
+        let .Some(config) = read_controls()? else { return 2 }
+        let map = load_controls(config, "") catch { BadControls { .. } => return 2 }
+        std.sys.Stdio.write_out(std.bytes.of_str(controls_text(map)).view_of())?
+        return 0
     }
     if args.len() == 1 && args[0] == "--demo-rom" {
         std.sys.Stdio.write_out(demo())?
         return 0
     }
     if args.len() > 2 || (args.len() > 0 && args[0].starts_with("-")) {
-        std.sys.Stdio.eprintln("usage: ectoplasm --diff-mgba LIB ROM FRAMES:KEYS... | ectoplasm [--probe] [ROM [ticks]] | ectoplasm --replay ROM FRAMES:KEYS... > frame.ppm  |  ectoplasm --play [ROM]  |  ectoplasm --demo-rom or --paddle-rom > ROM")
+        std.sys.Stdio.eprintln("usage: ectoplasm --diff-mgba LIB ROM FRAMES:KEYS... | ectoplasm [--probe] [ROM [ticks]] | ectoplasm --replay ROM FRAMES:KEYS... > frame.ppm  |  ectoplasm --play [ROM]  |  ectoplasm --controls  |  ectoplasm --demo-rom or --paddle-rom > ROM")
         return 2
     }
     let budget: u64 = if args.len() == 2 { std.num.parse_u64(args[1]) ?? 0 } else { 4000000 }
@@ -94,18 +101,44 @@ priv fn report(m: Machine) needs { std.sys.Stdio } {
     }
 }
 
+/// A missing file means the defaults. Report a mistake instead of starting
+/// a game with controls the player did not choose.
+priv fn read_controls() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let path = std.sys.Env.var("ECTOPLASM_CONTROLS") ?? ""
+    if path.is_empty() {
+        let home = std.sys.Env.var("HOME") ?? ""
+        path = "$home/Library/Application Support/Ectoplasm/controls.conf"
+        if !std.sys.Fs.exists(path)? { return .Some("") }
+    }
+    let text = std.sys.Fs.read_text(path) catch {
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("$path is not UTF-8 text.")
+            return .None
+        },
+        _ => ?,
+    }
+    check_controls(text) catch {
+        BadControls { line, message } => {
+            let place = if line == 0 { path } else { "$path line $line" }
+            std.sys.Stdio.eprintln("$place: $message")
+            return .None
+        },
+    }
+    .Some(text)
+}
+
+/// Replay letters stay fixed whatever the player's own controls are.
 priv fn replay_keys(text: str) -> u64 {
     if text == "-" { return 0 }
     if text.is_empty() { return 1024 }
     let result: u64 = 0
     for key in text.chars() {
-        if key == 't' { result = result | 8 }
-        else if key == 'h' { result = result | 4 }
-        else if key >= 'a' && key <= 'z' {
-            let button = buttons(1 << (key.to_u64() - 97))
-            if button == 0 { return 1024 }
-            result = result | button
-        } else { return 1024 }
+        let button: u64 = 10
+        for i in 0..10 {
+            if key == "jkhtdawsiu".byte(i).to_u32() { button = i }
+        }
+        if button == 10 { return 1024 }
+        result = result | (1 << button)
     }
     result
 }

@@ -3,11 +3,11 @@ Package {
     src: "src"
     entry: "ectoplasm.main"
     ffi: .Some { value: Ffi {
-        symbols: ["gba_window_*", "gba_reference_*"]
+        symbols: ["gba_window_*", "gba_input_*", "gba_reference_*"]
         macos: Link {
-            c_sources: ["mac/window.m", "mac/reference.m", "mac/sound.m"]
+            c_sources: ["mac/window.m", "mac/input.m", "mac/reference.m", "mac/sound.m"]
             c_flags: ["-fobjc-arc"]
-            frameworks: ["AppKit", "QuartzCore", "CoreGraphics", "AudioToolbox"]
+            frameworks: ["AppKit", "QuartzCore", "CoreGraphics", "AudioToolbox", "GameController"]
         }
     } }
 }

@@ -3,26 +3,13 @@ namespace ectoplasm
 priv extern service Window {
     fn open() -> u64 = "gba_window_open"
     fn poll() -> u64 = "gba_window_poll"
-    fn present(pixels: [u8], paused: u64) = "gba_window_present"
+    fn inputs(bank: u64) -> u64 = "gba_input_bank"
+    fn controller(mut name: [u8]) -> u64 = "gba_input_controller"
+    fn title(text: [u8]) = "gba_window_title"
+    fn present(pixels: [u8]) = "gba_window_present"
     fn close() = "gba_window_close"
     fn audio(samples: [i16]) -> u64 = "gba_window_audio"
     fn stop_audio() = "gba_window_stop_audio"
-}
-
-// Native letter bits follow the alphabet. Return and Shift occupy bits 26 and 27.
-priv fn buttons(keys: u64) -> u64 {
-    // A, B, Select, Start, Right, Left, Up, Down, R, L
-    let letters = "jk  dawsiu"
-    let mask: u64 = 0
-    for i in 0..10 {
-        let bit: u64 = match i {
-            2 => 27,
-            3 => 26,
-            _ => letters.byte(i).to_u64() - 97,
-        }
-        if (keys & (1 << bit)) != 0 { mask = mask | (1 << i) }
-    }
-    mask
 }
 
 priv fn rgba(m: Machine, mut out: Vec<u8>) {
@@ -40,22 +27,22 @@ priv struct Controls {
 priv fn update(mut m: Machine, mut controls: Controls, keys: u64, cart: Vec<u8>) -> bool {
     let edge = keys & (keys ^ controls.previous)
     controls.previous = keys
-    if (keys & (1 << 29)) != 0 {
+    if (keys & UNFOCUSED) != 0 {
         keypad(mut m, 0)
         return true
     }
-    if (edge & (1 << 15)) != 0 { controls.paused = !controls.paused } // P
-    if (edge & (1 << 17)) != 0 { // R
+    if (edge & PAUSE) != 0 { controls.paused = !controls.paused }
+    if (edge & RESET) != 0 {
         let save = m.save_data.clone()
         m = boot(cart.clone())
         m.save_data = save
         controls.paused = false
     }
-    if controls.paused && (edge & (1 << 13)) == 0 { return true } // N
-    next_frame(mut m, buttons(keys))
+    if controls.paused && (edge & STEP) == 0 { return true }
+    next_frame(mut m, keys & 1023)
 }
 
-priv fn player(cart: Vec<u8>, save_path: str) -> u8 needs { Window, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+priv fn player(cart: Vec<u8>, save_path: str, config: str) -> u8 needs { Window, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
     if Window.open() == 0 { return 1 }
     defer Window.close()
     defer Window.stop_audio()
@@ -68,11 +55,23 @@ priv fn player(cart: Vec<u8>, save_path: str) -> u8 needs { Window, std.sys.Stdi
     }
     let controls = Controls { previous: 0, paused: false }
     let out = Vec.with_capacity<u8>(153600)
+    // The caller has already checked every section of the file.
+    let gamepad = ""
+    let map = load_controls(config, gamepad) catch { BadControls { .. } => return 2 }
+    let shown = ""
     while true {
-        let keys = Window.poll()
-        if (keys & (1 << 28)) != 0 { return 0 }
+        let status = Window.poll()
+        if (status & 1) != 0 { return 0 }
+        let connected = controller_name()
+        if connected != gamepad {
+            gamepad = connected
+            map = load_controls(config, gamepad) catch { BadControls { .. } => return 2 }
+        }
+        let inputs: [u64; 4] = [Window.inputs(0), Window.inputs(1), Window.inputs(2), Window.inputs(3)]
+        let keys = if (status & 2) != 0 { UNFOCUSED } else { actions(map, inputs) }
+        if (keys & QUIT) != 0 { return 0 }
         let edge = keys & (keys ^ controls.previous)
-        if (edge & (1 << 12)) != 0 { muted = !muted }
+        if (edge & MUTE) != 0 { muted = !muted }
         if !update(mut m, mut controls, keys, cart) {
             report(m)
             std.sys.Stdio.eprintln("Invalid fetch or unsupported instruction at PC ${m.r[15]}")
@@ -80,7 +79,7 @@ priv fn player(cart: Vec<u8>, save_path: str) -> u8 needs { Window, std.sys.Stdi
         }
         flush_save_data(mut m, save_path)?
         rgba(m, mut out)
-        let paused = controls.paused || (keys & (1 << 29)) != 0
+        let paused = controls.paused || (keys & UNFOCUSED) != 0
         if paused || muted {
             Window.stop_audio()
         } else if available && m.sound.peak > 0 {
@@ -89,40 +88,39 @@ priv fn player(cart: Vec<u8>, save_path: str) -> u8 needs { Window, std.sys.Stdi
                 available = false
             }
         }
-        Window.present(out.view_of(), if paused { 1 } else { 0 })
+        let caption = title(map, paused)
+        if caption != shown {
+            Window.title(std.bytes.of_str(caption).view_of())
+            shown = caption
+        }
+        Window.present(out.view_of())
     }
     0
 }
 
-test "WASD, JK, UI, Return and Shift map to the active-low keypad" {
-    let m = boot([])
-    let bits: [u64; 10] = [22, 0, 18, 3, 9, 10, 20, 8, 26, 27]
-    let masks: [u64; 10] = [64, 32, 128, 16, 1, 2, 512, 256, 8, 4]
-    for i in 0..10 {
-        keypad(mut m, buttons(1 << bits[i]))
-        assert load(m, 0x04000130, 2) == 1023 - masks[i]
+priv fn controller_name() -> str needs { Window } {
+    provide { std.mem.Arena } {
+        let bytes: [u8] = std.slice.new(128, 0)
+        let count = Window.controller(mut bytes)
+        std.text.from_utf8_slice(bytes[0..count]) ?? ""
     }
-    keypad(mut m, buttons(513))
-    assert load(m, 0x04000130, 2) == 990
-    keypad(mut m, 0)
-    assert load(m, 0x04000130, 2) == 1023
 }
 
 test "focus loss, pause, single step and reset" {
     let cart = paddle()
     let m = boot(cart.clone())
     let c = Controls { previous: 0, paused: false }
-    assert update(mut m, mut c, 513, cart)
+    assert update(mut m, mut c, 33, cart)
     assert m.r[2] == 96
-    assert update(mut m, mut c, 1 << 29, cart)
+    assert update(mut m, mut c, UNFOCUSED, cart)
     assert load(m, 0x04000130, 2) == 1023
-    assert update(mut m, mut c, 1 << 15, cart)
-    assert update(mut m, mut c, 1 << 15, cart)
+    assert update(mut m, mut c, PAUSE, cart)
+    assert update(mut m, mut c, PAUSE, cart)
     assert c.paused && m.ticks == FRAME_TICKS
-    assert update(mut m, mut c, 1 << 13, cart)
-    assert update(mut m, mut c, 1 << 13, cart)
+    assert update(mut m, mut c, STEP, cart)
+    assert update(mut m, mut c, STEP, cart)
     assert c.paused && m.ticks == 2 * FRAME_TICKS
-    assert update(mut m, mut c, 1 << 17, cart)
+    assert update(mut m, mut c, RESET, cart)
     assert !c.paused && m.ticks == FRAME_TICKS && m.r[2] == 100
 }
 
@@ -134,7 +132,7 @@ test "600 player frames match direct cartridge input and split execution" {
     for i in 0..600 {
         let left = (i / 45) % 2 == 0
         let serve = i % 100 == 0
-        let keys: u64 = (if left { 1 } else { 8 }) | (if serve { 512 } else { 0 })
+        let keys: u64 = (if left { 32 } else { 16 }) | (if serve { 1 } else { 0 })
         assert update(mut m, mut c, keys, cart)
         let pad: u64 = (if left { 32 } else { 16 }) | (if serve { 1 } else { 0 })
         keypad(mut reference, pad)

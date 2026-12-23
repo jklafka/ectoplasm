@@ -72,6 +72,11 @@ agree. They are reproducible checkpoints, not compatibility scores.
 | Skyland | 16 | 280 | 27,155 |
 | Goodboy Galaxy demo | 17 | 440 | 256 |
 
+## Known input gaps
+
+Controls have synthetic tests for keyboard and gamepad mappings. No physical
+gamepad has been tested, including its reported name for a controller section.
+
 ## Next milestones
 
 1. Isolate the first color and timing divergences. Check against captured
