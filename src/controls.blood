@@ -1,0 +1,204 @@
+namespace ectoplasm
+
+// Actions 0–9 follow the GBA keypad register. The rest are player commands.
+priv const ACTION_COUNT: u64 = 15
+priv const MUTE: u64 = 1024
+priv const PAUSE: u64 = 2048
+priv const STEP: u64 = 4096
+priv const RESET: u64 = 8192
+priv const QUIT: u64 = 16384
+priv const UNFOCUSED: u64 = 32768
+
+// Host inputs share one 256-bit space. Printable keys use their unshifted
+// ASCII code. Named keys start at 128 and gamepad buttons at 192. The same
+// order is used in mac/input.m.
+priv const NAMED: u64 = 128
+priv const PAD: u64 = 192
+
+priv fn action_names() -> Vec<str> {
+    "a b select start right left up down r l mute pause step reset quit".split(" ")
+}
+
+priv fn named_keys() -> Vec<str> {
+    "up down left right return tab space backspace escape shift control option f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12".split(" ")
+}
+
+priv fn pad_buttons() -> Vec<str> {
+    "pad.a pad.b pad.x pad.y pad.l1 pad.r1 pad.l2 pad.r2 pad.l3 pad.r3 pad.menu pad.options pad.up pad.down pad.left pad.right".split(" ")
+}
+
+priv const WASD: str = "a = j pad.a\nb = k pad.b\nselect = shift pad.options\nstart = return pad.menu\nright = d pad.right\nleft = a pad.left\nup = w pad.up\ndown = s pad.down\nr = i pad.r1\nl = u pad.l1\nmute = m\npause = p\nstep = n\nreset = r\nquit = escape\n"
+priv const ARROWS: str = "a = x\nb = z\nselect = backspace\nstart = return\nright = right\nleft = left\nup = up\ndown = down\nr = s\nl = a\n"
+
+priv struct BadControls {
+    priv line: u64
+    priv message: str
+}
+
+priv fn position(names: Vec<str>, name: str) -> u64 {
+    for i in 0..names.len() {
+        if names[i] == name { return i }
+    }
+    256
+}
+
+/// The input number for a name in the controls file, or 256.
+priv fn input_code(name: str) -> u64 {
+    if name.len() == 1 {
+        let c = name.byte(0).to_u64()
+        // Uppercase would never match, because keys are reported unshifted.
+        return if c > 32 && c < 127 && (c < 65 || c > 90) { c } else { 256 }
+    }
+    let key = position(named_keys(), name)
+    if key < 256 { return NAMED + key }
+    let button = position(pad_buttons(), name)
+    if button < 256 { PAD + button } else { 256 }
+}
+
+priv fn words(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for word in text.replace("\t", " ").split(" ") {
+        if !word.is_empty() { out.push(word.clone()) }
+    }
+    out
+}
+
+/// Four words of input bits per action. A line replaces only the kind of
+/// binding it lists, so choosing a new key keeps the gamepad button.
+priv fn bind(mut map: Vec<u64>, action: u64, value: str, line: u64) fails { BadControls } {
+    let next: [u64; 4] = [0, 0, 0, 0]
+    let keyboard = value.trim() == "none"
+    let gamepad = keyboard
+    if !keyboard {
+        for name in words(value) {
+            let code = input_code(name)
+            if code > 255 { fail BadControls { line: line, message: "unknown key or button '$name'" } }
+            if code >= PAD { gamepad = true } else { keyboard = true }
+            next[code / 64] = next[code / 64] | (1 << (code % 64))
+        }
+        if !keyboard && !gamepad { fail BadControls { line: line, message: "expected a key, a button or none" } }
+    }
+    if keyboard {
+        for i in 0..3 { map[action * 4 + i] = next[i] }
+    }
+    if gamepad { map[action * 4 + 3] = next[3] }
+}
+
+/// Apply the general lines, then those under a [controller name] heading
+/// matching the connected gamepad. Other sections are still checked.
+priv fn apply_controls(mut map: Vec<u64>, text: str, controller: str) fails { BadControls } {
+    let names = action_names()
+    let lines = text.lines()
+    let active = true
+    let section = false
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        if line.starts_with("[") {
+            if !line.ends_with("]") || line.len() < 3 {
+                fail BadControls { line: i + 1, message: "expected [controller name]" }
+            }
+            section = true
+            active = line[1..line.len() - 1].trim() == controller
+            continue
+        }
+        let at = line.find("=") ?? 0
+        if at == 0 { fail BadControls { line: i + 1, message: "expected action = keys" } }
+        let name = line[0..at].trim()
+        let value = line[at + 1..line.len()].trim()
+        if name == "preset" {
+            if section { fail BadControls { line: i + 1, message: "preset belongs above the controller sections" } }
+            if value == "wasd" { apply_controls(mut map, WASD, "")? }
+            else if value == "arrows" { apply_controls(mut map, ARROWS, "")? }
+            else { fail BadControls { line: i + 1, message: "unknown preset '$value', expected wasd or arrows" } }
+            continue
+        }
+        let action = position(names, name)
+        if action > 255 { fail BadControls { line: i + 1, message: "unknown action '$name'" } }
+        if active {
+            bind(mut map, action, value, i + 1)?
+        } else {
+            let unused = map.clone()
+            bind(mut unused, action, value, i + 1)?
+        }
+    }
+}
+
+/// One input may not trigger two actions. Otherwise moving a button onto R
+/// could silently reset the game.
+priv fn load_controls(text: str, controller: str) -> Vec<u64> fails { BadControls } {
+    let map: Vec<u64> = []
+    for _ in 0..ACTION_COUNT * 4 { map.push(0) }
+    apply_controls(mut map, WASD, "")?
+    apply_controls(mut map, text, controller)?
+    let names = action_names()
+    for a in 0..ACTION_COUNT {
+        for b in a + 1..ACTION_COUNT {
+            for i in 0..4 {
+                let both = map[a * 4 + i] & map[b * 4 + i]
+                if both != 0 {
+                    for bit in 0..64 {
+                        if (both & (1 << bit)) != 0 {
+                            fail BadControls { line: 0, message: "'${input_name(i * 64 + bit)}' is bound to both ${names[a]} and ${names[b]}" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    map
+}
+
+/// Check every section up front, so a mistake is reported before a
+/// particular gamepad is connected in the middle of a game.
+priv fn check_controls(text: str) fails { BadControls } {
+    load_controls(text, "")?
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.starts_with("[") && line.ends_with("]") {
+            load_controls(text, line[1..line.len() - 1].trim())?
+        }
+    }
+}
+
+priv fn input_name(code: u64) -> str {
+    if code >= PAD { return pad_buttons()[code - PAD].clone() }
+    if code >= NAMED { return named_keys()[code - NAMED].clone() }
+    let out = ""
+    out.push(std.text.from_utf8([code.to_u8()]) ?? "?")
+    out
+}
+
+priv fn actions(map: Vec<u64>, inputs: [u64; 4]) -> u64 {
+    let mask: u64 = 0
+    for action in 0..ACTION_COUNT {
+        for i in 0..4 {
+            if (map[action * 4 + i] & inputs[i]) != 0 { mask = mask | (1 << action) }
+        }
+    }
+    mask
+}
+
+/// Names bound to one action in the format of the controls file.
+priv fn binding(map: Vec<u64>, action: u64, limit: u64) -> str {
+    let out = ""
+    for code in 0..limit {
+        if (map[action * 4 + code / 64] & (1 << (code % 64))) != 0 {
+            if !out.is_empty() { out.push(" ") }
+            out.push(input_name(code))
+        }
+    }
+    if out.is_empty() { "none" } else { out }
+}
+
+priv fn controls_text(map: Vec<u64>) -> str {
+    let names = action_names()
+    let out = "# Ectoplasm controls. Separate several keys or buttons with spaces.\n"
+    for i in 0..ACTION_COUNT { out.push("${names[i]} = ${binding(map, i, 256)}\n") }
+    out
+}
+
+priv fn title(map: Vec<u64>, paused: bool) -> str {
+    if paused { return "Ectoplasm  •  Paused    |    ${binding(map, 11, PAD)} resume    ${binding(map, 12, PAD)} step    ${binding(map, 13, PAD)} reset" }
+    "Ectoplasm    |    A ${binding(map, 0, PAD)}    B ${binding(map, 1, PAD)}    ${binding(map, 10, PAD)} mute    ${binding(map, 11, PAD)} pause    ${binding(map, 13, PAD)} reset    ${binding(map, 14, PAD)} quit"
+}

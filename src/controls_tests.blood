@@ -1,0 +1,76 @@
+namespace ectoplasm
+
+priv fn press(map: Vec<u64>, names: str) -> u64 {
+    let inputs: [u64; 4] = [0, 0, 0, 0]
+    for name in words(names) {
+        let code = input_code(name)
+        assert code < 256
+        inputs[code / 64] = inputs[code / 64] | (1 << (code % 64))
+    }
+    actions(map, inputs)
+}
+
+priv fn mistake(text: str) -> str {
+    check_controls(text) catch { BadControls { line, message } => return "$line $message" }
+    ""
+}
+
+test "WASD, JK, UI, Return and Shift map to the active-low keypad by default" {
+    let map = load_controls("", "")?
+    let m = boot([])
+    let names = words("w a s d j k u i return shift")
+    let masks: [u64; 10] = [64, 32, 128, 16, 1, 2, 512, 256, 8, 4]
+    for i in 0..10 {
+        keypad(mut m, press(map, names[i]))
+        assert load(m, 0x04000130, 2) == 1023 - masks[i]
+    }
+    keypad(mut m, press(map, "a j"))
+    assert load(m, 0x04000130, 2) == 990
+    keypad(mut m, 0)
+    assert load(m, 0x04000130, 2) == 1023
+    assert press(map, "m") == MUTE
+    assert press(map, "p") == PAUSE
+    assert press(map, "n") == STEP
+    assert press(map, "r") == RESET
+    assert press(map, "escape") == QUIT
+    assert press(map, "pad.a pad.up pad.menu") == 73
+    assert press(map, "x up") == 0
+}
+
+test "arrows preset and overrides keep the other kind of binding" {
+    let map = load_controls("# mine\npreset = arrows\n\n b = c space \nl = pad.l2\nmute = none\n", "")?
+    assert press(map, "up x") == 65
+    assert press(map, "w") == 0
+    assert press(map, "c") == 2 && press(map, "space") == 2 && press(map, "z") == 0
+    assert press(map, "pad.b") == 2
+    assert press(map, "a") == 512 && press(map, "pad.l2") == 512 && press(map, "pad.l1") == 0
+    assert press(map, "m") == 0
+}
+
+test "a controller section applies only to that controller" {
+    let text = "[Pad One]\na = pad.b\nb = pad.a\n[Pad Two]\nreset = pad.y\n"
+    assert mistake(text) == ""
+    assert press(load_controls(text, "")?, "pad.a") == 1
+    assert press(load_controls(text, "Pad One")?, "pad.a j") == 3
+    let two = load_controls(text, "Pad Two")?
+    assert press(two, "pad.a") == 1 && press(two, "pad.y") == RESET
+}
+
+test "mistakes name the line and never pass silently" {
+    assert mistake("a = j\nfire = x") == "2 unknown action 'fire'"
+    assert mistake("a = J") == "1 unknown key or button 'J'"
+    assert mistake("a =") == "1 expected a key, a button or none"
+    assert mistake("a") == "1 expected action = keys"
+    assert mistake("preset = vim") == "1 unknown preset 'vim', expected wasd or arrows"
+    assert mistake("[Pad\n") == "1 expected [controller name]"
+    assert mistake("a = r") == "0 'r' is bound to both a and reset"
+    assert mistake("[Pad]\na = pad.zz") == "2 unknown key or button 'pad.zz'"
+    assert mistake("[Pad]\na = pad.b") == "0 'pad.b' is bound to both a and b"
+    assert mistake("a = = k\nb = j") == ""
+}
+
+test "printed controls load back unchanged" {
+    let map = load_controls("preset = arrows\nstep = none\nquit = f12 =", "")?
+    let again = load_controls(controls_text(map), "")?
+    for i in 0..map.len() { assert map[i] == again[i] }
+}

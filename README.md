@@ -40,6 +40,8 @@ controls. The emulator maps the full keypad for other cartridges.
 | L / R | U / I |
 | Start / Select | Return / Shift |
 
+These are the defaults. See [Controls](#controls) to change them or use a gamepad.
+
 **M** toggles sound, **P** pauses or resumes, **N** advances a single paused frame, **R** resets
 and **Escape** closes the window. Switching away pauses execution and releases
 all buttons. Resize the window for integer scaling.
@@ -50,6 +52,47 @@ To run the same game from a file, export the cartridge and supply its path.
 ./target/ectoplasm --paddle-rom > target/paddle.gba
 ./target/ectoplasm --play target/paddle.gba
 ```
+
+## Controls
+
+Put your own choices in `~/Library/Application Support/Ectoplasm/controls.conf`,
+or set `ECTOPLASM_CONTROLS` to another path. The file is read when the player
+starts. List only what you want to change. This prints the controls in use, in
+the same format.
+
+```sh
+./target/ectoplasm --controls
+```
+
+```ini
+preset = arrows
+b = z c
+mute = none
+reset = f5
+
+[Xbox Wireless Controller]
+a = pad.b
+b = pad.a
+```
+
+The `arrows` preset uses the arrow keys, X/Z for A/B, A/S for L/R, Return for
+Start and Backspace for Select. The default preset is `wasd`. A preset replaces
+the choices above it, so put it first.
+
+- **Actions:** `up down left right a b l r start select mute pause step reset quit`.
+- **Keys:** any unshifted character, or `up down left right return tab space
+  backspace escape shift control option` and `f1` to `f12`.
+- **Gamepad:** `pad.a b x y l1 r1 l2 r2 l3 r3 menu options up down left right`,
+  each written with its own `pad.` prefix. The left stick also acts as the D-pad.
+
+Listing a key replaces an action's keys and keeps its gamepad buttons, and the
+reverse. Use `none` to clear both. Lines under a `[controller name]` apply only
+while that gamepad is the one used most recently. Comments start with `#` on
+their own line. The player refuses to start if a name is unknown or one input
+is bound to two actions. Command-Q and Command-W always close the player.
+
+Gamepads use Apple's GameController framework. By default A, B, L1, R1, Menu
+and Options act as A, B, L, R, Start and Select. Replay letters never change.
 
 ## Headless mode
 
