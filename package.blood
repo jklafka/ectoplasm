@@ -1,7 +1,7 @@
 Package {
-    name: "gba"
+    name: "ectoplasm"
     src: "src"
-    entry: "gba.main"
+    entry: "ectoplasm.main"
     ffi: .Some { value: Ffi {
         symbols: ["gba_window_*", "gba_reference_*"]
         macos: Link {

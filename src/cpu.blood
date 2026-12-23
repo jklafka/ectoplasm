@@ -1,4 +1,4 @@
-namespace gba
+namespace ectoplasm
 
 /// Register shifts take the low eight bits. A zero immediate encodes
 /// LSR/ASR #32 or RRX, whereas zero in a register leaves carry unchanged.

@@ -84,8 +84,8 @@ uint64_t gba_window_poll(void) {
 void gba_window_present(const uint8_t *pixels, size_t length, uint64_t paused) {
     @autoreleasepool {
         if (length != 240 * 160 * 4) return;
-        window.title = paused ? @"GBA  •  Paused    |    P resume    N step    R reset" :
-            @"GBA    |    WASD    J K    U I    M mute    P pause    R reset    Esc quit";
+        window.title = paused ? @"Ectoplasm  •  Paused    |    P resume    N step    R reset" :
+            @"Ectoplasm    |    WASD    J K    U I    M mute    P pause    R reset    Esc quit";
         CGDataProviderRef data = CGDataProviderCreateWithCFData(
             (__bridge CFDataRef)[NSData dataWithBytes:pixels length:length]);
         CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();

@@ -1,4 +1,4 @@
-namespace gba
+namespace ectoplasm
 
 /// Append an ARM BL to the rectangle routine at word 1. PC reads two words ahead.
 priv fn rectangle_call(mut words: Vec<u64>) {

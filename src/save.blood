@@ -1,4 +1,4 @@
-namespace gba
+namespace ectoplasm
 
 priv fn marker(cart: Vec<u8>, start: u64, signature: str) -> bool {
     if start + signature.len() > cart.len() { return false }

@@ -1,4 +1,4 @@
-namespace gba
+namespace ectoplasm
 
 /// Total bus clocks, including the access itself. A Game Pak word uses
 /// a second sequential halfword even when the first access is nonsequential.

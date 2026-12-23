@@ -1,4 +1,4 @@
-namespace gba
+namespace ectoplasm
 
 priv fn texel(m: Machine, base: u64, x: u64, y: u64, full: bool, palette: u64) -> u64 {
     if full { return read_byte(m, base + y * 8 + x) }

@@ -1,4 +1,4 @@
-namespace gba
+namespace ectoplasm
 
 /// Two independent signed 8-bit Direct Sound queues feed a stereo mixer.
 priv struct Sound {

@@ -1,4 +1,4 @@
-namespace gba
+namespace ectoplasm
 
 priv fn timer_write(mut m: Machine, addr: u64, size: u64, data: u64) {
     let index = (addr - 0x04000100) / 4

@@ -1,4 +1,4 @@
-# Blood GBA
+# Ectoplasm
 
 A Game Boy Advance emulator for macOS written in [Blood](https://github.com/anomalyco/blood).
 Play the built-in paddle game or load an external `.gba` file. No external ROMs or BIOS files are included.
@@ -19,8 +19,8 @@ blood test
 blood check
 blood lint
 mkdir -p target
-blood build gba.main -o target/gba
-./target/gba --play
+blood build ectoplasm.main -o target/ectoplasm
+./target/ectoplasm --play
 ```
 
 Press **J** or **Return** to serve. Move the paddle with **A** and **D**.
@@ -42,8 +42,8 @@ all buttons. Resize the window for integer scaling.
 To run the same game from a file, export the cartridge and supply its path.
 
 ```sh
-./target/gba --paddle-rom > target/paddle.gba
-./target/gba --play target/paddle.gba
+./target/ectoplasm --paddle-rom > target/paddle.gba
+./target/ectoplasm --play target/paddle.gba
 ```
 
 ## Headless mode
@@ -54,11 +54,11 @@ image comes from the last completed display frame. The game may have already
 changed VRAM for its next frame.
 
 ```sh
-./target/gba > target/frame.ppm
-./target/gba --demo-rom > target/demo.gba
-./target/gba target/demo.gba 4000000 > target/replay.ppm
+./target/ectoplasm > target/frame.ppm
+./target/ectoplasm --demo-rom > target/demo.gba
+./target/ectoplasm target/demo.gba 4000000 > target/replay.ppm
 cmp target/frame.ppm target/replay.ppm
-./target/gba target/paddle.gba 561792 > target/serve.ppm
+./target/ectoplasm target/paddle.gba 561792 > target/serve.ppm
 sips -s format png target/serve.ppm --out target/serve.png
 ```
 
@@ -69,7 +69,7 @@ is needed. For example, download [2048-GBA](https://basil-termini.itch.io/2048-a
 and run the player from this directory after building it.
 
 ```sh
-./target/gba --play "$HOME/Downloads/2048.gba"
+./target/ectoplasm --play "$HOME/Downloads/2048.gba"
 ```
 
 Use J to advance, WASD to move, and Return for Start. A game decides when
@@ -90,8 +90,8 @@ The probe reports the PC, status, registers, display and interrupt state,
 DMA channels and the last 16 instruction addresses with current memory values.
 
 ```sh
-./target/gba --probe game.gba 60000000 > boot.ppm 2> boot.log
-./target/gba --replay 2048.gba 240:- 3:j 120:- 3:t 60:- 3:j 90:- \
+./target/ectoplasm --probe game.gba 60000000 > boot.ppm 2> boot.log
+./target/ectoplasm --replay 2048.gba 240:- 3:j 120:- 3:t 60:- 3:j 90:- \
   4:w 30:- 4:a 30:- 4:s 30:- 4:d 90:- > board.ppm 2> board.log
 ```
 
@@ -118,7 +118,7 @@ cmake -S target/mgba -B target/ref -DBUILD_QT=OFF -DBUILD_SDL=OFF \
   -DBUILD_LIBRETRO=ON -DCMAKE_BUILD_TYPE=Release -DUSE_FFMPEG=OFF \
   -DUSE_DISCORD_RPC=OFF -DUSE_LUA=OFF -DUSE_SQLITE3=OFF -DUSE_LIBZIP=OFF
 cmake --build target/ref --target mgba_libretro
-./target/gba --diff-mgba "$PWD/target/ref/mgba_libretro.dylib" 2048.gba \
+./target/ectoplasm --diff-mgba "$PWD/target/ref/mgba_libretro.dylib" 2048.gba \
   240:- 3:j 120:- 3:t 60:- 3:j 90:- 4:w 30:- 4:a 30:- 4:s 30:- 4:d 90:- \
   > target/mismatch.ppm 2> target/compare.log
 ```

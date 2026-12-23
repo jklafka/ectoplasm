@@ -1,4 +1,4 @@
-namespace gba
+namespace ectoplasm
 
 /// WIN0 and WIN1 use an exclusive endpoint and wrap at the coordinate limit.
 priv fn inside_window(bounds: u64, point: u64) -> bool {

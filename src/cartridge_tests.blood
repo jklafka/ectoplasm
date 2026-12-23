@@ -1,4 +1,4 @@
-namespace gba
+namespace ectoplasm
 
 test "Thumb BX PC enters the adjacent ARM veneer" {
     let m = boot([0x78, 0x47, 0xfd, 0xe7, 0x2a, 0x00, 0xa0, 0xe3])

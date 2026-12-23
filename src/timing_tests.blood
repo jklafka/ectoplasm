@@ -1,4 +1,4 @@
-namespace gba
+namespace ectoplasm
 
 test "rechecking IME during a scanline IRQ preserves the caller's VBlank wait" {
     let m = boot(arm_bytes([0xe1c300b8, 0xe12fff1e]))

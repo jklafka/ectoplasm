@@ -1,4 +1,4 @@
-# GBA compatibility roadmap
+# Ectoplasm compatibility roadmap
 
 The [macOS player](README.md) runs external ROMs. These results describe
 specific builds and checkpoints. Replays start with fresh cartridge storage.
@@ -40,7 +40,7 @@ scanline interrupts during a BIOS VBlank wait. Previously the outer wait
 suspended the game midway through the first turn.
 
 ```sh
-./target/gba --replay third_age.gba \
+./target/ectoplasm --replay third_age.gba \
   240:- 4:j 180:- 4:t 120:- 4:j 90:- 4:t 120:- 4:t 120:- 4:t 120:- \
   4:t 120:- 4:t 120:- 4:t 120:- 4:j 90:- 4:j 90:- 4:j 120:- 4:j 90:- \
   4:j 120:- 4:j 150:- 4:j 120:- 4:j 60:- 4:j 60:- 4:j 60:- 4:j 60:- \

@@ -1,4 +1,4 @@
-namespace gba
+namespace ectoplasm
 
 priv extern service Reference {
     fn open(path: [u8], rom: [u8]) -> u64 = "gba_reference_open"
@@ -10,7 +10,7 @@ priv fn replay(args: Vec<str>) -> u8 needs { Reference, std.sys.Fs, std.sys.Stdi
     let compare = args[0] == "--diff-mgba"
     let pos: u64 = if compare { 2 } else { 1 }
     if args.len() < pos + 2 {
-        std.sys.Stdio.eprintln("usage: gba --replay ROM FRAMES:KEYS ... or gba --diff-mgba /path/to/mgba_libretro.dylib ROM FRAMES:KEYS ...")
+        std.sys.Stdio.eprintln("usage: ectoplasm --replay ROM FRAMES:KEYS ... or ectoplasm --diff-mgba /path/to/mgba_libretro.dylib ROM FRAMES:KEYS ...")
         return 2
     }
     let cart = std.sys.Fs.read(args[pos])?

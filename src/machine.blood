@@ -1,4 +1,4 @@
-namespace gba
+namespace ectoplasm
 
 priv const MASK: u64 = 0xffffffff
 priv const ROM: u64 = 0x08000000

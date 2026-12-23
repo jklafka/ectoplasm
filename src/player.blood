@@ -1,4 +1,4 @@
-namespace gba
+namespace ectoplasm
 
 priv extern service Window {
     fn open() -> u64 = "gba_window_open"
