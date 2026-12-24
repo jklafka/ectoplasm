@@ -5,13 +5,14 @@
 >
 > — H. P. Lovecraft, [*The Nameless City*](https://www.hplovecraft.com/writings/texts/fiction/nc.aspx)
 
-A Game Boy, Game Boy Advance, NES and Super Nintendo emulator for macOS written in [Blood](https://github.com/anomalyco/blood).
+A Game Boy, Game Boy Advance, NES and Super Nintendo emulator for macOS and Linux written in [Blood](https://github.com/anomalyco/blood).
 Play the built-in paddle game or load an external `.gba`, `.nes` or `.sfc` file. No external ROMs or BIOS files are included.
 
 The [cartridge](src/paddle.blood) contains
 original ARM instructions for input, movement, collisions and drawing. The
 [Blood interpreter](src/machine.blood) executes them. The [AppKit binding](mac/window.m)
-handles window events, pacing and pixel presentation.
+handles window events, pacing and pixel presentation on macOS, and an
+[SDL3 one](sdl/player.c) does on Linux.
 
 ## Build and play
 
@@ -64,9 +65,29 @@ Finder, build `target/Ectoplasm.app`. It is signed for your own Mac only.
 sh mac/bundle.sh
 ```
 
+### Linux
+
+The Linux player is new and uses [SDL3](https://libsdl.org). On Debian 13,
+install `clang`, `lld` and `libsdl3-dev`, then use the build commands above.
+Without the SDL3 development files the build still makes replays, but
+`--play` stops with a message.
+
+There is no menu bar. These shortcuts take its place, and dropping a cartridge
+file on the window opens it.
+
+| Keys | Action |
+|---|---|
+| Control-O | Open another cartridge |
+| Control-F | Full screen |
+| Control-T | Television pixel shape, until you quit |
+| Control-Q or Control-W | Quit |
+
+The open dialog needs a desktop portal or `zenity`.
+
 ## Controls
 
-Put your own choices in `~/Library/Application Support/Ectoplasm/controls.conf`,
+Put your own choices in `~/Library/Application Support/Ectoplasm/controls.conf`
+on macOS or `~/.config/ectoplasm/controls.conf` on Linux,
 or set `ECTOPLASM_CONTROLS` to another path. The file is read when the player
 starts. List only what you want to change. This prints the controls in use, in
 the same format.
@@ -307,7 +328,7 @@ The Blood mixer combines timer-driven Direct Sound A/B FIFOs with the two
 square channels, wave channel and noise channel in a 32,768 Hz stereo stream.
 Length, volume envelope and pitch sweep are included. Tones are sampled once
 per output step, so very high notes can sound harsher than on hardware. The
-macOS player queues the stream through Core Audio and changes speed by at most
+player queues the stream through Core Audio or SDL3 and changes speed by at most
 half a percent to keep the queue level steady. Mute affects only playback.
 Headless diagnostics include stereo sample count and peak.
 

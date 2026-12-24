@@ -235,6 +235,16 @@ have only synthetic coverage.
 In 900 Skyland frames with input, 149 snapshots used 7.1 MB. The run took
 2.50 seconds with rewind and 2.44 without. Fast forward has no sound yet.
 
+## Linux player
+
+CI builds it on Debian 13 and runs the built-in game on an invisible X11
+screen. The window appears, a held key moves the paddle and Escape quits. On a
+Mac the same SDL3 code was driven with made-up events, including two gamepads.
+Fed 0.2% too fast, a real sound device settled at 15 to 44 ms of waiting sound.
+
+Not tried: a real Linux desktop, Wayland, a real gamepad, audible sound, the
+open dialog, and the mGBA comparison on Linux.
+
 ## Known input gaps
 
 Controls have synthetic tests for keyboard and gamepad mappings. No physical
