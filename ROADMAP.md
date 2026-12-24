@@ -63,7 +63,9 @@ Of the [PeterLemon test ROMs](https://github.com/PeterLemon/SNES), all CPU,
 SPC700 and bank tests report PASS except `CPUMSC`, which stops the processor
 on purpose. After 200 frames, 50 screens match the author's screenshots
 exactly, and `MosaicMode3` does with L held. The others are animated, scrolled
-by hand or 512 pixels wide.
+by hand or 512 pixels wide. Of the 58 Super FX screens 55 match exactly. The
+other three, `PlotPixel` at 256×192, start two lines later than their
+screenshots but use the same display table as demos that match.
 
 | Cartridge | Observed result, headless |
 |---|---|
@@ -72,7 +74,9 @@ by hand or 512 pixels wide.
 
 ### SNES follow-ups
 
-- Extra processors: DSP-1, Super FX, SA-1, CX4 and others are refused.
+- Super FX games have not been tried, since none were available. The chip's
+  timing is estimated from its memory speeds, not measured.
+- Extra processors: DSP-1, SA-1, CX4 and others are refused.
 - Lines are drawn in one step, so register changes in the middle of a line
   are missed. Video memory can be written at times the hardware forbids.
 - PAL timing and the second controller have synthetic tests only. The mouse and

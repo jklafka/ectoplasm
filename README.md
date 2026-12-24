@@ -188,7 +188,7 @@ fast forward and rewind work as they do for GBA games. `--probe` and
 LoROM, HiROM and ExHiROM cartridges are recognized by their internal header,
 with or without the 512 bytes some copiers add. European cartridges run at PAL
 speed, 50 pictures a second.
-Cartridges with an extra processor, such as the Super FX, are refused with
+Super FX cartridges work too. Those with another extra processor are refused with
 the name of the chip. In replays, `x` and `y` press X and Y.
 
 The picture is always 256×224. The high-resolution modes blend each pair of

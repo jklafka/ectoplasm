@@ -41,6 +41,8 @@ priv struct SnesBus {
     priv ram_at: u64
 
     priv dma: Vec<u8>
+    /// Channels still to finish a general copy.
+    priv copying: u64
     priv line_dma: u64
     priv line_on: u64
     priv line_moves: u64
@@ -51,6 +53,9 @@ priv struct SnesBus {
     priv pad: [u64; 2]
     /// PAL consoles draw 50 more blank lines, on a slightly slower clock.
     priv pal: bool
+    /// An extra processor on the cartridge: 0 none, 1 Super FX.
+    priv chip: u64
+    priv fx: SuperFx
 }
 
 priv struct Snes {
@@ -108,14 +113,22 @@ priv fn snes_header(cart: Vec<u8>) -> u64 {
 
 priv fn is_snes(cart: Vec<u8>) -> bool { snes_header(cart) != 0 }
 
+/// 0 for a plain cartridge, 9 for a chip that is not supported.
+priv fn snes_chip(kind: u64) -> u64 {
+    if (kind & 15) < 3 { return 0 }
+    match kind >> 4 {
+        1 => 1,
+        _ => 9,
+    }
+}
+
 /// An empty result means the cartridge can be played.
 priv fn snes_problem(cart: Vec<u8>) -> str {
     let at = snes_header(cart)
     let chip = cart[at + 0x16].to_u64()
-    if (chip & 15) < 3 { return "" }
+    if snes_chip(chip) < 9 { return "" }
     let name = match chip >> 4 {
         0 => "DSP",
-        1 => "Super FX",
         2 => "OBC1",
         3 => "SA-1",
         4 => "S-DD1",
@@ -175,6 +188,25 @@ priv fn map_pages(size: u64, save: u64, layout: u64) -> Vec<u64> {
     pages
 }
 
+/// Super FX cartridges show the ROM in 32 KiB banks and again in 64 KiB banks.
+priv fn map_fx(size: u64) -> Vec<u64> {
+    let pages = Vec.with_capacity<u64>(2048)
+    for i in 0..2048 {
+        let bank = i >> 3
+        let slot = i & 7
+        let half = bank & 0x7f
+        pages.push(if bank == 0x7e || bank == 0x7f { PAGE_RAM | (i - 0x7e * 8) << 13 }
+            else if half < 0x40 {
+                if slot == 0 { PAGE_RAM } else if slot < 3 { PAGE_IO } else if slot == 3 { PAGE_SAVE }
+                else { PAGE_ROM | rom_place((half << 15) | ((slot & 3) << 13), size) }
+            }
+            else if half < 0x60 { PAGE_ROM | rom_place(((half & 31) << 16) | (slot << 13), size) }
+            else if half == 0x70 || half == 0x71 { PAGE_SAVE | ((half & 1) << 16) | (slot << 13) }
+            else { PAGE_NONE })
+    }
+    pages
+}
+
 /// Call only for a cartridge that is_snes accepts.
 priv fn snes_boot(cart: Vec<u8>) -> Snes {
     let at = snes_header(cart)
@@ -185,19 +217,25 @@ priv fn snes_boot(cart: Vec<u8>) -> Snes {
     let kind = cart[at + 0x16].to_u64() & 15
     let shift = std.num.min(cart[at + 0x18].to_u64(), 7)
     let save: u64 = if shift == 0 || kind == 0 { 0 } else { 1024 << shift }
+    let chip = snes_chip(cart[at + 0x16].to_u64())
+    if chip == 1 {
+        // Newer headers give the size of this memory in another place.
+        let wide = cart[at - 3].to_u64()
+        save = if wide > 0 && wide < 8 { 1024 << wide } else { 65536 }
+    }
     let country = cart[at + 0x19].to_u64()
     let pal = (country > 1 && country < 13) || country == 17
     let ram = zeros(0x20000)
     for byte in mut ram { byte = 0x55 }
     let bus = SnesBus {
-        pages: map_pages(rom.len(), save, at - start), rom: rom, ram: ram, save_data: zeros(save),
-        has_battery: save > 0 && (kind == 2 || kind == 5 || kind == 6), dirty: false,
+        pages: if chip == 1 { map_fx(rom.len()) } else { map_pages(rom.len(), save, at - start) }, rom: rom, ram: ram, save_data: zeros(save),
+        has_battery: save > 0 && (kind == 2 || kind == 5 || kind == 6 || kind == 10), dirty: false,
         video: new_snes_video(pal), spc: new_spc(), sound: new_snes_sound(),
         clock: 0, due: 0, line: 0, line_at: 0, part: 0, frame_done: false, open: 0, fast: false,
         control: 0, nmi_flag: false, nmi_edge: false, irq_flag: false, irq_at: std.u64.MAX, irq_line: 999,
         goal_x: 511, goal_y: 511, ports: 255, factor: 255, dividend: 0xffff, quotient: 0, product: 0, ram_at: 0,
-        dma: zeros(128), line_dma: 0, line_on: 0, line_moves: 0,
-        buttons: [0, 0], shift: [0, 0], strobe: false, pad: [0, 0], pal: pal,
+        dma: zeros(128), copying: 0, line_dma: 0, line_on: 0, line_moves: 0,
+        buttons: [0, 0], shift: [0, 0], strobe: false, pad: [0, 0], pal: pal, chip: chip, fx: new_super_fx(),
     }
     for i in 0..128 { bus.dma[i] = 255 }
     let cpu = new_cpu816()
@@ -209,6 +247,7 @@ priv fn snes_boot(cart: Vec<u8>) -> Snes {
 priv fn snes_peek(mut b: SnesBus, addr: u64) -> u64 {
     let page = b.pages[addr >> 13]
     let at = (page & 0xffffe000) | (addr & 0x1fff)
+    if b.chip > 0 { return chip_peek(mut b, page & 7, at, addr) }
     let value = match page & 7 {
         1 => b.rom[at].to_u64(),
         2 => b.ram[at].to_u64(),
@@ -220,10 +259,31 @@ priv fn snes_peek(mut b: SnesBus, addr: u64) -> u64 {
     value
 }
 
+/// A read on a cartridge whose own processor may hold the ROM or memory.
+priv fn chip_peek(mut b: SnesBus, kind: u64, at: u64, addr: u64) -> u64 {
+    if (kind == 1 || kind == 3) && b.fx.running { fx_run(mut b) }
+    let value = match kind {
+        1 => if fx_owns_rom(b) { fx_vector(addr) } else { b.rom[at].to_u64() },
+        2 => b.ram[at].to_u64(),
+        3 => if fx_owns_ram(b) { b.open } else { b.save_data[at & (b.save_data.len() - 1)].to_u64() },
+        4 => io_read(mut b, addr & 0xffff),
+        _ => b.open,
+    }
+    b.open = value
+    value
+}
+
+priv fn chip_allows(mut b: SnesBus, kind: u64) -> bool {
+    if kind != 3 { return true }
+    fx_run(mut b)
+    !fx_owns_ram(b)
+}
+
 priv fn snes_poke(mut b: SnesBus, addr: u64, value: u64) {
     b.open = value
     let page = b.pages[addr >> 13]
     let at = (page & 0xffffe000) | (addr & 0x1fff)
+    if b.chip > 0 && !chip_allows(mut b, page & 7) { return }
     match page & 7 {
         2 => b.ram[at] = value.to_u8(),
         3 => {
@@ -271,6 +331,7 @@ priv fn last_line(b: SnesBus) -> u64 { if (b.video.r[0x33] & 4) != 0 { 239 } els
 
 priv fn snes_events(mut b: SnesBus) {
     while b.clock >= b.due {
+        if b.chip == 1 { fx_run(mut b) }
         let part_at = b.line_at + LINE_PARTS[b.part]
         if b.irq_at < part_at {
             b.irq_flag = true
@@ -331,10 +392,10 @@ priv fn arm_irq(mut b: SnesBus, late: bool) {
     set_due(mut b)
 }
 
-/// The sound unit runs from its own crystal at 1.024 MHz.
 /// The last line before the picture starts again.
 priv fn final_line(b: SnesBus) -> u64 { if b.pal { 311 } else { 261 } }
 
+/// The sound unit runs from its own crystal at 1.024 MHz.
 priv fn sound_sync(mut b: SnesBus) {
     let until = if b.pal { b.clock * 102400 / 2128137 } else { b.clock * 128000 / 2684659 }
     sound_run(mut b.spc, mut b.sound, until)
@@ -362,6 +423,7 @@ priv fn io_read(mut b: SnesBus, addr: u64) -> u64 {
         return b.sound.to_cpu[addr & 3]
     }
     if addr >= 0x4300 && addr < 0x4380 { return b.dma[addr - 0x4300].to_u64() }
+    if b.chip == 1 && addr >= 0x3000 && addr < 0x3300 { return fx_read(mut b, addr) }
     match addr {
         0x2180 => {
             let value = b.ram[b.ram_at].to_u64()
@@ -411,6 +473,10 @@ priv fn snes_serial(mut b: SnesBus, port: u64) -> u64 {
 }
 
 priv fn io_write(mut b: SnesBus, addr: u64, value: u64) {
+    if b.chip == 1 && addr >= 0x3000 && addr < 0x3300 {
+        fx_write(mut b, addr, value)
+        return
+    }
     if addr >= 0x2100 && addr < 0x2134 {
         video_write(mut b.video, addr - 0x2100, value)
         return
@@ -503,9 +569,11 @@ priv fn dma_byte(mut b: SnesBus, addr: u64, reg: u64, back: bool) {
 
 priv fn dma_run(mut b: SnesBus, channels: u64) {
     if channels == 0 { return }
+    // Line DMA on a channel ends that channel's general copy for good.
+    b.copying = channels
     spend_clocks(mut b, 8)
     for i in 0..8 {
-        if (channels & (1 << i)) == 0 { continue }
+        if (b.copying & (1 << i)) == 0 { continue }
         spend_clocks(mut b, 8)
         let at = i * 16
         let mode = b.dma[at].to_u64()
@@ -519,9 +587,11 @@ priv fn dma_run(mut b: SnesBus, channels: u64) {
             let reg = (b.dma[at + 1].to_u64() + ((pattern >> (4 * (n & 3))) & 15)) & 255
             dma_byte(mut b, bank | low, reg, (mode & 128) != 0)
             low = (low + step) & 0xffff
+            left -= 1
+            if (b.copying & (1 << i)) == 0 { break }
         }
         set_dma_word(mut b, at + 2, low)
-        set_dma_word(mut b, at + 5, 0)
+        set_dma_word(mut b, at + 5, left)
     }
 }
 
@@ -529,6 +599,7 @@ priv fn dma_run(mut b: SnesBus, channels: u64) {
 priv fn line_dma_start(mut b: SnesBus) {
     b.line_on = b.line_dma
     b.line_moves = b.line_dma
+    b.copying = b.copying & (255 ^ b.line_dma)
     if b.line_dma == 0 { return }
     b.clock += 18
     for i in 0..8 {
@@ -564,6 +635,7 @@ priv fn line_dma_run(mut b: SnesBus) {
     b.clock += 18
     // Channels switched on in the middle of a frame wait for the next one.
     let active = b.line_on & b.line_dma
+    b.copying = b.copying & (255 ^ active)
     for i in 0..8 {
         if (active & (1 << i)) == 0 || (b.line_moves & (1 << i)) == 0 { continue }
         let at = i * 16
@@ -618,7 +690,7 @@ priv fn snes_frame(mut s: Snes, pad: u64) -> bool {
             s.bus.nmi_edge = false
             s.cpu.nmi = true
         }
-        s.cpu.irq = s.bus.irq_flag
+        s.cpu.irq = s.bus.irq_flag || s.bus.fx.irq
     }
     sound_sync(mut s.bus)
     !s.cpu.stopped

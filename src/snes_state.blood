@@ -130,6 +130,7 @@ priv fn visit_snes(mut s: Snes, mut c: Codec) {
     word_list(mut c, mut s.bus.shift)
     flag(mut c, mut s.bus.strobe)
     word_list(mut c, mut s.bus.pad)
+    if s.bus.chip == 1 { visit_fx(mut s.bus.fx, mut c) }
     word(mut c, mut s.bus.spc.a)
     word(mut c, mut s.bus.spc.x)
     word(mut c, mut s.bus.spc.y)
@@ -172,7 +173,8 @@ priv fn snes_plausible(s: Snes) -> bool {
     }
     for wave in a.waves { if wave.abs() > 32768 { return false } }
     for old in a.echo_past { if old.abs() > 32768 { return false } }
-    cpu_ok && time_ok && bus_ok && video_ok && sound_ok && a.before[0].abs() <= 32768 && a.before[1].abs() <= 32768
+    let chip_ok = b.chip != 1 || fx_plausible(b.fx, b.clock)
+    chip_ok && cpu_ok && time_ok && bus_ok && video_ok && sound_ok && a.before[0].abs() <= 32768 && a.before[1].abs() <= 32768
 }
 
 impl Console for Snes {

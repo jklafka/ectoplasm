@@ -53,7 +53,9 @@ test "SNES cartridges are recognized by their header" {
     for i in 0..cart.len() { copied.push(cart[i]) }
     assert snes_header(copied) == 0x81c0
     cart[0x7fd6] = 0x13
-    assert snes_problem(cart) == "This cartridge uses the Super FX chip, which is not supported yet."
+    assert snes_problem(cart) == ""
+    cart[0x7fd6] = 0xf3
+    assert snes_problem(cart) == "This cartridge uses the CX4 or similar chip, which is not supported yet."
 }
 
 test "SNES program uploads sound code, draws by DMA and saves the controller" {
@@ -197,4 +199,43 @@ test "SNES second controller and PAL region" {
     assert snes_frame(mut s, 1 << 12)
     assert s.bus.pad[0] == 0 && s.bus.pad[1] == 128 && (video_read(mut s.bus.video, 0x3f, 0, 0) & 16) == 16
     assert s.bus.clock - before > 851000 && s.bus.clock - before < 851300
+}
+
+test "Super FX computes, plots and hands its memory back" {
+    let cart = snes_cart()
+    cart[0x7fd6] = 0x13
+    let code: [u64; 21] = [
+        // R3 = 5, R4 = 1000, R0 = R3 * R4 (low bytes), store it at $0100.
+        0xa3, 5, 0xf4, 0xe8, 0x03, 0xb3, 0x84, 0xf5, 0x00, 0x01, 0x35,
+        // Plot color 3 at (0, 0), then add with carry and stop.
+        0xa0, 3, 0x4e, 0x4c, 0x4c, 0x01, 0xa6, 7, 0x00, 0x01,
+    ]
+    for i in 0..code.len() { cart[0x400 + i] = code[i].to_u8() }
+    let s = snes_boot(cart)
+    // Sixteen colors, with ROM and memory given to the chip.
+    fx_write(mut s.bus, 0x303a, 0x19)
+    fx_write(mut s.bus, 0x3038, 4)
+    fx_write(mut s.bus, 0x301e, 0x00)
+    fx_write(mut s.bus, 0x301f, 0x84)
+    assert s.bus.fx.running && snes_peek(mut s.bus, 0xffea) == 8
+    s.bus.clock += 10000
+    let status = fx_read(mut s.bus, 0x3030)
+    assert (status & 32) == 0 && s.bus.fx.irq && s.bus.fx.r[6] == 7
+    // 5 times the signed low byte of 1000 is -120.
+    assert snes_peek(mut s.bus, 0x700100) == 0x88 && snes_peek(mut s.bus, 0x6101) == 0xff
+    assert snes_peek(mut s.bus, 0x701000) == 0xc0 && snes_peek(mut s.bus, 0x701001) == 0xc0 && s.bus.fx.r[1] == 2
+    assert (fx_read(mut s.bus, 0x3031) & 128) == 128 && !s.bus.fx.irq
+}
+
+test "SNES line DMA ends a general copy on the same channel" {
+    let s = snes_boot(snes_cart())
+    for _ in 0..3 { assert snes_frame(mut s, 0) }
+    set_dma_word(mut s.bus, 0x12, 0)
+    set_dma_word(mut s.bus, 0x15, 0)
+    s.bus.dma[0x10] = 0
+    s.bus.dma[0x11] = 0x22
+    s.bus.dma[0x14] = 0x7e
+    s.bus.line_dma = 2
+    dma_run(mut s.bus, 2)
+    assert dma_word(s.bus, 0x15) > 0 && s.bus.copying == 0
 }
