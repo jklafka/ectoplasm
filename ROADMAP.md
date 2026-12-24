@@ -79,6 +79,11 @@ fresh machine. The next 60 frames matched the original in sound, and the whole
 hardware state matched at the end. Flash and EEPROM games have only synthetic
 coverage.
 
+## Rewind cost
+
+In 900 Skyland frames with input, 149 snapshots used 7.1 MB. The run took
+2.50 seconds with rewind and 2.44 without. Fast forward has no sound yet.
+
 ## Known input gaps
 
 Controls have synthetic tests for keyboard and gamepad mappings. No physical
