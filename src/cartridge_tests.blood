@@ -145,5 +145,6 @@ test "replay button chords follow the player mapping" {
     assert replay_keys("dj") == 17
     assert replay_keys("thui") == 780
     assert replay_keys("-") == 0
-    assert replay_keys("x") > 1023
+    assert replay_keys("xy") == 3072
+    assert replay_keys("z") > 4095
 }

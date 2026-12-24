@@ -1,0 +1,336 @@
+namespace ectoplasm
+
+/// NTSC Nintendo Entertainment System. Every CPU bus access advances the
+/// clock by one cycle, which moves the picture unit three dots.
+priv struct Nes {
+    priv prg: Vec<u8>
+    priv chr: Vec<u8>
+    priv chr_ram: bool
+    priv has_battery: bool
+    priv mapper: u64
+    priv ram: Vec<u8>
+    priv save_data: Vec<u8>
+    priv dirty: bool
+
+    // Cartridge board. Banks hold byte offsets into prg and chr.
+    priv prg_bank: [u64; 4]
+    priv chr_bank: [u64; 8]
+    priv page: [u64; 4]
+    priv board: [u64; 12]
+    priv irq_latch: u64
+    priv irq_count: u64
+    priv irq_reload: bool
+    priv irq_on: bool
+    priv board_irq: bool
+    priv last_write: u64
+
+    priv a: u64
+    priv x: u64
+    priv y: u64
+    priv s: u64
+    priv p: u64
+    priv pc: u64
+    priv cycles: u64
+    priv stall: u64
+    priv open_bus: u64
+    priv nmi: bool
+    priv nmi_ready: bool
+    priv irq_ready: bool
+    priv jammed: bool
+
+    priv ctrl: u64
+    priv mask: u64
+    priv status: u64
+    priv v: u64
+    priv t: u64
+    priv fine_x: u64
+    priv second: bool
+    priv read_buffer: u64
+    priv ppu_bus: u64
+    priv oam_addr: u64
+    priv line: u64
+    priv dot: u64
+    priv next_dot: u64
+    priv odd: bool
+    priv frame_done: bool
+    /// A status read one dot early keeps vertical blank from being reported.
+    priv skip_blank: bool
+    priv vram: Vec<u8>
+    priv palette: Vec<u8>
+    priv oam: Vec<u8>
+    priv tiles: Vec<u8>
+    priv sprites: Vec<u8>
+    priv screen: Vec<u16>
+    priv drawing: Vec<u16>
+
+    priv strobe: bool
+    priv buttons: u64
+    priv shift: u64
+    priv sound: NesSound
+}
+
+priv const NES_FRAME: u64 = 29781
+
+priv fn is_nes(cart: Vec<u8>) -> bool {
+    cart.len() >= 16 && cart[0] == 78 && cart[1] == 69 && cart[2] == 83 && cart[3] == 26
+}
+
+priv fn nes_mapper(cart: Vec<u8>) -> u64 {
+    let low = cart[6].to_u64() >> 4
+    let flags = cart[7].to_u64()
+    // Old tools left text in these bytes. Then only the low half is usable.
+    let clean = (flags & 12) == 8 || (cart[12] == 0 && cart[13] == 0 && cart[14] == 0 && cart[15] == 0)
+    if clean { low | (flags & 0xf0) } else { low }
+}
+
+/// An empty result means the cartridge can be played.
+priv fn nes_problem(cart: Vec<u8>) -> str {
+    if !is_nes(cart) { return "Not an iNES cartridge." }
+    let mapper = nes_mapper(cart)
+    let known: [u64; 12] = [0, 1, 2, 3, 4, 7, 9, 10, 11, 34, 66, 71]
+    let found = false
+    for id in known { if id == mapper { found = true } }
+    if !found { return "Cartridge board $mapper is not supported yet." }
+    let trainer: u64 = if (cart[6] & 4) != 0 { 512 } else { 0 }
+    let wanted = 16 + trainer + cart[4].to_u64() * 16384 + cart[5].to_u64() * 8192
+    if cart[4] == 0 || cart.len() < wanted { return "The cartridge file is shorter than its header says." }
+    ""
+}
+
+priv fn zeros(count: u64) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(count)
+    for _ in 0..count { out.push(0) }
+    out
+}
+
+priv fn blank(count: u64) -> Vec<u16> {
+    let out = Vec.with_capacity<u16>(count)
+    for _ in 0..count { out.push(0) }
+    out
+}
+
+/// Call only after nes_problem finds nothing wrong.
+priv fn nes_boot(cart: Vec<u8>) -> Nes {
+    let flags = cart[6].to_u64()
+    let start: u64 = if (flags & 4) != 0 { 528 } else { 16 }
+    let prg_size = cart[4].to_u64() * 16384
+    let chr_size = cart[5].to_u64() * 8192
+    let chr = if chr_size == 0 { zeros(8192) } else { cart.slice(start + prg_size, start + prg_size + chr_size) }
+    let n = Nes {
+        prg: cart.slice(start, start + prg_size), chr: chr, chr_ram: chr_size == 0,
+        has_battery: (flags & 2) != 0, mapper: nes_mapper(cart), ram: zeros(2048), save_data: zeros(8192), dirty: false,
+        prg_bank: [0, 0, 0, 0], chr_bank: [0, 0, 0, 0, 0, 0, 0, 0], page: [0, 0, 0, 0],
+        board: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], irq_latch: 0, irq_count: 0, irq_reload: false,
+        irq_on: false, board_irq: false, last_write: 0,
+        a: 0, x: 0, y: 0, s: 0xfd, p: 0x24, pc: 0, cycles: 0, stall: 0, open_bus: 0,
+        nmi: false, nmi_ready: false, irq_ready: false, jammed: false,
+        ctrl: 0, mask: 0, status: 0, v: 0, t: 0, fine_x: 0, second: false, read_buffer: 0, ppu_bus: 0,
+        oam_addr: 0, line: 0, dot: 0, next_dot: 1, odd: false, frame_done: false, skip_blank: false,
+        vram: zeros(4096), palette: zeros(32), oam: zeros(256), tiles: zeros(272), sprites: zeros(256),
+        screen: blank(61440), drawing: blank(61440),
+        strobe: false, buttons: 0, shift: 0, sound: new_nes_sound(),
+    }
+    nes_mirror(mut n, if (flags & 8) != 0 { 4 } else { flags & 1 })
+    board_reset(mut n)
+    // Reset spends seven cycles before the first instruction.
+    for _ in 0..7 { nes_tick(mut n) }
+    n.pc = prg_read(n, 0xfffc) | (prg_read(n, 0xfffd) << 8)
+    n
+}
+
+priv fn nes_tick(mut n: Nes) {
+    // Interrupts are sampled one cycle before an instruction ends, one dot
+    // into the cycle.
+    n.dot += 1
+    while n.dot >= n.next_dot { ppu_event(mut n) }
+    n.nmi_ready = n.nmi
+    n.irq_ready = (n.p & 4) == 0 && (n.board_irq || n.sound.frame_irq || n.sound.dmc_irq)
+    n.cycles += 1
+    n.dot += 2
+    while n.dot >= n.next_dot { ppu_event(mut n) }
+    if n.cycles >= n.sound.due { nes_sound_event(mut n) }
+}
+
+priv fn prg_read(n: Nes, addr: u64) -> u64 {
+    n.prg[n.prg_bank[(addr >> 13) & 3] + (addr & 0x1fff)].to_u64()
+}
+
+priv fn nes_read(mut n: Nes, addr: u64) -> u64 {
+    while n.stall > 0 {
+        n.stall -= 1
+        nes_tick(mut n)
+    }
+    nes_tick(mut n)
+    let value = if addr >= 0x8000 { prg_read(n, addr) }
+        else if addr < 0x2000 { n.ram[addr & 0x7ff].to_u64() }
+        else if addr < 0x4000 { ppu_read(mut n, addr & 7) }
+        else if addr >= 0x6000 { n.save_data[addr & 0x1fff].to_u64() }
+        else if addr == 0x4015 { nes_sound_status(mut n) }
+        else if addr == 0x4016 || addr == 0x4017 { pad_read(mut n, addr) }
+        else { n.open_bus }
+    n.open_bus = value
+    value
+}
+
+priv fn nes_write(mut n: Nes, addr: u64, value: u64) {
+    nes_tick(mut n)
+    n.open_bus = value
+    if addr < 0x2000 {
+        n.ram[addr & 0x7ff] = value.to_u8()
+    } else if addr < 0x4000 {
+        ppu_write(mut n, addr & 7, value)
+    } else if addr >= 0x8000 {
+        board_write(mut n, addr, value)
+    } else if addr >= 0x6000 {
+        let at = addr & 0x1fff
+        if n.has_battery && n.save_data[at].to_u64() != value { n.dirty = true }
+        n.save_data[at] = value.to_u8()
+    } else if addr == 0x4014 {
+        sprite_copy(mut n, value << 8)
+    } else if addr == 0x4016 {
+        n.strobe = (value & 1) != 0
+        if n.strobe { n.shift = n.buttons }
+    } else if addr < 0x4018 {
+        nes_sound_write(mut n, addr - 0x4000, value)
+    }
+}
+
+/// Copying a page to sprite memory holds the CPU for 513 or 514 cycles.
+priv fn sprite_copy(mut n: Nes, page: u64) {
+    // The copy begins at the next instruction, which has already decided
+    // whether an interrupt comes first.
+    let nmi = n.nmi_ready
+    let irq = n.irq_ready
+    nes_tick(mut n)
+    if n.cycles % 2 == 1 { nes_tick(mut n) }
+    for i in 0..256 {
+        let value = nes_read(mut n, page + i)
+        nes_tick(mut n)
+        n.oam[n.oam_addr] = value.to_u8()
+        n.oam_addr = (n.oam_addr + 1) & 255
+    }
+    n.nmi_ready = nmi
+    n.irq_ready = irq
+}
+
+/// The controller reports A, B, Select, Start, Up, Down, Left, Right.
+priv fn nes_buttons(pad: u64) -> u64 {
+    (pad & 15) | (((pad >> 6) & 3) << 4) | (((pad >> 5) & 1) << 6) | (((pad >> 4) & 1) << 7)
+}
+
+priv fn pad_read(mut n: Nes, addr: u64) -> u64 {
+    if addr == 0x4017 { return n.open_bus & 0xe0 }
+    if n.strobe { return (n.open_bus & 0xe0) | (n.buttons & 1) }
+    let bit = n.shift & 1
+    n.shift = (n.shift >> 1) | 128
+    (n.open_bus & 0xe0) | bit
+}
+
+priv fn nes_frame(mut n: Nes, pad: u64) -> bool {
+    n.sound.pcm.clear()
+    n.buttons = nes_buttons(pad)
+    if n.strobe { n.shift = n.buttons }
+    n.frame_done = false
+    // A frame can end early only by reaching vertical blank.
+    while !n.frame_done && !n.jammed { nes_step(mut n) }
+    !n.jammed
+}
+
+priv fn visit_nes(mut n: Nes, mut c: Codec) {
+    pixels(mut c, mut n.screen)
+    pixels(mut c, mut n.drawing)
+    if n.chr_ram { bytes(mut c, mut n.chr) }
+    bytes(mut c, mut n.ram)
+    bytes(mut c, mut n.save_data)
+    word_list(mut c, mut n.prg_bank)
+    word_list(mut c, mut n.chr_bank)
+    word_list(mut c, mut n.page)
+    word_list(mut c, mut n.board)
+    word(mut c, mut n.irq_latch)
+    word(mut c, mut n.irq_count)
+    flag(mut c, mut n.irq_reload)
+    flag(mut c, mut n.irq_on)
+    flag(mut c, mut n.board_irq)
+    word(mut c, mut n.last_write)
+    word(mut c, mut n.a)
+    word(mut c, mut n.x)
+    word(mut c, mut n.y)
+    word(mut c, mut n.s)
+    word(mut c, mut n.p)
+    word(mut c, mut n.pc)
+    word(mut c, mut n.cycles)
+    word(mut c, mut n.stall)
+    word(mut c, mut n.open_bus)
+    flag(mut c, mut n.nmi)
+    flag(mut c, mut n.nmi_ready)
+    flag(mut c, mut n.irq_ready)
+    word(mut c, mut n.ctrl)
+    word(mut c, mut n.mask)
+    word(mut c, mut n.status)
+    word(mut c, mut n.v)
+    word(mut c, mut n.t)
+    word(mut c, mut n.fine_x)
+    flag(mut c, mut n.second)
+    word(mut c, mut n.read_buffer)
+    word(mut c, mut n.ppu_bus)
+    word(mut c, mut n.oam_addr)
+    word(mut c, mut n.line)
+    word(mut c, mut n.dot)
+    word(mut c, mut n.next_dot)
+    flag(mut c, mut n.odd)
+    flag(mut c, mut n.skip_blank)
+    bytes(mut c, mut n.vram)
+    bytes(mut c, mut n.palette)
+    bytes(mut c, mut n.oam)
+    bytes(mut c, mut n.tiles)
+    bytes(mut c, mut n.sprites)
+    flag(mut c, mut n.strobe)
+    word(mut c, mut n.buttons)
+    word(mut c, mut n.shift)
+    visit_nes_sound(mut n.sound, mut c)
+}
+
+priv fn nes_plausible(n: Nes) -> bool {
+    for i in 0..4 { if n.prg_bank[i] + 8192 > n.prg.len() || n.page[i] > 3 { return false } }
+    for i in 0..8 { if n.chr_bank[i] + 1024 > n.chr.len() { return false } }
+    let registers: [u64; 11] = [n.a, n.x, n.y, n.s, n.p, n.open_bus, n.ctrl, n.mask, n.status, n.read_buffer, n.ppu_bus]
+    let rest: [u64; 5] = [n.irq_latch, n.irq_count, n.oam_addr, n.buttons, n.shift]
+    let events = n.next_dot == 257 || n.next_dot == 261 || n.next_dot == 280 || n.next_dot == 324
+        || n.next_dot == 338 || n.next_dot == 340 || n.next_dot == 341 || n.next_dot == 1 || (n.next_dot % 8 == 0 && n.next_dot > 0 && n.next_dot <= 336)
+    all_below(registers, 256) && all_below(rest, 256) && all_below(n.board, 1 << 32)
+        && n.pc < 65536 && n.v < 32768 && n.t < 32768 && n.fine_x < 8 && n.line < 262 && n.dot < n.next_dot && events
+        && n.cycles < (1 << 60) && n.last_write <= n.cycles && n.stall < 1000 && nes_sound_plausible(n.sound, n.cycles)
+}
+
+impl Console for Nes {
+    fn power_on(move cart: Vec<u8>) -> Nes { nes_boot(cart) }
+    fn play(mut c: Nes, buttons: u64) -> bool { nes_frame(mut c, buttons) }
+    fn release_buttons(mut c: Nes) { c.buttons = 0 }
+    fn visit_state(mut c: Nes, mut codec: Codec) { visit_nes(mut c, mut codec) }
+    fn is_plausible(c: Nes) -> bool { nes_plausible(c) }
+    fn state_version() -> u64 { 0x101 }
+    fn clock(c: Nes) -> u64 { c.cycles }
+    fn frame_clocks() -> u64 { NES_FRAME }
+    fn clock_rate() -> u64 { 1789773 }
+    fn width() -> u64 { 256 }
+    fn height() -> u64 { 240 }
+    fn picture(c: Nes) -> view Vec<u16> { c.screen }
+    fn sound(c: Nes) -> view Vec<i16> { c.sound.pcm }
+    fn heard(c: Nes) -> bool { c.sound.heard }
+    fn battery(c: Nes) -> view Vec<u8> { c.save_data }
+    fn set_battery(mut c: Nes, move data: Vec<u8>) { c.save_data = data }
+    fn is_dirty(c: Nes) -> bool { c.dirty }
+    fn set_dirty(mut c: Nes, dirty: bool) { c.dirty = dirty && c.has_battery }
+    fn explain(c: Nes) -> str {
+        let out = "cycles=${c.cycles} pc=${hex(c.pc)} a=${c.a} x=${c.x} y=${c.y} s=${c.s} p=${c.p} line=${c.line} dot=${c.dot} board=${c.mapper}"
+        // Hardware test cartridges leave a signature, a result code and text here.
+        if c.save_data[1] == 0xde && c.save_data[2] == 0xb0 && c.save_data[3] == 0x61 {
+            let end: u64 = 4
+            while end < 1024 && c.save_data[end] != 0 { end += 1 }
+            let text = std.text.from_utf8(c.save_data.slice(4, end)) ?? ""
+            out.push("\ntest result ${c.save_data[0]}: ${text.trim()}")
+        }
+        if c.jammed { out.push("\nThe game ran an instruction that stops the processor.") }
+        out
+    }
+}

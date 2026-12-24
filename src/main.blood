@@ -29,14 +29,29 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std
             std.sys.Stdio.eprintln("ECTOPLASM_REWIND_MB must be a whole number from 0 to 4096.")
             return 2
         }
+        if is_nes(cart) {
+            let problem = nes_problem(cart)
+            if !problem.is_empty() {
+                std.sys.Stdio.eprintln(problem)
+                return 2
+            }
+            provide { Window } { return player<Nes>(cart, args[1], config, history << 20)? }
+        }
         provide { Window } { return player<Machine>(cart, if args.len() == 2 { args[1] } else { "" }, config, history << 20)? }
     }
     if args.len() == 2 && args[0] == "--state-image" {
-        let .Some(picture) = state_picture<Machine>(std.sys.Fs.read(args[1])?) else {
+        let file = std.sys.Fs.read(args[1])?
+        let picture = state_picture<Machine>(file) ?? []
+        let width = Machine.width()
+        if picture.is_empty() {
+            picture = state_picture<Nes>(file) ?? []
+            width = Nes.width()
+        }
+        if picture.is_empty() {
             std.sys.Stdio.eprintln("Expected a save state from this version of Ectoplasm.")
             return 2
         }
-        std.sys.Stdio.write_out(ppm(picture, 240))?
+        std.sys.Stdio.write_out(ppm(picture, width))?
         return 0
     }
     if args.len() == 1 && args[0] == "--controls" {
@@ -57,6 +72,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std
     let cart = if args.len() == 0 { demo() } else { std.sys.Fs.read(args[0])? }
     if budget == 0 || cart.len() < 4 || cart.len() > 0x2000000 {
         std.sys.Stdio.eprintln("Expected a 4-byte to 32 MiB ROM and a positive tick count.")
+        return 2
+    }
+    if is_nes(cart) {
+        std.sys.Stdio.eprintln("Use --replay ROM FRAMES:KEYS... for a NES cartridge.")
         return 2
     }
     let m = boot(move cart)
@@ -147,14 +166,16 @@ priv fn read_controls() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.
 /// Replay letters stay fixed whatever the player's own controls are.
 priv fn replay_keys(text: str) -> u64 {
     if text == "-" { return 0 }
-    if text.is_empty() { return 1024 }
+    if text.is_empty() { return 4096 }
     let result: u64 = 0
     for key in text.chars() {
-        let button: u64 = 10
+        let button: u64 = 12
         for i in 0..10 {
             if key == "jkhtdawsiu".byte(i).to_u32() { button = i }
         }
-        if button == 10 { return 1024 }
+        if key == 'x' { button = 10 }
+        if key == 'y' { button = 11 }
+        if button == 12 { return 4096 }
         result = result | (1 << button)
     }
     result

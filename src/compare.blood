@@ -15,6 +15,14 @@ priv fn replay(args: Vec<str>) -> u8 needs { Reference, std.sys.Fs, std.sys.Stdi
     }
     let cart = std.sys.Fs.read(args[pos])?
     if cart.len() < 4 || cart.len() > 0x2000000 { return 2 }
+    if is_nes(cart) && !compare {
+        let problem = nes_problem(cart)
+        if !problem.is_empty() {
+            std.sys.Stdio.eprintln(problem)
+            return 2
+        }
+        return simple_session<Nes>(cart, args)?
+    }
     let m = boot(move cart)
     m.trace = true
     if compare && Reference.open(args[1], m.cart.view_of()) != 1 {
@@ -37,8 +45,8 @@ priv fn session(mut m: Machine, args: Vec<str>, start: u64, compare: bool, mut e
         if pair.len() != 2 { return 2 }
         let frames = std.num.parse_u64(pair[0]) ?? 0
         let keys = replay_keys(pair[1])
-        if frames == 0 || keys > 1023 {
-            std.sys.Stdio.eprintln("Use a positive frame count and wasdjkuith or - for release.")
+        if frames == 0 || keys > 4095 {
+            std.sys.Stdio.eprintln("Use a positive frame count and wasdjkuithxy or - for release.")
             return 2
         }
         for _ in 0..frames {
@@ -69,6 +77,29 @@ priv fn session(mut m: Machine, args: Vec<str>, start: u64, compare: bool, mut e
     }
     report(m)
     std.sys.Stdio.write_out(frame(m))?
+    0
+}
+
+priv fn simple_session<C: Console>(cart: Vec<u8>, args: Vec<str>) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let c = C.power_on(cart.clone())
+    for i in 2..args.len() {
+        let pair = args[i].split(":")
+        if pair.len() != 2 { return 2 }
+        let frames = std.num.parse_u64(pair[0]) ?? 0
+        let keys = replay_keys(pair[1])
+        if frames == 0 || keys > 4095 {
+            std.sys.Stdio.eprintln("Use a positive frame count and wasdjkuithxy or - for release.")
+            return 2
+        }
+        for _ in 0..frames {
+            if !c.play(keys) {
+                std.sys.Stdio.eprintln(c.explain())
+                return 1
+            }
+        }
+    }
+    std.sys.Stdio.eprintln(c.explain())
+    std.sys.Stdio.write_out(ppm(c.picture(), C.width()))?
     0
 }
 

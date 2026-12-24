@@ -1,0 +1,298 @@
+namespace ectoplasm
+
+// Eight pixels are drawn and one tile fetched per event, following the
+// hardware's scroll registers v and t.
+
+priv const NES_COLORS: [u64; 64] = [
+    0x626262, 0x001fb2, 0x2404c8, 0x5200b2, 0x730076, 0x800024, 0x730b00, 0x522800,
+    0x244400, 0x005700, 0x005c00, 0x005324, 0x003c76, 0, 0, 0,
+    0xababab, 0x0d57ff, 0x4b30ff, 0x8a13ff, 0xbc08d6, 0xd21269, 0xc72e00, 0x9d5400,
+    0x607b00, 0x209800, 0x00a300, 0x009942, 0x007db4, 0, 0, 0,
+    0xffffff, 0x53aeff, 0x9085ff, 0xd365ff, 0xff57ff, 0xff5dcf, 0xff7757, 0xfa9e00,
+    0xbdc700, 0x7ae700, 0x43f611, 0x26ef7e, 0x2cd5f6, 0x4e4e4e, 0, 0,
+    0xffffff, 0xb6e1ff, 0xced1ff, 0xe9c3ff, 0xffbcff, 0xffbdf4, 0xffc6c3, 0xffd59a,
+    0xe9e681, 0xcef481, 0xb6fb9a, 0xa9fac3, 0xa9f0f4, 0xb8b8b8, 0, 0,
+]
+
+priv fn nes_color(index: u64) -> u16 {
+    let c = NES_COLORS[index]
+    (((c >> 19) & 31) | (((c >> 11) & 31) << 5) | (((c >> 3) & 31) << 10)).to_u16()
+}
+
+/// 0 horizontal, 1 vertical, 2 and 3 a single page, 4 four pages.
+priv fn nes_mirror(mut n: Nes, kind: u64) {
+    n.page = match kind {
+        0 => [0, 0, 1, 1],
+        1 => [0, 1, 0, 1],
+        2 => [0, 0, 0, 0],
+        3 => [1, 1, 1, 1],
+        _ => [0, 1, 2, 3],
+    }
+}
+
+priv fn name_at(n: Nes, addr: u64) -> u64 { n.page[(addr >> 10) & 3] * 1024 + (addr & 1023) }
+
+priv fn chr_read(n: Nes, addr: u64) -> u64 {
+    n.chr[n.chr_bank[addr >> 10] + (addr & 1023)].to_u64()
+}
+
+priv fn palette_at(addr: u64) -> u64 { if (addr & 3) == 0 { addr & 15 } else { addr & 31 } }
+
+priv fn nes_rendering(n: Nes) -> bool { (n.mask & 24) != 0 }
+
+priv fn ppu_event(mut n: Nes) {
+    let at = n.next_dot
+    let picture = n.line < 240 || n.line == 261
+    if at == 341 || at == 340 {
+        n.dot -= at
+        n.next_dot = 1
+        n.line += 1
+        if n.line == 262 {
+            n.line = 0
+            n.odd = !n.odd
+        }
+        return
+    }
+    if at == 1 {
+        if n.line == 241 {
+            if !n.skip_blank {
+                n.status = n.status | 128
+                if (n.ctrl & 128) != 0 { n.nmi = true }
+            }
+            n.skip_blank = false
+            std.mem.swap(mut n.screen, mut n.drawing)
+            n.frame_done = true
+        }
+        if n.line == 261 { n.status = n.status & 31 }
+        n.next_dot = if picture { 8 } else { 341 }
+        return
+    }
+    let on = nes_rendering(n)
+    if at <= 256 {
+        if n.line < 240 { draw_tile(mut n, at - 8) }
+        if on { fetch_tile(mut n, at / 8 + 1) }
+        if at == 256 && on { next_row(mut n) }
+        n.next_dot = if at == 256 { 257 } else { at + 8 }
+    } else if at == 257 {
+        if on { n.v = (n.v & 0x7be0) | (n.t & 0x041f) }
+        find_sprites(mut n, on)
+        n.next_dot = 261
+    } else if at == 261 {
+        // The board counts lines when fetches move from one tile set to the other.
+        if on && (n.ctrl & 0x28) != 0 { count_line(mut n) }
+        n.next_dot = 280
+    } else if at == 280 {
+        if on && n.line == 261 { n.v = (n.v & 0x041f) | (n.t & 0x7be0) }
+        n.next_dot = 324
+    } else if at == 324 {
+        if on && (n.ctrl & 0x38) == 0x10 { count_line(mut n) }
+        n.next_dot = 328
+    } else if at == 338 {
+        // Every other frame is one dot shorter while drawing is on.
+        n.next_dot = if n.odd && on { 340 } else { 341 }
+    } else {
+        if on { fetch_tile(mut n, (at - 328) / 8) }
+        n.next_dot = if at == 328 { 336 } else if n.line == 261 { 338 } else { 341 }
+    }
+}
+
+priv fn fetch_tile(mut n: Nes, slot: u64) {
+    let v = n.v
+    let tile = n.vram[name_at(n, v)].to_u64()
+    let group = n.vram[name_at(n, 0x3c0 | (v & 0xc00) | ((v >> 4) & 0x38) | ((v >> 2) & 7))].to_u64()
+    let color = ((group >> (((v >> 4) & 4) | (v & 2))) & 3) << 2
+    let addr = ((n.ctrl & 16) << 8) | (tile << 4) | (v >> 12)
+    let low = chr_read(n, addr)
+    let high = chr_read(n, addr + 8)
+    if n.mapper == 9 || n.mapper == 10 { board_latch(mut n, addr + 8) }
+    for i in 0..8 {
+        let bit = 7 - i
+        let value = ((low >> bit) & 1) | (((high >> bit) & 1) << 1)
+        n.tiles[slot * 8 + i] = (if value == 0 { 0 } else { color | value }).to_u8()
+    }
+    n.v = if (v & 31) == 31 { (v & 0x7fe0) ^ 0x400 } else { v + 1 }
+}
+
+priv fn next_row(mut n: Nes) {
+    let v = n.v
+    if (v & 0x7000) != 0x7000 {
+        n.v = v + 0x1000
+        return
+    }
+    v = v & 0xfff
+    let row = (v >> 5) & 31
+    if row == 29 {
+        row = 0
+        v = v ^ 0x800
+    } else {
+        row = (row + 1) & 31
+    }
+    n.v = (v & 0xc1f) | (row << 5)
+}
+
+/// Sprite pixels keep color in bits 0–3. Bit 4 puts them behind the
+/// background and bit 5 marks sprite zero.
+priv fn find_sprites(mut n: Nes, on: bool) {
+    for i in 0..256 { n.sprites[i] = 0 }
+    if !on || n.line >= 240 { return }
+    let height: u64 = if (n.ctrl & 32) != 0 { 16 } else { 8 }
+    let count: u64 = 0
+    for i in 0..64 {
+        let top = n.oam[i * 4].to_u64()
+        if n.line < top || n.line - top >= height { continue }
+        if count == 8 {
+            n.status = n.status | 32
+            break
+        }
+        count += 1
+        let tile = n.oam[i * 4 + 1].to_u64()
+        let look = n.oam[i * 4 + 2].to_u64()
+        let left = n.oam[i * 4 + 3].to_u64()
+        let row = n.line - top
+        if (look & 128) != 0 { row = height - 1 - row }
+        let addr = if height == 16 {
+            ((tile & 1) << 12) | ((tile & 254) << 4) | ((row & 8) << 1) | (row & 7)
+        } else {
+            ((n.ctrl & 8) << 9) | (tile << 4) | row
+        }
+        let low = chr_read(n, addr)
+        let high = chr_read(n, addr + 8)
+        if n.mapper == 9 || n.mapper == 10 { board_latch(mut n, addr + 8) }
+        for dx in 0..8 {
+            let x = left + dx
+            if x > 255 { break }
+            let bit = if (look & 64) != 0 { dx } else { 7 - dx }
+            let value = ((low >> bit) & 1) | (((high >> bit) & 1) << 1)
+            if value == 0 || n.sprites[x] != 0 { continue }
+            let zero: u64 = if i == 0 { 32 } else { 0 }
+            n.sprites[x] = (value | ((look & 3) << 2) | ((look & 32) >> 1) | zero).to_u8()
+        }
+    }
+}
+
+priv fn draw_tile(mut n: Nes, left: u64) {
+    let base = n.line * 256
+    let shades: u64 = if (n.mask & 1) != 0 { 0x30 } else { 0x3f }
+    if !nes_rendering(n) {
+        let entry: u64 = if (n.v & 0x3f00) == 0x3f00 { palette_at(n.v) } else { 0 }
+        let color = nes_color(n.palette[entry].to_u64() & shades)
+        for x in left..left + 8 { n.drawing[base + x] = color }
+        return
+    }
+    let show_tiles = (n.mask & 8) != 0 && (left > 0 || (n.mask & 2) != 0)
+    let show_sprites = (n.mask & 16) != 0 && (left > 0 || (n.mask & 4) != 0)
+    for x in left..left + 8 {
+        let back: u64 = if show_tiles { n.tiles[x + n.fine_x].to_u64() } else { 0 }
+        let front: u64 = if show_sprites { n.sprites[x].to_u64() } else { 0 }
+        let entry = back
+        if front != 0 {
+            if (front & 32) != 0 && back != 0 && x != 255 { n.status = n.status | 64 }
+            if back == 0 || (front & 16) == 0 { entry = 16 | (front & 15) }
+        }
+        n.drawing[base + x] = nes_color(n.palette[entry].to_u64() & shades)
+    }
+}
+
+priv fn ppu_memory(n: Nes, addr: u64) -> u64 {
+    if addr < 0x2000 { return chr_read(n, addr) }
+    if addr >= 0x3f00 { return n.palette[palette_at(addr)].to_u64() & (if (n.mask & 1) != 0 { 0x30 } else { 0x3f }) }
+    n.vram[name_at(n, addr)].to_u64()
+}
+
+/// Too soon after vertical blank begins for the CPU to have seen its NMI.
+priv fn blank_edge(n: Nes) -> bool { n.line == 241 && (n.dot == 1 || n.dot == 2) }
+
+/// Some boards count rises of address bit 12, which the CPU can also cause.
+priv fn set_address(mut n: Nes, addr: u64) {
+    if (n.v & 0x1000) == 0 && (addr & 0x1000) != 0 { count_line(mut n) }
+    n.v = addr
+}
+
+priv fn step_address(mut n: Nes) {
+    let next = (n.v + (if (n.ctrl & 4) != 0 { 32 } else { 1 })) & 0x7fff
+    set_address(mut n, next)
+}
+
+/// Tiles are drawn eight dots at a time. A status read in between needs the
+/// sprite zero result for the dots that have already gone by.
+priv fn catch_hit(mut n: Nes) {
+    let drawn = n.next_dot - n.next_dot % 8
+    if n.line >= 240 || n.next_dot > 256 || n.next_dot < 8 || (n.mask & 24) != 24 { return }
+    for x in drawn - 8..n.dot {
+        if x + 2 > n.dot || x == 255 || (x < 8 && (n.mask & 6) != 6) { continue }
+        if (n.sprites[x] & 32) != 0 && n.tiles[x + n.fine_x] != 0 { n.status = n.status | 64 }
+    }
+}
+
+priv fn ppu_read(mut n: Nes, reg: u64) -> u64 {
+    if reg == 2 {
+        catch_hit(mut n)
+        n.ppu_bus = (n.status & 0xe0) | (n.ppu_bus & 31)
+        n.status = n.status & 127
+        n.second = false
+        if n.line == 241 && n.dot == 0 { n.skip_blank = true }
+        if blank_edge(n) { n.nmi = false }
+    } else if reg == 4 {
+        let value = n.oam[n.oam_addr].to_u64()
+        n.ppu_bus = if (n.oam_addr & 3) == 2 { value & 0xe3 } else { value }
+    } else if reg == 7 {
+        let addr = n.v & 0x3fff
+        let value = ppu_memory(n, addr)
+        if addr >= 0x3f00 {
+            n.ppu_bus = value | (n.ppu_bus & 0xc0)
+            n.read_buffer = n.vram[name_at(n, addr)].to_u64()
+        } else {
+            n.ppu_bus = n.read_buffer
+            n.read_buffer = value
+        }
+        step_address(mut n)
+    }
+    n.ppu_bus
+}
+
+priv fn ppu_write(mut n: Nes, reg: u64, value: u64) {
+    n.ppu_bus = value
+    if reg == 0 {
+        let ending = n.line == 261 && n.dot == 0
+        if (n.ctrl & 128) == 0 && (value & 128) != 0 && (n.status & 128) != 0 && !ending { n.nmi = true }
+        if (value & 128) == 0 && blank_edge(n) { n.nmi = false }
+        n.ctrl = value
+        n.t = (n.t & 0x73ff) | ((value & 3) << 10)
+    } else if reg == 1 {
+        n.mask = value
+    } else if reg == 3 {
+        n.oam_addr = value
+    } else if reg == 4 {
+        n.oam[n.oam_addr] = value.to_u8()
+        n.oam_addr = (n.oam_addr + 1) & 255
+    } else if reg == 5 {
+        if n.second {
+            n.t = (n.t & 0x0c1f) | ((value & 7) << 12) | ((value & 0xf8) << 2)
+        } else {
+            n.t = (n.t & 0x7fe0) | (value >> 3)
+            n.fine_x = value & 7
+        }
+        n.second = !n.second
+    } else if reg == 6 {
+        if n.second {
+            n.t = (n.t & 0x7f00) | value
+            let addr = n.t
+            set_address(mut n, addr)
+        } else {
+            n.t = (n.t & 0xff) | ((value & 63) << 8)
+        }
+        n.second = !n.second
+    } else if reg == 7 {
+        let addr = n.v & 0x3fff
+        if addr >= 0x3f00 {
+            n.palette[palette_at(addr)] = (value & 63).to_u8()
+        } else if addr >= 0x2000 {
+            let at = name_at(n, addr)
+            n.vram[at] = value.to_u8()
+        } else if n.chr_ram {
+            let at = n.chr_bank[addr >> 10] + (addr & 1023)
+            n.chr[at] = value.to_u8()
+        }
+        step_address(mut n)
+    }
+}
