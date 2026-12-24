@@ -76,7 +76,26 @@ screenshots but use the same display table as demos that match.
 
 - Super FX games have not been tried, since none were available. The chip's
   timing is estimated from its memory speeds, not measured.
-- Extra processors: DSP-1, SA-1, CX4 and others are refused.
+- SA-1 games have not been tried either. The registers follow public
+  documentation and have synthetic tests. The public
+  [speed test](https://github.com/VitorVilela7/SnesSpeedTest) runs, with these
+  speeds in MHz beside those its author expects:
+
+  | Console uses | SA-1 uses | Here | Expected |
+  |---|---|---:|---:|
+  | WRAM | ROM | 10.07 | 10.06 |
+  | ROM | ROM | 5.19 | 5.43 |
+  | WRAM | internal memory | 10.74 | 10.74 |
+  | WRAM | shared memory | 5.37 | 5.37 |
+  | internal memory | internal memory | 3.80 | 3.74 |
+  | shared memory | shared memory | 2.77 | 2.68 |
+  | line DMA from ROM | ROM | 8.65 | 8.53 |
+  | line DMA from WRAM | ROM | 10.07 | 10.74 |
+
+  SA-1 copies finish at once and stall its processor, which the hardware
+  lets run on. The bit reader and the tile conversions were never run by a
+  real program.
+- Extra processors: DSP-1, CX4 and others are refused.
 - Lines are drawn in one step, so register changes in the middle of a line
   are missed. Video memory can be written at times the hardware forbids.
 - PAL timing and the second controller have synthetic tests only. The mouse and

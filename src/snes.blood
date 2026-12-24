@@ -53,9 +53,11 @@ priv struct SnesBus {
     priv pad: [u64; 2]
     /// PAL consoles draw 50 more blank lines, on a slightly slower clock.
     priv pal: bool
-    /// An extra processor on the cartridge: 0 none, 1 Super FX.
+    /// An extra processor on the cartridge: 0 none, 1 Super FX, 3 SA-1.
     priv chip: u64
     priv fx: SuperFx
+    priv sa1: Sa1
+    priv sa1_cpu: Cpu816
 }
 
 priv struct Snes {
@@ -118,6 +120,7 @@ priv fn snes_chip(kind: u64) -> u64 {
     if (kind & 15) < 3 { return 0 }
     match kind >> 4 {
         1 => 1,
+        3 => 3,
         _ => 9,
     }
 }
@@ -130,7 +133,6 @@ priv fn snes_problem(cart: Vec<u8>) -> str {
     let name = match chip >> 4 {
         0 => "DSP",
         2 => "OBC1",
-        3 => "SA-1",
         4 => "S-DD1",
         5 => "S-RTC",
         15 => "CX4 or similar",
@@ -223,12 +225,15 @@ priv fn snes_boot(cart: Vec<u8>) -> Snes {
         let wide = cart[at - 3].to_u64()
         save = if wide > 0 && wide < 8 { 1024 << wide } else { 65536 }
     }
+    // The chip always finds shared memory.
+    if chip == 3 { save = std.num.max(save, 8192) }
     let country = cart[at + 0x19].to_u64()
     let pal = (country > 1 && country < 13) || country == 17
     let ram = zeros(0x20000)
     for byte in mut ram { byte = 0x55 }
+    let sa1 = new_sa1(pal)
     let bus = SnesBus {
-        pages: if chip == 1 { map_fx(rom.len()) } else { map_pages(rom.len(), save, at - start) }, rom: rom, ram: ram, save_data: zeros(save),
+        pages: if chip == 1 { map_fx(rom.len()) } else if chip == 3 { map_sa1(sa1.r, rom.len()) } else { map_pages(rom.len(), save, at - start) }, rom: rom, ram: ram, save_data: zeros(save),
         has_battery: save > 0 && (kind == 2 || kind == 5 || kind == 6 || kind == 10), dirty: false,
         video: new_snes_video(pal), spc: new_spc(), sound: new_snes_sound(),
         clock: 0, due: 0, line: 0, line_at: 0, part: 0, frame_done: false, open: 0, fast: false,
@@ -236,6 +241,7 @@ priv fn snes_boot(cart: Vec<u8>) -> Snes {
         goal_x: 511, goal_y: 511, ports: 255, factor: 255, dividend: 0xffff, quotient: 0, product: 0, ram_at: 0,
         dma: zeros(128), copying: 0, line_dma: 0, line_on: 0, line_moves: 0,
         buttons: [0, 0], shift: [0, 0], strobe: false, pad: [0, 0], pal: pal, chip: chip, fx: new_super_fx(),
+        sa1: sa1, sa1_cpu: new_cpu816(),
     }
     for i in 0..128 { bus.dma[i] = 255 }
     let cpu = new_cpu816()
@@ -261,6 +267,11 @@ priv fn snes_peek(mut b: SnesBus, addr: u64) -> u64 {
 
 /// A read on a cartridge whose own processor may hold the ROM or memory.
 priv fn chip_peek(mut b: SnesBus, kind: u64, at: u64, addr: u64) -> u64 {
+    if b.chip == 3 {
+        let value = sa1_peek(mut b, kind, at, addr)
+        b.open = value
+        return value
+    }
     if (kind == 1 || kind == 3) && b.fx.running { fx_run(mut b) }
     let value = match kind {
         1 => if fx_owns_rom(b) { fx_vector(addr) } else { b.rom[at].to_u64() },
@@ -273,8 +284,15 @@ priv fn chip_peek(mut b: SnesBus, kind: u64, at: u64, addr: u64) -> u64 {
     value
 }
 
-priv fn chip_allows(mut b: SnesBus, kind: u64) -> bool {
+/// Whether a console write goes on to the memory or register it names.
+priv fn chip_allows(mut b: SnesBus, kind: u64, at: u64, addr: u64, value: u64) -> bool {
+    if b.chip == 3 && kind == 4 { return !sa1_poke(mut b, addr & 0xffff, value) }
     if kind != 3 { return true }
+    if b.chip == 3 {
+        sa1_run(mut b)
+        b.sa1.taken[1] += 1
+        return sa1_ram_open(b.sa1.r, 0, at)
+    }
     fx_run(mut b)
     !fx_owns_ram(b)
 }
@@ -283,7 +301,7 @@ priv fn snes_poke(mut b: SnesBus, addr: u64, value: u64) {
     b.open = value
     let page = b.pages[addr >> 13]
     let at = (page & 0xffffe000) | (addr & 0x1fff)
-    if b.chip > 0 && !chip_allows(mut b, page & 7) { return }
+    if b.chip > 0 && !chip_allows(mut b, page & 7, at, addr, value) { return }
     match page & 7 {
         2 => b.ram[at] = value.to_u8(),
         3 => {
@@ -332,6 +350,7 @@ priv fn last_line(b: SnesBus) -> u64 { if (b.video.r[0x33] & 4) != 0 { 239 } els
 priv fn snes_events(mut b: SnesBus) {
     while b.clock >= b.due {
         if b.chip == 1 { fx_run(mut b) }
+        if b.chip == 3 { sa1_run(mut b) }
         let part_at = b.line_at + LINE_PARTS[b.part]
         if b.irq_at < part_at {
             b.irq_flag = true
@@ -606,6 +625,7 @@ priv fn line_dma_start(mut b: SnesBus) {
         if (b.line_dma & (1 << i)) == 0 { continue }
         let start = dma_word(b, i * 16 + 2)
         set_dma_word(mut b, i * 16 + 8, start)
+        b.clock += 8
         line_dma_next(mut b, i)
     }
 }
@@ -618,7 +638,6 @@ priv fn line_dma_next(mut b: SnesBus, i: u64) {
     let count = snes_peek(mut b, bank | table)
     b.dma[at + 10] = count.to_u8()
     table = (table + 1) & 0xffff
-    b.clock += 8
     if (b.dma[at] & 64) != 0 {
         let low = snes_peek(mut b, bank | table)
         let high = snes_peek(mut b, bank | ((table + 1) & 0xffff))
@@ -663,6 +682,7 @@ priv fn line_dma_run(mut b: SnesBus) {
         let next = (count + 255) & 255
         b.dma[i * 16 + 10] = next.to_u8()
         b.line_moves = b.line_moves & (255 ^ (1 << i))
+        // This covers reading the next line count.
         b.clock += 8
         if (next & 127) == 0 {
             line_dma_next(mut b, i)
@@ -690,7 +710,7 @@ priv fn snes_frame(mut s: Snes, pad: u64) -> bool {
             s.bus.nmi_edge = false
             s.cpu.nmi = true
         }
-        s.cpu.irq = s.bus.irq_flag || s.bus.fx.irq
+        s.cpu.irq = s.bus.irq_flag || s.bus.fx.irq || sa1_calls(s.bus.sa1)
     }
     sound_sync(mut s.bus)
     !s.cpu.stopped
