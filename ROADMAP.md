@@ -111,7 +111,7 @@ screenshots but use the same display table as demos that match.
 |---|---|
 | Built-in demo and paddle | Original image unchanged. Movement, serve, hit, miss, reset and frame stepping pass. |
 | The Lord of the Rings: The Third Age (B3AE, revision 00) | Reached the first Basic Tutorial battle and selected Isildur. The game prompted for a movement destination. Later battles and EEPROM restoration remain unverified. |
-| [2048-GBA](https://basil-termini.itch.io/2048-advance), revision 02 | The short replay reached score 8 and the longer replay reached 160. After saving with Start, a fresh machine restored the board with all 38,400 pixels matching. |
+| [2048-GBA](https://basil-termini.itch.io/2048-advance), revision 02 | The short replay reaches score 12 and the longer replay 176. After saving with Start, a fresh machine restored the board with all 38,400 pixels matching. |
 | [Skyland](https://github.com/evanbowman/skyland-gba/releases/tag/2022.1.7.0), 2022.1.7.0 | Menu rendered and responded to navigation. Gameplay and saves remain unverified. |
 | [Goodboy Galaxy demo](https://goodboygalaxy.itch.io/goodboy-galaxy-demo), English Chapter Zero | Advanced through dialogue and moved right from the starting ship onto the platform section. The full game remains untested. |
 
@@ -137,7 +137,7 @@ checked by hand.
 
 ### Reproduction notes
 
-Use the [replay example](README.md#reproduce-a-game-session) for the score-8
+Use the [replay example](README.md#reproduce-a-game-session) for the score-12
 board. Append six repetitions of `4:w 24:- 4:a 24:- 4:s 24:- 4:d 24:-` and
 then `60:-` for the longer session. For the English platform demo, start
 with `240:- 3:j 120:- 3:t 60:- 3:j 90:-`, repeat `4:j 30:-` 28 times and
@@ -165,9 +165,8 @@ suspended the game midway through the first turn.
   24:w 30:- 4:j 60:- 4:s 20:- 4:s 30:- 4:j 60:- > tutorial.ppm
 ```
 
-The prefix ending just before the two S presses spans 3,252 frames. The
-mGBA comparison found 1,720 differing frames and 1,247 differing pixels on
-the final frame. The first difference was on frame 13.
+The whole sequence spans 3,374 frames. Against mGBA 543 frames differ, 22 of
+them by more than rounding, and the final frame is identical.
 
 ## Differential results
 
@@ -186,9 +185,18 @@ blends at eight bits per channel, so some frames differ only by rounding.
 
 | Cartridge | First differing frame | Differing frames | Beyond rounding | Different pixels on last frame |
 |---|---:|---:|---:|---:|
-| 2048-GBA | 243 | 465 | 448 | 4,228 |
-| Skyland | 16 | 219 | 166 | 199 |
-| Goodboy Galaxy demo | 17 | 440 | 409 | 256 |
+| 2048-GBA | none | 0 | 0 | 0 |
+| Skyland | 16 | 178 | 111 | 0 |
+| Goodboy Galaxy demo | 17 | 88 | 7 | 0 |
+
+The English platform demo above runs for 1,669 frames. It adds no further
+differences, and its final frame is identical too.
+
+Fifty-odd short instruction sequences were timed with a hardware timer under
+four wait-state settings and from fast memory. 241 of 340 readings equal
+mGBA's. Most of the rest are multi-word reads from the cartridge, long DMA and
+BIOS calls, where this emulator follows the documented cycle counts or an
+estimate. None has been checked on hardware.
 
 ## Save states
 
@@ -209,9 +217,9 @@ gamepad has been tested, alone or as a pair, including its reported name for a c
 
 ## Next milestones
 
-1. Isolate the first color and timing divergences. Check against captured
-   hardware behavior, especially pipeline refills, prefetch, interrupt arrival
-   and the timing of DMA writes. Measure changes against these same replays.
+1. Check timing against captured hardware behavior, especially interrupt
+   arrival, BIOS calls and the timing of DMA writes. Find the cause of the
+   remaining Skyland differences, about 110 pixels in most frames after the menu.
 2. Complete a battle and verify an isolated battery save round trip in
    The Third Age. Keep
    ROMs, personal saves and external reference binaries outside source control.
@@ -222,7 +230,6 @@ gamepad has been tested, alone or as a pair, including its reported name for a c
    the player are still unmeasured. Verify the same input replay
    yields identical game state with host audio enabled or muted.
 4. Exercise EEPROM with a real game, interrupted saves, focus changes and
-   sustained play. Profile before further optimization. A 715-frame headless
-   2048 replay on the development Mac took about 1.19 seconds after adding
-   scanline rendering. Reusing the scanline buffer cut measured allocations
-   from about 114,500 to 72 with no measurable speedup.
+   sustained play. Profile before further optimization. The 715-frame headless
+   2048 replay takes about 0.44 seconds on the development Mac. 3,000 frames
+   of The Third Age take 2.8.

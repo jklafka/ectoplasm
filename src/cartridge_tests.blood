@@ -85,7 +85,7 @@ test "timer cascade counts every overflow" {
     let m = boot([])
     timer_write(mut m, 0x04000100, 4, 0x00c0fffc)
     timer_write(mut m, 0x04000104, 4, 0x00840000)
-    assert advance_timers(mut m, 13) == 8
+    assert advance_timers(mut m, 15) == 8
     assert m.timers[0] == 65533 && m.timers[1] == 3
 }
 

@@ -201,3 +201,13 @@ test "BIOS soft reset clears the stacks and restarts the program" {
     assert m.r[15] == 0x02000000 && m.r[4] == 0 && m.r[13] == 0x03007f00 && !m.thumb && m.sp[2] == 0x03007fa0
     assert bios(mut m, 0) && m.r[15] == ROM
 }
+
+test "the last 256-color sprite tile wraps to the first" {
+    let m = sprite_scene()
+    half(mut m, 0x04000000, 0x1040)
+    half(mut m, 0x07000000, 0x2000)
+    half(mut m, 0x07000004, 1023)
+    half(mut m, VRAM + 0x10000, 1)
+    scanline(mut m, 4)
+    assert m.drawing[960] == 31 && m.drawing[961] == 0
+}

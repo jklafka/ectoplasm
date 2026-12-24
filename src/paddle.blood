@@ -70,19 +70,21 @@ priv fn paddle() -> Vec<u8> {
 
 test "returning the first serve reverses the vertical velocity" {
     let m = boot(paddle())
-    assert next_frame(mut m, 1)
+    assert next_frame(mut m, 0) && next_frame(mut m, 1)
     for _ in 0..10 { assert next_frame(mut m, 32) }
     for _ in 0..129 { assert next_frame(mut m, 0) }
     assert m.r[2] == 60 && m.r[3] == 76 && m.r[4] == 140
     assert next_frame(mut m, 0)
     assert m.r[4] == 138
-    assert load(m, 0x04000202, 2) == 0
+    // The next vertical blank has just begun. The game answers it at once.
+    assert load(m, 0x04000202, 2) == 1
+    assert run(mut m, 200000) && m.halted && load(m, 0x04000202, 2) == 0
 }
 
 test "paddle serves, moves, misses and relaunches" {
     let m = boot(paddle())
-    assert next_frame(mut m, 0)
-    assert m.halted && m.r[2] == 100
+    assert next_frame(mut m, 0) && next_frame(mut m, 0)
+    assert m.r[2] == 100
     assert pixel(m, 0x403, 100, 144) != 0
     assert next_frame(mut m, 33)
     assert m.r[2] == 96 && m.r[5] == 2

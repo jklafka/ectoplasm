@@ -50,7 +50,7 @@ priv fn refill(mut m: Machine, ch: u64) {
         for j in 0..4 {
             let value = load(m, src, 4)
             let cost = bus_cycles(m, src, 4, j != 0)
-            m.busy += cost + 1
+            occupy(mut m, src, cost + 1)
             enqueue(mut m.sound, ch, value, 4)
             src = advance(src, (control >> 7) & 3, 4)
         }

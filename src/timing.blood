@@ -7,7 +7,7 @@ priv fn bus_cycles(m: Machine, addr: u64, width: u64, sequential: bool) -> u64 {
     if area_id == 2 { return if width == 4 { 6 } else { 3 } }
     if area_id == 5 || area_id == 6 { return if width == 4 { 2 } else { 1 } }
     if area_id < 8 || area_id > 15 { return 1 }
-    let wait = load(m, 0x04000204, 2)
+    let wait = little_endian(m.ram, 0x48204, 2)
     let first: [u64; 4] = [5, 4, 3, 9]
     if area_id >= 14 { return first[wait & 3] }
     let area = (area_id - 8) / 2
@@ -17,7 +17,10 @@ priv fn bus_cycles(m: Machine, addr: u64, width: u64, sequential: bool) -> u64 {
     cost + (if width == 4 { next } else { 0 })
 }
 
-priv fn issue(mut m: Machine) -> bool {
+priv fn in_cartridge(addr: u64) -> bool { addr >= ROM && addr < 0x0e000000 }
+
+/// Fetch the opcode at the program counter and return its cost in clocks.
+priv fn fetch(mut m: Machine) -> u64 {
     let pc = m.r[15]
     let width: u64 = if m.thumb { 2 } else { 4 }
     if m.trace {
@@ -25,18 +28,89 @@ priv fn issue(mut m: Machine) -> bool {
         if m.history.len() < 16 { m.history.push(entry) } else { m.history[m.cursor] = entry }
         m.cursor = (m.cursor + 1) % 16
     }
-    let fetch = bus_cycles(m, pc, width, !m.nonseq)
+    m.fetched = true
+    let cost = bus_cycles(m, pc, width, !m.nonseq)
     m.nonseq = false
+    if m.ahead == 0 { return cost }
+    // Part or all of the opcode is already in the prefetch buffer.
+    if m.ahead < cost {
+        cost -= m.ahead
+        m.ahead = 0
+        return cost
+    }
+    m.ahead -= cost
+    spare(mut m, 1)
+    1
+}
+
+/// Clocks in which the CPU leaves the cartridge bus alone. The prefetch
+/// unit uses them to read up to eight halfwords beyond the current opcode.
+priv fn spare(mut m: Machine, clocks: u64) {
+    if !in_cartridge(m.r[15]) || (m.ram[0x48205] & 64) == 0 {
+        m.nonseq = true
+        return
+    }
+    let width: u64 = if m.thumb { 2 } else { 4 }
+    let halfword = bus_cycles(m, m.r[15] + width, 2, true)
+    if !m.nonseq { m.ahead = std.num.min(m.ahead + clocks, 8 * halfword) }
+}
+
+/// Internal clocks of the current instruction.
+priv fn think(mut m: Machine, clocks: u64) {
+    m.busy += clocks
+    spare(mut m, clocks)
+}
+
+/// Charge a data access. Any use of the cartridge ends the prefetch run.
+priv fn occupy(mut m: Machine, addr: u64, clocks: u64) {
+    m.busy += clocks
+    if addr >= ROM && addr < 0x10000000 {
+        m.nonseq = true
+        m.ahead = 0
+    } else { spare(mut m, clocks) }
+}
+
+/// The two fetches that refill the pipeline after a jump.
+priv fn refill_pipeline(mut m: Machine) {
+    let target = m.r[15]
+    let size: u64 = if m.thumb { 2 } else { 4 }
+    m.busy += bus_cycles(m, target, size, false) + bus_cycles(m, target + size, size, true)
+    m.nonseq = false
+    m.ahead = 0
+}
+
+/// Carry out the fetched instruction and charge what it does beyond the
+/// fetch. A program counter in the BIOS returns from an interrupt.
+priv fn execute(mut m: Machine) -> bool {
+    let pc = m.r[15]
+    let thumb = m.thumb
+    m.fetched = false
     if !step(mut m) {
         m.r[15] = pc
         return false
     }
-    m.busy += fetch
-    if m.r[15] != pc + width || (width == 2) != m.thumb {
-        let target = m.r[15]
-        let size: u64 = if m.thumb { 2 } else { 4 }
-        let refill = bus_cycles(m, target, size, false) + bus_cycles(m, target + size, size, true)
-        m.busy += refill
+    if m.r[15] != pc + (if thumb { 2 } else { 4 }) || thumb != m.thumb { refill_pipeline(mut m) }
+    true
+}
+
+/// Run whole instructions that end before the next event. What is left of
+/// a longer one stays in the busy count.
+priv fn hurry(mut m: Machine, end: u64) -> bool {
+    while m.busy == 0 {
+        if !m.fetched {
+            if m.irq_check { deliver_irq(mut m) }
+            if m.halted || m.busy != 0 { return true }
+            m.busy = fetch(mut m)
+            let due = std.num.min(end, m.timer_due)
+            if m.ticks + m.busy >= due { return true }
+            m.ticks += m.busy
+            m.busy = 0
+        }
+        if !execute(mut m) { return false }
+        if m.busy != 0 && m.ticks + m.busy < std.num.min(end, m.timer_due) {
+            m.ticks += m.busy
+            m.busy = 0
+        }
     }
     true
 }

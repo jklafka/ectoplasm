@@ -40,7 +40,7 @@ impl Console for Machine {
     fn release_buttons(mut c: Machine) { keypad(mut c, 0) }
     fn visit_state(mut c: Machine, mut codec: Codec) { visit(mut c, mut codec) }
     fn is_plausible(c: Machine) -> bool { plausible(c) }
-    fn state_version() -> u64 { 3 }
+    fn state_version() -> u64 { 4 }
     fn clock(c: Machine) -> u64 { c.ticks }
     fn frame_clocks(c: Machine) -> u64 { FRAME_TICKS }
     fn clock_rate(c: Machine) -> u64 { 16777216 }

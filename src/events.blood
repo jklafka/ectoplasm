@@ -12,6 +12,7 @@ priv fn timer_write(mut m: Machine, addr: u64, size: u64, data: u64) {
     let control = load(m, base + 2, 2)
     if (old & 7) != (control & 7) { m.elapsed[index] = 0 }
     if (old & 128) == 0 && (control & 128) != 0 {
+        m.hold[index] = 2
         m.timers[index] = m.reload[index]
         m.elapsed[index] = 0
     }
@@ -36,7 +37,10 @@ priv fn advance_timers(mut m: Machine, ticks: u64) -> u64 {
         let delta = overflows
         if i == 0 || (control & 4) == 0 {
             let divisor = divisors[control & 3]
-            let total = m.elapsed[i] + ticks
+            // A timer starts counting two clocks after it is switched on.
+            let wait = std.num.min(m.hold[i], ticks)
+            m.hold[i] -= wait
+            let total = m.elapsed[i] + ticks - wait
             delta = total / divisor
             m.elapsed[i] = total % divisor
         }
@@ -103,7 +107,6 @@ priv fn deliver_irq(mut m: Machine) {
         interrupt(mut m)
         if bank(m.control) == 2 {
             m.halted = false
-            m.nonseq = true
         }
     }
 }
@@ -115,7 +118,7 @@ priv fn schedule_timers(mut m: Machine) {
     for i in 0..4 {
         let control = load(m, 0x04000102 + i * 4, 2)
         if (control & 128) == 0 || (i != 0 && (control & 4) != 0) { continue }
-        let delta = (65536 - m.timers[i]) * divisors[control & 3] - m.elapsed[i]
+        let delta = (65536 - m.timers[i]) * divisors[control & 3] - m.elapsed[i] + m.hold[i]
         m.timer_due = std.num.min(m.timer_due, m.ticks + delta)
     }
 }
