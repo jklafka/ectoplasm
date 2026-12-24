@@ -1,0 +1,159 @@
+namespace ectoplasm
+
+// A line of 456 clocks has a sprite search, a drawing part and a blank part.
+// Each line is drawn in one step at the end of its drawing part.
+
+priv const GB_SHADES: [u64; 4] = [0x7fff, 0x56b5, 0x294a, 0]
+
+/// Bring the mode and line comparison into STAT and raise its interrupt
+/// when any selected condition becomes true.
+priv fn gb_stat(mut b: GbBus) {
+    let control = gb_reg(b, 0x41)
+    let same = b.shown_line == gb_reg(b, 0x45)
+    let active = gb_reg(b, 0x40) > 127 && ((same && (control & 64) != 0) || (b.mode < 3 && (control & (8 << b.mode)) != 0))
+    if active && !b.stat_line { b.io[0x0f] = (gb_reg(b, 0x0f) | 2).to_u8() }
+    b.stat_line = active
+    b.io[0x41] = ((control & 0x78) | (if same { 4 } else { 0 }) | b.mode).to_u8()
+}
+
+priv fn gb_video_event(mut b: GbBus) {
+    if b.next_dot == 456 {
+        b.dot -= 456
+        b.line = if b.line == 153 { 0 } else { b.line + 1 }
+        b.shown_line = b.line
+        if b.line == 0 {
+            b.window_line = 0
+            b.window_seen = false
+        }
+        if b.line == 144 {
+            b.mode = 1
+            b.io[0x0f] = (gb_reg(b, 0x0f) | 1).to_u8()
+            std.mem.swap(mut b.screen, mut b.drawing)
+            b.frame_done = true
+        } else if b.line < 144 {
+            b.mode = 2
+        }
+        b.next_dot = if b.line < 144 { 80 } else if b.line == 153 { 4 } else { 456 }
+    } else if b.line == 153 {
+        // The last line soon reports itself as line zero.
+        b.shown_line = 0
+        b.next_dot = 456
+    } else if b.mode == 2 {
+        b.mode = 3
+        if gb_reg(b, 0x4a) == b.line { b.window_seen = true }
+        b.next_dot = 252 + gb_reg(b, 0x43) % 8
+    } else {
+        b.mode = 0
+        gb_draw_line(mut b)
+        b.next_dot = 456
+        if b.block_dma { gb_block(mut b) }
+    }
+    gb_stat(mut b)
+}
+
+/// Turning the display off returns to the first line, which is four clocks
+/// shorter when the display comes back.
+priv fn gb_display_switch(mut b: GbBus, on: bool) {
+    b.line = 0
+    b.shown_line = 0
+    b.dot = if on { 4 } else { 0 }
+    b.next_dot = 80
+    b.window_line = 0
+    b.window_seen = false
+    b.mode = if on { 2 } else { 0 }
+    if !on { for pixel in mut b.screen { pixel = 0x7fff } }
+    gb_stat(mut b)
+}
+
+priv fn gb_palette(b: GbBus, at: u64) -> u16 {
+    (b.palettes[at * 2].to_u64() | ((b.palettes[at * 2 + 1].to_u64() & 127) << 8)).to_u16()
+}
+
+/// Two bits for pixel `x` of a tile row.
+@inline
+priv fn gb_tile_pixel(b: GbBus, at: u64, x: u64) -> u64 {
+    ((b.vram[at].to_u64() >> (7 - x)) & 1) | (((b.vram[at + 1].to_u64() >> (7 - x)) & 1) << 1)
+}
+
+priv fn gb_draw_line(mut b: GbBus) {
+    let control = gb_reg(b, 0x40)
+    let base = b.line * 160
+    let tiles_on = b.color || (control & 1) != 0
+    let window_x = gb_reg(b, 0x4b)
+    let window = tiles_on && (control & 32) != 0 && b.window_seen && window_x < 167
+    let down = (b.line + gb_reg(b, 0x42)) & 255
+    let shades = gb_reg(b, 0x47)
+    for x in 0..160 {
+        // Bits 0–1 hold the tile color and bit 7 the tile's own priority.
+        b.under[x] = 0
+        if !tiles_on {
+            b.drawing[base + x] = 0x7fff
+            continue
+        }
+        let inside = window && x + 7 >= window_x
+        let tx = if inside { x + 7 - window_x } else { (x + gb_reg(b, 0x43)) & 255 }
+        let ty = if inside { b.window_line } else { down }
+        let map: u64 = if (control & (if inside { 64 } else { 8 })) != 0 { 0x1c00 } else { 0x1800 }
+        let place = map + (ty >> 3) * 32 + (tx >> 3)
+        let tile = b.vram[place].to_u64()
+        let look: u64 = if b.color { b.vram[0x2000 + place].to_u64() } else { 0 }
+        let row = if (look & 64) != 0 { 7 - (ty & 7) } else { ty & 7 }
+        let column = if (look & 32) != 0 { 7 - (tx & 7) } else { tx & 7 }
+        let set: u64 = if (control & 16) != 0 || tile > 127 { 0 } else { 0x1000 }
+        let index = gb_tile_pixel(b, ((look & 8) << 10) + set + tile * 16 + row * 2, column)
+        b.under[x] = index | (look & 128)
+        b.drawing[base + x] = if b.color { gb_palette(b, (look & 7) * 4 + index) } else { GB_SHADES[(shades >> (index * 2)) & 3].to_u16() }
+    }
+    if window { b.window_line += 1 }
+    if (control & 2) != 0 { gb_draw_sprites(mut b, control, base) }
+}
+
+priv fn gb_draw_sprites(mut b: GbBus, control: u64, base: u64) {
+    let height: u64 = if (control & 4) != 0 { 16 } else { 8 }
+    // Each key sorts by position on the first Game Boy, then by number.
+    let found: [u64; 10] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let count: u64 = 0
+    for i in 0..40 {
+        let top = b.oam[i * 4].to_u64()
+        if b.line + 16 < top || b.line + 16 >= top + height || count == 10 { continue }
+        let key = (if b.color { 0 } else { b.oam[i * 4 + 1].to_u64() << 8 }) | i
+        let at = count
+        while at > 0 && found[at - 1] > key {
+            found[at] = found[at - 1]
+            at -= 1
+        }
+        found[at] = key
+        count += 1
+    }
+    // Draw from the back, so that earlier sprites end up on top.
+    for n in 0..count {
+        let i = found[count - 1 - n] & 255
+        let look = b.oam[i * 4 + 3].to_u64()
+        let left = b.oam[i * 4 + 1].to_u64()
+        let row = b.line + 16 - b.oam[i * 4].to_u64()
+        if (look & 64) != 0 { row = height - 1 - row }
+        let tile = b.oam[i * 4 + 2].to_u64()
+        if height == 16 { tile = tile & 254 }
+        let bank: u64 = if b.color { (look & 8) << 10 } else { 0 }
+        for k in 0..8 {
+            let x = left + k
+            if x < 8 || x >= 168 { continue }
+            let index = gb_tile_pixel(b, bank + tile * 16 + row * 2, if (look & 32) != 0 { 7 - k } else { k })
+            if index == 0 { continue }
+            b.over[x - 8] = (128 | index | ((if b.color { look & 7 } else { (look >> 4) & 1 }) << 2) | ((look & 128) << 1))
+        }
+    }
+    for x in 0..160 {
+        let sprite = b.over[x]
+        if sprite == 0 { continue }
+        b.over[x] = 0
+        let under = b.under[x]
+        let covered = (under & 3) != 0 && ((sprite & 256) != 0 || (under & 128) != 0)
+        if covered && (!b.color || (control & 1) != 0) { continue }
+        let index = sprite & 3
+        let group = (sprite >> 2) & 7
+        b.drawing[base + x] = if b.color { gb_palette(b, 32 + group * 4 + index) } else {
+            GB_SHADES[(gb_reg(b, 0x48 + group) >> (index * 2)) & 3].to_u16()
+        }
+    }
+}

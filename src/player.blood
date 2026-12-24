@@ -164,6 +164,7 @@ priv fn chosen_path() -> str needs { Window } {
 priv fn cart_problem(cart: Vec<u8>) -> str {
     if cart.len() < 4 || cart.len() > 0x2000000 { return "Expected a 4-byte to 32 MiB ROM." }
     if is_nes(cart) { return nes_problem(cart) }
+    if is_gb(cart) { return gb_problem(cart) }
     if is_snes(cart) { return snes_problem(cart) }
     ""
 }
@@ -180,6 +181,8 @@ priv fn play_all(first: str, config: str, history: u64) -> u8 needs { Window, st
     while true {
         let code = if is_nes(cart) {
             player<Nes>(cart, path, config, history)?
+        } else if is_gb(cart) {
+            player<Gb>(cart, path, config, history)?
         } else if is_snes(cart) {
             player<Snes>(cart, path, config, history)?
         } else {

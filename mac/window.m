@@ -22,7 +22,7 @@ static CGFloat pixelWidth(void) {
 @implementation PlayerMenu
 - (void)openCartridge:(id)sender {
     NSOpenPanel *panel = [NSOpenPanel openPanel];
-    panel.message = @"Choose a .gba, .nes or .sfc cartridge file.";
+    panel.message = @"Choose a .gba, .gb, .gbc, .nes or .sfc cartridge file.";
     if ([panel runModal] == NSModalResponseOK) chosen = panel.URL.path;
 }
 - (void)toggleShape:(id)sender {

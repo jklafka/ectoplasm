@@ -14,7 +14,7 @@ and rewind are shared.
 | Game Boy Advance | Playable. See the checkpoints below. |
 | NES (NTSC) | Playable. Boards 0–4, 7, 9–11, 34, 66 and 71. |
 | SNES (NTSC) | Playable without extra cartridge processors. |
-| Game Boy and Game Boy Color | Next. The tone channels can be shared. |
+| Game Boy and Game Boy Color | Core passes public test ROMs. No commercial game has been tried. See below. |
 
 ### NES results
 
@@ -70,6 +70,27 @@ by hand or 512 pixels wide.
 - PAL timing, the second controller, the mouse and the Super Scope are missing.
 - Sound has been measured with synthetic samples and heard to be present, not
   compared with a recording. No battery save has been checked with a real game.
+
+### Game Boy results
+
+- The processor matches 74,700 of 75,000 public SM83 vectors. The other 300 are
+  HALT and STOP, which the vectors count for longer.
+- Blargg's `cpu_instrs`, `instr_timing`, `mem_timing`, `mem_timing-2`,
+  `interrupt_time`, `halt_bug` and `cgb_sound` pass. `dmg_sound` passes 10 of 12.
+- The final pictures of `dmg-acid2` and `cgb-acid2` match the author's
+  references on every pixel.
+
+### Game Boy follow-ups
+
+- Try commercial games and a battery save. None were available for testing.
+- `dmg_sound` 09 and 12 fail. They read and write wave memory while it plays on
+  the first Game Boy.
+- The first Game Boy's sprite memory bug is not emulated, so most of `oam_bug`
+  fails.
+- A line is drawn in one step, so register changes in the middle are missed.
+  Sprites do not lengthen the drawing part.
+- Link cable, MBC6, MBC7, HuC1, HuC3 and the camera are missing. Gray games
+  do not get the Color's automatic palettes.
 
 ## Verified checkpoints
 
