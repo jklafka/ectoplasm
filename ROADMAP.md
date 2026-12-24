@@ -21,7 +21,8 @@ and rewind are shared.
 The CPU matches all 8,991 lines of the `nestest` log, including cycle counts.
 In the [NES test ROM collection](https://github.com/christopherpow/nes-test-roms)
 all ROMs in `instr_test-v5`, `instr_misc`, `instr_timing`, `cpu_interrupts_v2`,
-`ppu_vbl_nmi`, `apu_test` and `sprite_hit_tests` pass. Run one with
+`ppu_vbl_nmi`, `ppu_open_bus`, `apu_test`, `sprite_hit_tests`,
+`sprite_overflow_tests` and `mmc3_test_2` 1 to 5 pass. Run one with
 `--replay ROM 1700:-`. The result is printed after the registers.
 
 Mega Man 2 (USA, board 1) reaches Wood Man's stage, where walking, jumping,
@@ -30,15 +31,12 @@ shooting and enemies work. The replay starts with
 
 ### NES follow-ups
 
-- `mmc3_test_2/4-scanline_timing` fails check 9. The line counter should run
-  sooner on line 0 when the background uses the second tile set.
-- `sprite_overflow_tests` 3 and 4 fail. The hardware's faulty overflow search
-  is not copied.
-- `dma_4016_read` fails. Sample playback can disturb a controller read on
-  hardware. `ppu_open_bus` fails because unused bits never fade.
+- `double_2007_read` prints a result the test does not list. Two reads of
+  video memory in consecutive cycles are not modelled.
+- The MMC6 and alternative MMC3 interrupt variants are not modelled.
 - Four board 11 demos in `other/` (`fceuxd`, `nestopia`, `nintendulator` and
   `test001`) show a grey screen. The cause is not known yet.
-- Color emphasis bits, PAL timing, the second controller and the Zapper are missing.
+- PAL timing, the second controller and the Zapper are missing.
 - Boards 5 (MMC5), 19, 24, 26, 28 and 69 are the most useful ones to add next.
 - Mega Man 2 is the only commercial game tested, headless. Sound has been
   measured, not compared with a recording.
