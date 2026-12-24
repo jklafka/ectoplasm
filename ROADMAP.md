@@ -24,6 +24,10 @@ all ROMs in `instr_test-v5`, `instr_misc`, `instr_timing`, `cpu_interrupts_v2`,
 `ppu_vbl_nmi`, `apu_test` and `sprite_hit_tests` pass. Run one with
 `--replay ROM 1700:-`. The result is printed after the registers.
 
+Mega Man 2 (USA, board 1) reaches Wood Man's stage, where walking, jumping,
+shooting and enemies work. The replay starts with
+`600:- 4:t 120:- 4:t 200:- 4:t 200:- 4:d 30:- 4:t 700:-`.
+
 ### NES follow-ups
 
 - `mmc3_test_2/4-scanline_timing` fails check 9. The line counter should run
@@ -36,8 +40,9 @@ all ROMs in `instr_test-v5`, `instr_misc`, `instr_timing`, `cpu_interrupts_v2`,
   `test001`) show a grey screen. The cause is not known yet.
 - Color emphasis bits, PAL timing, the second controller and the Zapper are missing.
 - Boards 5 (MMC5), 19, 24, 26, 28 and 69 are the most useful ones to add next.
-- No commercial game has been tested. Sound has been measured, not compared
-  with a recording.
+- Mega Man 2 is the only commercial game tested, headless. Sound has been
+  measured, not compared with a recording.
+- No battery save has been checked with a real NES game.
 
 ## Verified checkpoints
 
