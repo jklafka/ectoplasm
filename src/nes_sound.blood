@@ -36,6 +36,7 @@ priv struct NesSound {
     priv dmc_full: bool
     priv dmc_addr: u64
     priv dmc_left: u64
+    priv board: BoardSound
 }
 
 priv const NES_LENGTHS: [u64; 32] = [10, 254, 20, 2, 40, 4, 80, 6, 160, 8, 60, 10, 14, 12, 26, 14,
@@ -43,13 +44,13 @@ priv const NES_LENGTHS: [u64; 32] = [10, 254, 20, 2, 40, 4, 80, 6, 160, 8, 60, 1
 priv const NOISE_PERIODS: [u64; 16] = [4, 8, 16, 32, 64, 96, 128, 160, 202, 254, 380, 508, 762, 1016, 2034, 4068]
 priv const DMC_PERIODS: [u64; 16] = [428, 380, 340, 320, 286, 254, 226, 214, 190, 160, 142, 128, 106, 84, 72, 54]
 
-priv fn new_nes_sound() -> NesSound {
+priv fn new_nes_sound(mapper: u64) -> NesSound {
     NesSound { pcm: Vec.with_capacity<i16>(1200), heard: false, due: 54, sample_at: 54, sample_part: 0, sampled: 0,
         regs: zeros(24), enabled: 0, length: [0, 0, 0, 0], wait: [1, 1, 1, 1], phase: [0, 0, 0, 0],
         restart: [false, false, false, false], decay: [0, 0, 0, 0], decay_wait: [0, 0, 0, 0],
         sweep_wait: [0, 0], sweep_reload: [false, false], linear: 0, noise: 1, center: 0,
         step_at: 7457, step: 0, five: false, frame_irq: false, dmc_irq: false, dmc_at: 428, dmc_level: 0,
-        dmc_bits: 0, dmc_count: 8, dmc_silent: true, dmc_buffer: 0, dmc_full: false, dmc_addr: 0xc000, dmc_left: 0 }
+        dmc_bits: 0, dmc_count: 8, dmc_silent: true, dmc_buffer: 0, dmc_full: false, dmc_addr: 0xc000, dmc_left: 0, board: new_board_sound(mapper) }
 }
 
 priv fn nes_sound_event(mut n: Nes) {
@@ -287,7 +288,9 @@ priv fn nes_sample(mut s: NesSound, now: u64) {
     let triangle = channel_area(mut s, 2, span)
     let noise = channel_area(mut s, 3, span)
     let mix = (first + second) * 752 + triangle * 851 + noise * 494 + s.dmc_level * span * 335
-    if first + second + noise > 0 || s.dmc_level > 0 || s.linear > 0 { s.heard = true }
+    let board: u64 = if s.board.kind > 4 { board_area(mut s.board, span) } else { 0 }
+    mix += board
+    if first + second + noise > 0 || s.dmc_level > 0 || s.linear > 0 || board > 0 { s.heard = true }
     let level = (mix * 128 / span).to_i64()
     s.center += (level - s.center) / 512
     let out = std.num.clamp((level - s.center) * 3 / 1024, 0 - 32768, 32767).to_i16()

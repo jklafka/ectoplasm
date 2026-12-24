@@ -19,7 +19,9 @@ priv fn board_reset(mut n: Nes) {
     prg_slots(mut n, 0, 2, 0)
     prg_slots(mut n, 2, 2, last)
     chr_slots(mut n, 0, 8, 0)
-    if n.mapper == 1 {
+    if n.extra {
+        extra_reset(mut n)
+    } else if n.mapper == 1 {
         n.board[0] = 0x0c
         n.board[4] = 0x20
         mmc1_banks(mut n)

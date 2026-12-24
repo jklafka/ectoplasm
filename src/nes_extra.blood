@@ -1,0 +1,460 @@
+namespace ectoplasm
+
+// Larger cartridge boards: MMC5 (5), Namco 163 (19), VRC6 (24 and 26),
+// Action 53 (28) and Sunsoft FME-7 (69). `more` holds their registers.
+// Name table pages past the console's own two are copies in `vram`.
+
+priv fn is_extra(mapper: u64) -> bool {
+    mapper == 5 || mapper == 19 || mapper == 24 || mapper == 26 || mapper == 28 || mapper == 69
+}
+
+priv fn extra_reset(mut n: Nes) {
+    let last = n.prg.len() / 8192 - 1
+    prg_slot(mut n, 3, last)
+    n.ticking = n.mapper == 19 || n.mapper == 24 || n.mapper == 26 || n.mapper == 69
+    if n.mapper == 5 {
+        n.more[0] = 3
+        n.more[1] = 3
+        for i in 0x14..0x18 { n.more[i] = 255 }
+        mmc5_programs(mut n)
+        mmc5_tiles(mut n)
+    } else if n.mapper == 28 {
+        n.more[3] = 255
+        action_banks(mut n)
+    } else if n.mapper == 69 {
+        n.low_kind = 1
+    }
+}
+
+/// Runs every processor cycle on boards that count them.
+priv fn extra_tick(mut n: Nes) {
+    let count = n.more[60]
+    let control = n.more[61]
+    if n.mapper == 19 {
+        if count >= 0x8000 && count < 0xffff {
+            n.more[60] = count + 1
+            if count == 0xfffe { n.board_irq = true }
+        }
+    } else if n.mapper == 69 {
+        if (control & 128) != 0 {
+            n.more[60] = (count + 0xffff) & 0xffff
+            if count == 0 && (control & 1) != 0 { n.board_irq = true }
+        }
+    } else if (control & 2) != 0 {
+        // Konami's counter steps once a line or once a cycle.
+        if (control & 4) == 0 {
+            n.more[60] = count + 3
+            if count + 3 < 341 { return }
+            n.more[60] = count + 3 - 341
+        }
+        if n.irq_count == 255 {
+            n.irq_count = n.irq_latch
+            n.board_irq = true
+        } else {
+            n.irq_count += 1
+        }
+    }
+}
+
+/// Reads from $4018 to $7FFF on these boards.
+priv fn extra_read(mut n: Nes, addr: u64) -> u64 {
+    if addr >= 0x6000 {
+        return match n.low_kind {
+            0 => n.save_data[n.low_at + (addr & 0x1fff)].to_u64(),
+            1 => n.prg[n.low_at + (addr & 0x1fff)].to_u64(),
+            _ => n.open_bus,
+        }
+    }
+    if n.mapper == 5 {
+        if addr >= 0x5c00 { return if n.more[4] > 1 { n.vram[2048 + (addr & 1023)].to_u64() } else { n.open_bus } }
+        if addr == 0x5015 { return mmc5_playing(n.sound.board) }
+        if addr == 0x5204 {
+            let value = (n.more[55] << 7) | (n.more[56] << 6)
+            n.more[55] = 0
+            n.board_irq = false
+            return value
+        }
+        if addr == 0x5205 { return (n.more[58] * n.more[59]) & 255 }
+        if addr == 0x5206 { return (n.more[58] * n.more[59]) >> 8 }
+    } else if n.mapper == 19 {
+        if addr >= 0x4800 && addr < 0x5000 {
+            let at = n.more[18] & 127
+            namco_next(mut n)
+            return n.sound.board.regs[at].to_u64()
+        }
+        if addr >= 0x5000 && addr < 0x5800 { return n.more[60] & 255 }
+        if addr >= 0x5800 { return n.more[60] >> 8 }
+    }
+    n.open_bus
+}
+
+priv fn save_store(mut n: Nes, at: u64, value: u64) {
+    if n.has_battery && n.save_data[at].to_u64() != value { n.dirty = true }
+    n.save_data[at] = value.to_u8()
+}
+
+/// Writes from $4018 to $FFFF on these boards.
+priv fn extra_write(mut n: Nes, addr: u64, value: u64) {
+    if addr >= 0x6000 && addr < 0x8000 {
+        let open = match n.mapper {
+            5 => n.more[2] == 2 && n.more[3] == 1,
+            // The high half must hold 4. Then each low bit locks 2 KiB.
+            19 => (n.more[18] >> 4) == 4 && ((n.more[18] >> ((addr >> 11) & 3)) & 1) == 0,
+            _ => true,
+        }
+        if n.low_kind == 0 && open {
+            let at = n.low_at + (addr & 0x1fff)
+            save_store(mut n, at, value)
+        }
+        return
+    }
+    match n.mapper {
+        5 => mmc5_write(mut n, addr, value),
+        19 => namco_write(mut n, addr, value),
+        28 => {
+            if addr >= 0x5000 && addr < 0x6000 { n.more[4] = ((value >> 6) & 2) | (value & 1) }
+            if addr >= 0x8000 {
+                let reg = n.more[4]
+                n.more[reg] = value
+                // Bank writes also set the page when one page is shown.
+                if reg < 2 && (n.more[2] & 2) == 0 { n.more[2] = (n.more[2] & 0xfe) | ((value >> 4) & 1) }
+                action_banks(mut n)
+            }
+        },
+        69 => sunsoft_write(mut n, addr, value),
+        _ => { if addr >= 0x8000 { vrc6_write(mut n, addr, value) } },
+    }
+}
+
+// MMC5. Entries 0–$2F follow registers $5100–$512F, except that fill-page
+// writes also go to memory. The rest start at entry 48.
+
+priv fn mmc5_write(mut n: Nes, addr: u64, value: u64) {
+    if addr >= 0x8000 {
+        let slot = (addr >> 13) & 3
+        if ((n.ram_slots >> slot) & 1) != 0 && n.more[2] == 2 && n.more[3] == 1 {
+            let at = n.prg_bank[slot] + (addr & 0x1fff)
+            save_store(mut n, at, value)
+        }
+        return
+    }
+    if addr >= 0x5c00 {
+        // While it serves the picture this memory accepts data only then.
+        if n.more[4] < 3 {
+            n.vram[2048 + (addr & 1023)] = (if n.more[4] < 2 && n.more[56] == 0 { 0 } else { value }).to_u8()
+        }
+        return
+    }
+    if addr >= 0x5000 && addr < 0x5016 {
+        mmc5_sound_write(mut n.sound.board, addr - 0x5000, value)
+        return
+    }
+    if addr >= 0x5100 && addr < 0x5130 {
+        let at = addr - 0x5100
+        n.more[at] = if at < 4 { value & 3 } else if at >= 0x20 { value | (n.more[48] << 8) } else { value }
+        if at == 4 || at == 5 {
+            n.more[4] = n.more[4] & 3
+            for i in 0..4 {
+                let kind = (n.more[5] >> (i * 2)) & 3
+                // Page 4 stays empty for when the extra memory is private.
+                n.page[i] = if kind == 2 && n.more[4] > 1 { 4 } else { kind }
+            }
+        } else if at == 6 {
+            for i in 0..960 { n.vram[3072 + i] = value.to_u8() }
+        } else if at == 7 {
+            for i in 960..1024 { n.vram[3072 + i] = ((value & 3) * 85).to_u8() }
+        } else if at == 0x13 {
+            n.low_at = ((value & 7) * 8192) % n.save_data.len()
+        }
+        if at == 0 || (at > 0x13 && at < 0x18) { mmc5_programs(mut n) }
+        if at >= 0x20 { n.more[49] = if at >= 0x28 { 1 } else { 0 } }
+        if at == 1 || at >= 0x20 { mmc5_tiles(mut n) }
+        return
+    }
+    match addr {
+        0x5130 => n.more[48] = value & 3,
+        0x5200 => n.more[50] = value,
+        0x5201 => n.more[51] = value,
+        0x5202 => n.more[52] = value,
+        0x5203 => n.more[53] = value,
+        0x5204 => {
+            n.more[54] = value >> 7
+            n.board_irq = n.more[54] == 1 && n.more[55] == 1
+        },
+        0x5205 => n.more[58] = value,
+        0x5206 => n.more[59] = value,
+        _ => {},
+    }
+}
+
+priv fn mmc5_programs(mut n: Nes) {
+    n.ram_slots = 0
+    let mode = n.more[0]
+    for slot in 0..4 {
+        // Each slot takes a register and the number of low bits it supplies.
+        let reg: u64 = 0x14 + slot
+        let low: u64 = 0
+        if mode == 0 {
+            reg = 0x17
+            low = 3
+        } else if mode < 3 && (slot < 2 || mode == 1) {
+            reg = 0x15 + (slot & 2)
+            low = 1
+        }
+        let value = n.more[reg]
+        let bank = (value & (127 ^ low)) | (slot & low)
+        if value < 128 && reg != 0x17 {
+            n.ram_slots = n.ram_slots | (1 << slot)
+            n.prg_bank[slot] = ((bank & 7) * 8192) % n.save_data.len()
+        } else {
+            prg_slot(mut n, slot, bank)
+        }
+    }
+}
+
+priv fn mmc5_tiles(mut n: Nes) {
+    let size: u64 = 8 >> n.more[1]
+    for i in 0..8 {
+        let last = i | (size - 1)
+        n.chr_bank[i] = ((n.more[0x20 + last] * size + i % size) * 1024) % n.chr.len()
+        // The background set has four registers that repeat.
+        n.chr_back[i] = ((n.more[0x28 + (last & 3)] * size + i % size) * 1024) % n.chr.len()
+    }
+}
+
+/// Tall sprites give sprites and background their own tile banks.
+priv fn mmc5_back(n: Nes, addr: u64) -> u64 {
+    let base = if (n.ctrl & 32) != 0 { n.chr_back[addr >> 10] } else { n.chr_bank[addr >> 10] }
+    n.chr[base + (addr & 1023)].to_u64()
+}
+
+/// Low plane, high plane and color of one background tile.
+priv fn mmc5_fetch(n: Nes, slot: u64) -> [u64; 3] {
+    let v = n.v
+    let split = n.more[50]
+    let edge = split & 31
+    let right = (split & 64) != 0
+    let inside = split > 127 && n.more[4] < 2 && slot < 32 && (if right { slot >= edge } else { slot < edge })
+    if inside {
+        let line = if slot > 1 { n.line } else if n.line == 261 { 0 } else { n.line + 1 }
+        let y = (line + n.more[51]) % 240
+        let tile = n.vram[2048 + (y >> 3) * 32 + slot].to_u64()
+        let group = n.vram[2048 + 0x3c0 + (y >> 5) * 8 + (slot >> 2)].to_u64()
+        let at = (n.more[52] * 4096 + tile * 16 + (y & 7)) % n.chr.len()
+        let color = (group >> (((y >> 2) & 4) | (slot & 2))) & 3
+        return [n.chr[at].to_u64(), n.chr[at + 8].to_u64(), color << 2]
+    }
+    let tile = n.vram[name_at(n, v)].to_u64()
+    if n.more[4] == 1 {
+        // Extra memory gives every tile its own color and tile bank.
+        let look = n.vram[2048 + (v & 1023)].to_u64()
+        let at = ((((n.more[48] << 6) | (look & 63)) * 4096) + tile * 16 + (v >> 12)) % n.chr.len()
+        return [n.chr[at].to_u64(), n.chr[at + 8].to_u64(), (look >> 6) << 2]
+    }
+    let group = n.vram[name_at(n, 0x3c0 | (v & 0xc00) | ((v >> 4) & 0x38) | ((v >> 2) & 7))].to_u64()
+    let addr = ((n.ctrl & 16) << 8) | (tile << 4) | (v >> 12)
+    [mmc5_back(n, addr), mmc5_back(n, addr + 8), ((group >> (((v >> 4) & 4) | (v & 2))) & 3) << 2]
+}
+
+/// The board recognizes each drawn line by its fetches.
+priv fn mmc5_line(mut n: Nes) {
+    if n.more[56] == 0 {
+        n.more[56] = 1
+        n.more[57] = 0
+        return
+    }
+    n.more[57] = (n.more[57] + 1) & 255
+    if n.more[57] == n.more[53] {
+        n.more[55] = 1
+        if n.more[54] == 1 { n.board_irq = true }
+    }
+}
+
+// Namco 163. Entries 0–7 select tiles, 8–11 name tables and 12–14 programs.
+
+priv fn namco_next(mut n: Nes) { if n.more[18] > 127 { n.more[18] = 128 | ((n.more[18] + 1) & 127) } }
+
+priv fn namco_write(mut n: Nes, addr: u64, value: u64) {
+    if addr >= 0x4800 && addr < 0x5000 {
+        n.sound.board.regs[n.more[18] & 127] = value.to_u8()
+        namco_next(mut n)
+    } else if addr >= 0x5000 && addr < 0x5800 {
+        n.more[60] = (n.more[60] & 0xff00) | value
+        n.board_irq = false
+    } else if addr >= 0x5800 && addr < 0x6000 {
+        n.more[60] = (n.more[60] & 255) | (value << 8)
+        n.board_irq = false
+    } else if addr >= 0x8000 && addr < 0xe000 {
+        n.more[(addr - 0x8000) >> 11] = value
+        namco_tiles(mut n)
+    } else if addr >= 0xf800 {
+        n.more[18] = value
+    } else if addr >= 0xe000 {
+        let slot = (addr - 0xe000) >> 11
+        n.more[12 + slot] = value
+        prg_slot(mut n, slot, value & 63)
+        if slot == 0 {
+            n.sound.board.level = if (value & 64) != 0 { 1 } else { 0 }
+        }
+        if slot == 1 { namco_tiles(mut n) }
+    }
+}
+
+/// Tile memory ends with a copy of the console's two name table pages, which
+/// this board can also show as tiles.
+priv fn namco_tiles(mut n: Nes) {
+    let rom = n.chr.len() - 2048
+    for i in 0..8 {
+        let value = n.more[i]
+        let own = value >= 0xe0 && (n.more[13] & (if i < 4 { 64 } else { 128 })) == 0
+        n.chr_bank[i] = if own { rom + (value & 1) * 1024 } else { (value * 1024) % rom }
+    }
+    for i in 0..4 {
+        let value = n.more[8 + i]
+        if value >= 0xe0 {
+            n.page[i] = value & 1
+        } else {
+            n.page[i] = 4 + i
+            let from = (value * 1024) % rom
+            for k in 0..1024 { n.vram[(4 + i) * 1024 + k] = n.chr[from + k] }
+        }
+    }
+}
+
+priv fn namco_mirror(mut n: Nes) {
+    let rom = n.chr.len() - 2048
+    for i in 0..2048 { n.chr[rom + i] = n.vram[i] }
+}
+
+/// Video memory writes that need more than the usual handling.
+priv fn extra_vram_write(mut n: Nes, addr: u64, value: u64) {
+    if addr < 0x2000 {
+        let at = n.chr_bank[addr >> 10] + (addr & 1023)
+        if n.chr_ram { n.chr[at] = value.to_u8() }
+        if n.mapper == 19 && at >= n.chr.len() - 2048 {
+            n.vram[at + 2048 - n.chr.len()] = value.to_u8()
+            n.chr[at] = value.to_u8()
+        }
+        return
+    }
+    let at = name_at(n, addr)
+    if at >= (if n.mapper == 5 { 3072 } else if n.mapper == 19 { 2048 } else { 4096 }) { return }
+    n.vram[at] = value.to_u8()
+    if n.mapper == 19 { n.chr[n.chr.len() - 2048 + at] = value.to_u8() }
+}
+
+// VRC6. Board 26 has the two lowest address lines swapped.
+
+priv fn konami_mirror(mut n: Nes, kind: u64) {
+    nes_mirror(mut n, match kind & 3 {
+        0 => 1,
+        1 => 0,
+        2 => 2,
+        _ => 3,
+    })
+}
+
+priv fn vrc6_write(mut n: Nes, addr: u64, value: u64) {
+    let low = addr & 3
+    if n.mapper == 26 { low = (low >> 1) | ((low & 1) << 1) }
+    let area = addr >> 12
+    if area == 8 {
+        prg_slots(mut n, 0, 2, value & 15)
+    } else if area == 11 && low == 3 {
+        konami_mirror(mut n, value >> 2)
+        n.low_kind = if value > 127 { 0 } else { 2 }
+    } else if area < 12 {
+        n.sound.board.regs[(area - 9) * 4 + low] = value.to_u8()
+        if area == 11 && low == 2 && value < 128 {
+            n.sound.board.phase[2] = 0
+            n.sound.board.level = 0
+        }
+    } else if area == 12 {
+        prg_slot(mut n, 2, value & 31)
+    } else if area < 15 {
+        chr_slots(mut n, (area - 13) * 4 + low, 1, value)
+    } else if low == 0 {
+        n.irq_latch = value
+    } else if low == 1 {
+        n.more[61] = value & 7
+        n.more[60] = 0
+        n.irq_count = if (value & 2) != 0 { n.irq_latch } else { n.irq_count }
+        n.board_irq = false
+    } else if low == 2 {
+        n.more[61] = (n.more[61] & 5) | ((n.more[61] & 1) << 1)
+        n.board_irq = false
+    }
+}
+
+/// Entries: tile bank, inner program bank, mode and outer program bank.
+priv fn action_banks(mut n: Nes) {
+    chr_slots(mut n, 0, 8, n.more[0] & 3)
+    let mode = n.more[2]
+    nes_mirror(mut n, match mode & 3 {
+        0 => 2,
+        1 => 3,
+        2 => 1,
+        _ => 0,
+    })
+    let mask: u64 = (2 << ((mode >> 4) & 3)) - 1
+    let kind = (mode >> 2) & 3
+    for half in 0..2 {
+        let outer = (n.more[3] << 1) | half
+        let inner = if kind < 2 { (n.more[1] << 1) | half } else { n.more[1] }
+        let fixed = (kind == 2 && half == 0) || (kind == 3 && half == 1)
+        prg_slots(mut n, half * 2, 2, if fixed { outer } else { (outer & (511 ^ mask)) | (inner & mask) })
+    }
+}
+
+// Sunsoft FME-7 and the 5B sound chip.
+
+priv fn sunsoft_write(mut n: Nes, addr: u64, value: u64) {
+    if addr < 0x8000 { return }
+    if addr < 0xa000 {
+        n.more[0] = value & 15
+    } else if addr >= 0xe000 {
+        n.sound.board.regs[n.more[1]] = value.to_u8()
+    } else if addr >= 0xc000 {
+        n.more[1] = value & 15
+    } else {
+        let command = n.more[0]
+        if command < 8 {
+            chr_slots(mut n, command, 1, value)
+        } else if command == 8 {
+            n.low_kind = if (value & 64) == 0 { 1 } else if value > 127 { 0 } else { 2 }
+            n.low_at = if n.low_kind == 1 { ((value & 63) * 8192) % n.prg.len() } else { 0 }
+        } else if command < 12 {
+            prg_slot(mut n, command - 9, value & 63)
+        } else if command == 12 {
+            konami_mirror(mut n, value)
+        } else if command == 13 {
+            n.more[61] = value
+            n.board_irq = false
+        } else if command == 14 {
+            n.more[60] = (n.more[60] & 0xff00) | value
+        } else {
+            n.more[60] = (n.more[60] & 255) | (value << 8)
+        }
+    }
+}
+
+priv fn visit_extra(mut n: Nes, mut c: Codec) {
+    word_list(mut c, mut n.more)
+    word_list(mut c, mut n.chr_back)
+    word(mut c, mut n.ram_slots)
+    word(mut c, mut n.low_at)
+    word(mut c, mut n.low_kind)
+    visit_board_sound(mut n.sound.board, mut c)
+    if n.mapper == 19 { namco_mirror(mut n) }
+}
+
+priv fn extra_plausible(n: Nes) -> bool {
+    for bank in n.chr_back { if bank + 1024 > n.chr.len() { return false } }
+    let low_size = if n.low_kind == 1 { n.prg.len() } else { n.save_data.len() }
+    let registers = if n.mapper == 5 {
+        n.more[0] < 4 && n.more[1] < 4 && n.more[4] < 4 && n.more[48] < 4 && n.more[54] < 2 && n.more[55] < 2 && n.more[56] < 2
+    } else if n.mapper == 28 { n.more[4] < 4 } else if n.mapper == 69 { n.more[0] < 16 && n.more[1] < 16 } else {
+        n.mapper == 19 || n.more[60] < 341
+    }
+    all_below(n.more, 65536) && n.ram_slots < 16 && n.low_kind < 3 && n.low_at + 8192 <= low_size && registers && board_sound_plausible(n.sound.board)
+}

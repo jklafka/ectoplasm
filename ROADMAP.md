@@ -12,7 +12,7 @@ and rewind are shared.
 | Console | State |
 |---|---|
 | Game Boy Advance | Playable. See the checkpoints below. |
-| NES (NTSC) | Playable. Boards 0–4, 7, 9–11, 34, 66 and 71. |
+| NES (NTSC) | Playable. Boards 0–5, 7, 9–11, 19, 24, 26, 28, 34, 66, 69 and 71. |
 | SNES (NTSC) | Playable without extra cartridge processors. |
 | Game Boy and Game Boy Color | Core passes public test ROMs. No commercial game has been tried. See below. |
 
@@ -37,7 +37,14 @@ shooting and enemies work. The replay starts with
 - Four board 11 demos in `other/` (`fceuxd`, `nestopia`, `nintendulator` and
   `test001`) show a grey screen. The cause is not known yet.
 - PAL timing, the second controller and the Zapper are missing.
-- Boards 5 (MMC5), 19, 24, 26, 28 and 69 are the most useful ones to add next.
+- Boards 19, 24, 26 and 69 have synthetic tests only. No cartridge that uses
+  them was available. For board 5 the `mmc5test`, `mmc5exram` and `firefly`
+  ROMs draw sensible pictures, but there was no reference to compare with. Its
+  split screen and the relative loudness of all extra channels are unchecked.
+- `other/test28` reports a bus conflict on board 28. It expects bank 0 where the
+  documented bank formula gives bank 30. The `Streemerz` bundle's menu works.
+- The Sunsoft 5B noise and envelope units are left out.
+- Boards 21 to 25 other than 24, 85 and the rarer ones are not supported.
 - Mega Man 2 is the only commercial game tested, headless. Sound has been
   measured, not compared with a recording.
 - No battery save has been checked with a real NES game.

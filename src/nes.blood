@@ -23,6 +23,16 @@ priv struct Nes {
     priv irq_on: bool
     priv board_irq: bool
     priv last_write: u64
+    /// The rest is used only by the boards in nes_extra.blood.
+    priv extra: bool
+    priv ticking: bool
+    priv more: [u64; 64]
+    priv chr_back: [u64; 8]
+    /// Program slots that show cartridge memory instead of ROM.
+    priv ram_slots: u64
+    /// $6000 shows cartridge memory (0), ROM (1) or nothing (2).
+    priv low_kind: u64
+    priv low_at: u64
 
     priv a: u64
     priv x: u64
@@ -70,6 +80,10 @@ priv struct Nes {
     priv sound: NesSound
 }
 
+priv const NO_REGISTERS: [u64; 64] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+]
 priv const NES_FRAME: u64 = 29781
 
 priv fn is_nes(cart: Vec<u8>) -> bool {
@@ -88,7 +102,7 @@ priv fn nes_mapper(cart: Vec<u8>) -> u64 {
 priv fn nes_problem(cart: Vec<u8>) -> str {
     if !is_nes(cart) { return "Not an iNES cartridge." }
     let mapper = nes_mapper(cart)
-    let known: [u64; 12] = [0, 1, 2, 3, 4, 7, 9, 10, 11, 34, 66, 71]
+    let known: [u64; 18] = [0, 1, 2, 3, 4, 5, 7, 9, 10, 11, 19, 24, 26, 28, 34, 66, 69, 71]
     let found = false
     for id in known { if id == mapper { found = true } }
     if !found { return "Cartridge board $mapper is not supported yet." }
@@ -116,20 +130,24 @@ priv fn nes_boot(cart: Vec<u8>) -> Nes {
     let start: u64 = if (flags & 4) != 0 { 528 } else { 16 }
     let prg_size = cart[4].to_u64() * 16384
     let chr_size = cart[5].to_u64() * 8192
-    let chr = if chr_size == 0 { zeros(8192) } else { cart.slice(start + prg_size, start + prg_size + chr_size) }
+    let mapper = nes_mapper(cart)
+    let chr = if chr_size == 0 { zeros(if mapper == 28 { 32768 } else { 8192 }) } else { cart.slice(start + prg_size, start + prg_size + chr_size) }
+    // See namco_tiles.
+    if mapper == 19 { for _ in 0..2048 { chr.push(0) } }
     let n = Nes {
         prg: cart.slice(start, start + prg_size), chr: chr, chr_ram: chr_size == 0,
-        has_battery: (flags & 2) != 0, mapper: nes_mapper(cart), ram: zeros(2048), save_data: zeros(8192), dirty: false,
+        has_battery: (flags & 2) != 0, mapper: mapper, ram: zeros(2048), save_data: zeros(if mapper == 5 { 65536 } else { 8192 }), dirty: false,
         prg_bank: [0, 0, 0, 0], chr_bank: [0, 0, 0, 0, 0, 0, 0, 0], page: [0, 0, 0, 0],
         board: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], irq_latch: 0, irq_count: 0, irq_reload: false,
         irq_on: false, board_irq: false, last_write: 0,
+        extra: is_extra(mapper), ticking: false, more: NO_REGISTERS, chr_back: [0, 0, 0, 0, 0, 0, 0, 0], ram_slots: 0, low_kind: 0, low_at: 0,
         a: 0, x: 0, y: 0, s: 0xfd, p: 0x24, pc: 0, cycles: 0, stall: 0, open_bus: 0,
         nmi: false, nmi_ready: false, irq_ready: false, jammed: false,
         ctrl: 0, mask: 0, status: 0, v: 0, t: 0, fine_x: 0, second: false, read_buffer: 0, ppu_bus: 0, bus_time: [0, 0, 0, 0, 0, 0, 0, 0],
         oam_addr: 0, line: 0, dot: 0, next_dot: 1, odd: false, frame_done: false, skip_blank: false,
-        vram: zeros(4096), palette: zeros(32), oam: zeros(256), tiles: zeros(272), sprites: zeros(256),
+        vram: zeros(if is_extra(mapper) { 8192 } else { 4096 }), palette: zeros(32), oam: zeros(256), tiles: zeros(272), sprites: zeros(256),
         screen: blank(61440), drawing: blank(61440),
-        strobe: false, buttons: 0, shift: 0, sound: new_nes_sound(),
+        strobe: false, buttons: 0, shift: 0, sound: new_nes_sound(mapper),
     }
     nes_mirror(mut n, if (flags & 8) != 0 { 4 } else { flags & 1 })
     board_reset(mut n)
@@ -149,11 +167,14 @@ priv fn nes_tick(mut n: Nes) {
     n.cycles += 1
     n.dot += 2
     while n.dot >= n.next_dot { ppu_event(mut n) }
+    if n.ticking { extra_tick(mut n) }
     if n.cycles >= n.sound.due { nes_sound_event(mut n) }
 }
 
 priv fn prg_read(n: Nes, addr: u64) -> u64 {
-    n.prg[n.prg_bank[(addr >> 13) & 3] + (addr & 0x1fff)].to_u64()
+    let slot = (addr >> 13) & 3
+    if n.ram_slots != 0 && ((n.ram_slots >> slot) & 1) != 0 { return n.save_data[n.prg_bank[slot] + (addr & 0x1fff)].to_u64() }
+    n.prg[n.prg_bank[slot] + (addr & 0x1fff)].to_u64()
 }
 
 priv fn nes_read(mut n: Nes, addr: u64) -> u64 {
@@ -174,6 +195,7 @@ priv fn nes_read(mut n: Nes, addr: u64) -> u64 {
     let value = if addr >= 0x8000 { prg_read(n, addr) }
         else if addr < 0x2000 { n.ram[addr & 0x7ff].to_u64() }
         else if addr < 0x4000 { ppu_read(mut n, addr & 7) }
+        else if n.extra && addr > 0x4017 { extra_read(mut n, addr) }
         else if addr >= 0x6000 { n.save_data[addr & 0x1fff].to_u64() }
         else if addr == 0x4015 { nes_sound_status(mut n) }
         else if addr == 0x4016 || addr == 0x4017 { pad_read(mut n, addr) }
@@ -189,12 +211,12 @@ priv fn nes_write(mut n: Nes, addr: u64, value: u64) {
         n.ram[addr & 0x7ff] = value.to_u8()
     } else if addr < 0x4000 {
         ppu_write(mut n, addr & 7, value)
+    } else if n.extra && addr > 0x4017 {
+        extra_write(mut n, addr, value)
     } else if addr >= 0x8000 {
         board_write(mut n, addr, value)
     } else if addr >= 0x6000 {
-        let at = addr & 0x1fff
-        if n.has_battery && n.save_data[at].to_u64() != value { n.dirty = true }
-        n.save_data[at] = value.to_u8()
+        save_store(mut n, addr & 0x1fff, value)
     } else if addr == 0x4014 {
         sprite_copy(mut n, value << 8)
     } else if addr == 0x4016 {
@@ -299,10 +321,15 @@ priv fn visit_nes(mut n: Nes, mut c: Codec) {
     word(mut c, mut n.buttons)
     word(mut c, mut n.shift)
     visit_nes_sound(mut n.sound, mut c)
+    if n.extra { visit_extra(mut n, mut c) }
 }
 
 priv fn nes_plausible(n: Nes) -> bool {
-    for i in 0..4 { if n.prg_bank[i] + 8192 > n.prg.len() || n.page[i] > 3 { return false } }
+    if n.extra && !extra_plausible(n) { return false }
+    for i in 0..4 {
+        let size = if ((n.ram_slots >> i) & 1) != 0 { n.save_data.len() } else { n.prg.len() }
+        if n.prg_bank[i] + 8192 > size || (n.page[i] + 1) * 1024 > n.vram.len() { return false }
+    }
     for i in 0..8 { if n.chr_bank[i] + 1024 > n.chr.len() { return false } }
     let registers: [u64; 11] = [n.a, n.x, n.y, n.s, n.p, n.open_bus, n.ctrl, n.mask, n.status, n.read_buffer, n.ppu_bus]
     let rest: [u64; 5] = [n.irq_latch, n.irq_count, n.oam_addr, n.buttons, n.shift]

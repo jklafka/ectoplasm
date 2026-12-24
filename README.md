@@ -164,7 +164,8 @@ of the save. There is no link cable, rumble or tilt sensor.
 ```
 
 The console is chosen from the file's iNES header, not its name. NTSC timing
-is always used. Boards 0–4, 7, 9–11, 34, 66 and 71 are supported, and the
+is always used. Boards 0–5, 7, 9–11, 19, 24, 26, 28, 34, 66, 69 and 71 are supported,
+with the extra sound channels some of them have, and the
 player names the board when it refuses another one. Battery saves, save states,
 fast forward and rewind work as they do for GBA games. `--probe` and
 `--diff-mgba` are for GBA only.

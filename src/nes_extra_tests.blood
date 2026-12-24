@@ -1,0 +1,124 @@
+namespace ectoplasm
+
+/// The usual test cartridge with every 8 KiB program bank marked at its start,
+/// apart from the last two, which hold the program.
+priv fn marked_nes(mapper: u64) -> Nes {
+    let cart = nes_cart(mapper, 8)
+    for i in 0..14 { cart[16 + i * 8192] = (i + 1).to_u8() }
+    nes_boot(cart)
+}
+
+test "NES larger boards draw, count frames and resume from a state" {
+    for mapper in [5u64, 19, 24, 26, 28, 69] {
+        let n = marked_nes(mapper)
+        if mapper != 28 {
+            // Show the program at $C000 as well, then start it again.
+            if mapper == 5 { extra_write(mut n, 0x5116, 128 | 14) } else { prg_slot(mut n, 2, 14) }
+            n.pc = 0xc000
+        }
+        for _ in 0..8 { assert nes_frame(mut n, 0) }
+        let before = n.ram[16].to_u64()
+        for _ in 0..5 { assert nes_frame(mut n, 1) }
+        assert n.ram[16].to_u64() == before + 5
+        let file = save_state(mut n, TEST_ROM)
+        let other = marked_nes(mapper)
+        assert load_state(mut other, TEST_ROM, file) == ""
+        for i in 0..10 {
+            assert nes_frame(mut n, i)
+            assert nes_frame(mut other, i)
+        }
+        let a = freeze(mut n)
+        let b = freeze(mut other)
+        assert a == b
+    }
+}
+
+test "NES MMC5 maps programs, memory, products and its line interrupt" {
+    let n = marked_nes(5)
+    extra_write(mut n, 0x5114, 128 | 3)
+    assert prg_read(n, 0x8000) == 4
+    // Cartridge memory can sit among the program banks once it is unlocked.
+    extra_write(mut n, 0x5115, 2)
+    extra_write(mut n, 0xa000, 77)
+    assert prg_read(n, 0xa000) == 0
+    extra_write(mut n, 0x5102, 2)
+    extra_write(mut n, 0x5103, 1)
+    extra_write(mut n, 0xa000, 77)
+    assert prg_read(n, 0xa000) == 77 && n.save_data[16384] == 77
+    extra_write(mut n, 0x5113, 2)
+    assert extra_read(mut n, 0x6000) == 77
+    extra_write(mut n, 0x5205, 200)
+    extra_write(mut n, 0x5206, 100)
+    assert extra_read(mut n, 0x5205) == 0x20 && extra_read(mut n, 0x5206) == 0x4e
+    // Extra memory, fill page, then the console's own pages.
+    extra_write(mut n, 0x5105, 0x1e)
+    extra_write(mut n, 0x5106, 9)
+    assert n.page[0] == 2 && n.page[1] == 3 && n.page[2] == 1 && n.page[3] == 0
+    assert ppu_memory(n, 0x2400) == 9
+    extra_write(mut n, 0x5203, 2)
+    extra_write(mut n, 0x5204, 128)
+    for _ in 0..3 {
+        assert !n.board_irq
+        mmc5_line(mut n)
+    }
+    assert n.board_irq && extra_read(mut n, 0x5204) == 192 && !n.board_irq
+}
+
+test "NES cycle counters interrupt on Namco, Konami and Sunsoft boards" {
+    let namco = marked_nes(19)
+    extra_write(mut namco, 0x5000, 0xfd)
+    extra_write(mut namco, 0x5800, 0xff)
+    extra_tick(mut namco)
+    assert !namco.board_irq
+    extra_tick(mut namco)
+    assert namco.board_irq
+    let konami = marked_nes(24)
+    extra_write(mut konami, 0xf000, 254)
+    extra_write(mut konami, 0xf001, 6)
+    extra_tick(mut konami)
+    assert !konami.board_irq
+    extra_tick(mut konami)
+    assert konami.board_irq && konami.irq_count == 254
+    let sunsoft = marked_nes(69)
+    for pair in [0x0e01u64, 0x0f00, 0x0d81] {
+        extra_write(mut sunsoft, 0x8000, pair >> 8)
+        extra_write(mut sunsoft, 0xa000, pair & 255)
+    }
+    extra_tick(mut sunsoft)
+    assert !sunsoft.board_irq
+    extra_tick(mut sunsoft)
+    assert sunsoft.board_irq
+}
+
+test "NES Namco board shows tile ROM as a name table and shares video memory" {
+    let n = marked_nes(19)
+    extra_write(mut n, 0xc000, 0)
+    assert ppu_memory(n, 0x2000) == 0xf0
+    extra_write(mut n, 0xc000, 0xe0)
+    extra_write(mut n, 0x8000, 0xe0)
+    extra_vram_write(mut n, 0x2005, 42)
+    assert ppu_memory(n, 5) == 42
+    extra_vram_write(mut n, 6, 43)
+    assert ppu_memory(n, 0x2006) == 43
+}
+
+test "NES board sound channels produce their levels" {
+    let konami = new_board_sound(24)
+    konami.regs[0] = 0x8f
+    konami.regs[2] = 0x80
+    assert board_area(mut konami, 10) == 10 * 15 * 752
+    let sunsoft = new_board_sound(69)
+    sunsoft.regs[0] = 1
+    sunsoft.regs[7] = 0x3e
+    sunsoft.regs[8] = 15
+    // One cycle low, then 16 high and 16 low.
+    assert board_area(mut sunsoft, 33) == 16 * 14892
+    let namco = new_board_sound(19)
+    namco.regs[0] = 0x0f
+    namco.regs[0x7c] = 0xfc
+    namco.regs[0x7f] = 15
+    assert board_area(mut namco, 30) == 30 * 15 * 15 * 100
+    let mmc5 = new_board_sound(5)
+    mmc5_sound_write(mut mmc5, 0x11, 100)
+    assert board_area(mut mmc5, 10) == 100 * 10 * 335 / 2
+}
