@@ -131,13 +131,19 @@ priv fn report_text(m: Machine) -> str {
     out.trim()
 }
 
+/// Where each system keeps settings. Linux lets the user move the folder.
+priv fn controls_path(mac: bool, home: str, config: str) -> str {
+    if mac { return "$home/Library/Application Support/Ectoplasm/controls.conf" }
+    let folder = if config.starts_with("/") { config.clone() } else { "$home/.config" }
+    "$folder/ectoplasm/controls.conf"
+}
+
 /// A missing file means the defaults. Report a mistake instead of starting
 /// a game with controls the player did not choose.
 priv fn read_controls() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let path = std.sys.Env.var("ECTOPLASM_CONTROLS") ?? ""
     if path.is_empty() {
-        let home = std.sys.Env.var("HOME") ?? ""
-        path = "$home/Library/Application Support/Ectoplasm/controls.conf"
+        path = controls_path(std.os.target_os() == 1u8, std.sys.Env.var("HOME") ?? "", std.sys.Env.var("XDG_CONFIG_HOME") ?? "")
         if !std.sys.Fs.exists(path)? { return .Some("") }
     }
     let text = std.sys.Fs.read_text(path) catch {
@@ -189,4 +195,12 @@ priv fn replay_keys(text: str) -> u64 {
         result = result | (1 << (if second { button + 12 } else { button }))
     }
     result
+}
+
+test "each system has its own settings folder" {
+    assert controls_path(true, "/home/a", "") == "/home/a/Library/Application Support/Ectoplasm/controls.conf"
+    assert controls_path(false, "/home/a", "") == "/home/a/.config/ectoplasm/controls.conf"
+    assert controls_path(false, "/home/a", "/etc/a") == "/etc/a/ectoplasm/controls.conf"
+    // The standard says to ignore a relative folder.
+    assert controls_path(false, "/home/a", "etc") == "/home/a/.config/ectoplasm/controls.conf"
 }

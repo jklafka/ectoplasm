@@ -22,7 +22,7 @@ priv const UNFOCUSED: u64 = 1 << 63
 // Host inputs share one 256-bit space. Printable keys use their unshifted
 // ASCII code. Named keys start at 128, gamepad buttons at 192 and those of a
 // second gamepad at 208. The same
-// order is used in mac/input.m.
+// order is used in mac/input.m and sdl/player.c.
 priv const NAMED: u64 = 128
 priv const PAD: u64 = 192
 

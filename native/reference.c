@@ -1,5 +1,6 @@
 // Minimal libretro host for an explicitly selected, trusted reference library.
 // The library and ROM are independent inputs. No ROM controls library loading.
+#define _GNU_SOURCE // For strndup and dlopen on Linux.
 #include <dlfcn.h>
 #include <stdbool.h>
 #include <stdint.h>

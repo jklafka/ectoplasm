@@ -1,0 +1,407 @@
+// Window, input and sound through SDL3, for systems other than macOS. It has
+// the same functions as the files in mac/, which src/player.blood declares.
+// No cartridge or emulated hardware state lives here.
+#include <stddef.h>
+#include <stdint.h>
+
+#if __has_include(<SDL3/SDL.h>)
+#include <SDL3/SDL.h>
+
+#ifdef __ELF__
+// Ask for the library only when its headers were there to compile against, so
+// that the tests build without SDL3.
+__asm__(".section .deplibs,\"MS\",%0x6fff4c04,1\n.asciz \"SDL3\"\n.previous");
+#endif
+
+// Input numbers match the names in src/controls.blood.
+enum { up = 128, down, left, right, enter, tab, space, backspace, escape,
+       shift, control, option, f1, pad = 192, banks = 4 };
+// Sound is counted in samples, two for each moment.
+enum { rate = 32768, target = 2048, start = 3072, most = 6144 };
+
+static SDL_Window *window;
+static SDL_Renderer *renderer;
+static SDL_Texture *texture;
+static SDL_AudioStream *stream;
+static bool playing;
+static Uint64 deadline, frameTime;
+static int pictureWidth, pictureHeight;
+static bool narrowPixels; // The console was made for a television.
+static bool television = true;
+static bool closing;
+static void *chosen; // A cartridge picked in the dialog or dropped on the window.
+
+static Uint8 pressed[SDL_SCANCODE_COUNT]; // Input number for each held key.
+static Uint64 taps[banks], current[banks];
+static SDL_Gamepad *pads[2]; // In the order they came, so players keep their places.
+
+static void set(Uint64 *bits, unsigned code) { bits[code / 64] |= 1ULL << (code % 64); }
+
+static bool ready(void) {
+    if (SDL_WasInit(SDL_INIT_VIDEO)) return true;
+    SDL_SetAppMetadata("Ectoplasm", NULL, "ectoplasm");
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
+        SDL_Log("No window: %s", SDL_GetError());
+        return false;
+    }
+    // Playing without a gamepad is better than not playing.
+    if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) SDL_Log("No gamepads: %s", SDL_GetError());
+    return true;
+}
+
+// Televisions stretched each dot of these consoles to 8:7.
+static float pixelWidth(void) { return narrowPixels && television ? 8.0f / 7 : 1; }
+
+// Where the picture goes, in pixels of the window.
+static SDL_FRect place(void) {
+    int width = 0, height = 0;
+    SDL_GetRenderOutputSize(renderer, &width, &height);
+    float shape = pixelWidth();
+    float scale = SDL_floorf(SDL_min(width / (pictureWidth * shape), (float)height / pictureHeight));
+    if (scale < 1) scale = 1;
+    float across = SDL_roundf(pictureWidth * shape * scale);
+    return (SDL_FRect){SDL_floorf((width - across) / 2), SDL_floorf((height - pictureHeight * scale) / 2),
+                       across, pictureHeight * scale};
+}
+
+static void clearInput(void) {
+    SDL_zeroa(pressed);
+    SDL_zeroa(taps);
+    SDL_zeroa(current);
+}
+
+void gba_window_stop_audio(void) {
+    SDL_DestroyAudioStream(stream);
+    stream = NULL;
+    playing = false;
+}
+
+void gba_window_close(void) {
+    for (int i = 0; i < 2; ++i) {
+        SDL_CloseGamepad(pads[i]);
+        pads[i] = NULL;
+    }
+    SDL_DestroyTexture(texture);
+    SDL_DestroyRenderer(renderer);
+    SDL_DestroyWindow(window);
+    texture = NULL;
+    renderer = NULL;
+    window = NULL;
+    clearInput();
+}
+
+static void fillPads(void) {
+    int count = 0;
+    SDL_JoystickID *ids = SDL_GetGamepads(&count);
+    for (int i = 0; i < count; ++i) {
+        if (SDL_GetGamepadFromID(ids[i])) continue; // Already in use.
+        int slot = !pads[0] ? 0 : !pads[1] ? 1 : 2;
+        if (slot < 2) pads[slot] = SDL_OpenGamepad(ids[i]);
+    }
+    SDL_free(ids);
+}
+
+uint64_t gba_window_open(uint64_t width, uint64_t height, uint64_t clocks, uint64_t hertz, uint64_t tv) {
+    if (!ready()) return 0;
+    pictureWidth = (int)width;
+    pictureHeight = (int)height;
+    frameTime = (Uint64)((double)clocks / hertz * SDL_NS_PER_SECOND);
+    narrowPixels = tv;
+    closing = false;
+    int zoom = height > 200 ? 3 : 4;
+    window = SDL_CreateWindow("Ectoplasm", (int)SDL_ceilf(width * pixelWidth()) * zoom, (int)height * zoom,
+        SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    if (window) renderer = SDL_CreateRenderer(window, NULL);
+    if (renderer)
+        texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBX32, SDL_TEXTUREACCESS_STREAMING, (int)width, (int)height);
+    if (!texture) {
+        SDL_Log("No window: %s", SDL_GetError());
+        gba_window_close();
+        return 0;
+    }
+    SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST);
+    // The player keeps time itself, since consoles and displays differ.
+    SDL_SetRenderVSync(renderer, 0);
+    SDL_SetWindowMinimumSize(window, (int)width, (int)height);
+    fillPads();
+    deadline = SDL_GetTicksNS();
+    return 1;
+}
+
+static unsigned keyCode(SDL_Scancode where) {
+    switch (where) {
+        case SDL_SCANCODE_UP: return up;
+        case SDL_SCANCODE_DOWN: return down;
+        case SDL_SCANCODE_LEFT: return left;
+        case SDL_SCANCODE_RIGHT: return right;
+        case SDL_SCANCODE_RETURN: case SDL_SCANCODE_KP_ENTER: return enter;
+        case SDL_SCANCODE_TAB: return tab;
+        case SDL_SCANCODE_SPACE: return space;
+        case SDL_SCANCODE_BACKSPACE: return backspace;
+        case SDL_SCANCODE_ESCAPE: return escape;
+        default: break;
+    }
+    if (where >= SDL_SCANCODE_F1 && where <= SDL_SCANCODE_F12) return f1 + (where - SDL_SCANCODE_F1);
+    // Others follow the layout. Ignore modifiers, so that holding Shift for
+    // Select leaves the other keys alone.
+    SDL_Keycode key = SDL_GetKeyFromScancode(where, SDL_KMOD_NONE, false);
+    return key > 32 && key < 127 ? key : 0;
+}
+
+// The dialog may answer from another thread, so hand the path over whole.
+static void choose(const char *path) {
+    SDL_free(SDL_SetAtomicPointer(&chosen, SDL_strdup(path)));
+    SDL_Event wake = {.type = SDL_EVENT_USER};
+    SDL_PushEvent(&wake);
+}
+
+static void SDLCALL dialogDone(void *ctx, const char *const *files, int filter) {
+    (void)ctx;
+    (void)filter;
+    if (!files) SDL_Log("No file dialog: %s", SDL_GetError());
+    else if (files[0]) choose(files[0]);
+}
+
+// Commands that a menu bar would hold. True when the key was one of them.
+static bool shortcut(const SDL_KeyboardEvent *key) {
+    static const SDL_DialogFileFilter kinds[] = {{"Cartridges", "gba;gb;gbc;nes;sfc;smc"}, {"All files", "*"}};
+    if (!(key->mod & SDL_KMOD_CTRL)) return false;
+    switch (SDL_GetKeyFromScancode(key->scancode, SDL_KMOD_NONE, false)) {
+        case SDLK_O: SDL_ShowOpenFileDialog(dialogDone, NULL, window, kinds, 2, NULL, false); return true;
+        case SDLK_F: SDL_SetWindowFullscreen(window, !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN)); return true;
+        case SDLK_T: television = !television; return true;
+        case SDLK_Q: case SDLK_W: closing = true; return true;
+        default: return false;
+    }
+}
+
+// A light gun held at the pointer. Bits 0-7 are X, 8-15 Y, 16 the trigger and
+// 17 reports that the gun is in use, which starts with the first click.
+static bool gun, clicked;
+
+static bool aim(float windowX, float windowY, SDL_FPoint *at) {
+    SDL_FRect picture = place();
+    SDL_RenderCoordinatesFromWindow(renderer, windowX, windowY, &at->x, &at->y);
+    bool inside = at->x >= picture.x && at->y >= picture.y && at->x < picture.x + picture.w && at->y < picture.y + picture.h;
+    at->x = (at->x - picture.x) * pictureWidth / picture.w;
+    at->y = (at->y - picture.y) * pictureHeight / picture.h;
+    return inside;
+}
+
+uint64_t gba_window_pointer(void) {
+    float x = 0, y = 0;
+    SDL_FPoint at;
+    SDL_MouseButtonFlags buttons = SDL_GetMouseState(&x, &y);
+    bool inside = SDL_GetMouseFocus() == window && aim(x, y, &at);
+    bool held = clicked || (buttons & SDL_BUTTON_LMASK);
+    clicked = false;
+    if (inside && held) gun = true;
+    if (!gun) return 0;
+    uint64_t column = 0, row = 255; // Pointing away from the screen sees no light.
+    if (inside) {
+        column = (uint64_t)SDL_min(at.x, 255);
+        row = (uint64_t)SDL_min(at.y, 254);
+    }
+    return column | row << 8 | (uint64_t)held << 16 | 1 << 17;
+}
+
+static void handle(const SDL_Event *event) {
+    SDL_FPoint at;
+    switch (event->type) {
+        case SDL_EVENT_QUIT:
+        case SDL_EVENT_WINDOW_CLOSE_REQUESTED: closing = true; break;
+        case SDL_EVENT_WINDOW_FOCUS_LOST: clearInput(); break;
+        case SDL_EVENT_DROP_FILE: choose(event->drop.data); break;
+        case SDL_EVENT_KEY_UP: pressed[event->key.scancode] = 0; break;
+        case SDL_EVENT_KEY_DOWN: {
+            if (event->key.repeat || shortcut(&event->key)) break;
+            unsigned code = keyCode(event->key.scancode);
+            pressed[event->key.scancode] = (Uint8)code;
+            if (code) set(taps, code); // Keep taps shorter than a frame.
+            break;
+        }
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+            if (event->button.button == SDL_BUTTON_LEFT && aim(event->button.x, event->button.y, &at)) clicked = true;
+            break;
+        case SDL_EVENT_GAMEPAD_ADDED: fillPads(); break;
+        case SDL_EVENT_GAMEPAD_REMOVED:
+            for (int i = 0; i < 2; ++i) {
+                if (!pads[i] || SDL_GetGamepadID(pads[i]) != event->gdevice.which) continue;
+                SDL_CloseGamepad(pads[i]);
+                pads[i] = NULL;
+            }
+            // Someone playing alone is always the first player.
+            if (!pads[0]) {
+                pads[0] = pads[1];
+                pads[1] = NULL;
+            }
+            fillPads();
+            break;
+        default: break;
+    }
+}
+
+static void readPad(int index) {
+    static const SDL_GamepadButton order[] = {
+        SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH,
+        SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,
+        SDL_GAMEPAD_BUTTON_INVALID, SDL_GAMEPAD_BUTTON_INVALID, // The triggers are axes.
+        SDL_GAMEPAD_BUTTON_LEFT_STICK, SDL_GAMEPAD_BUTTON_RIGHT_STICK, SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_BUTTON_BACK,
+        SDL_GAMEPAD_BUTTON_DPAD_UP, SDL_GAMEPAD_BUTTON_DPAD_DOWN, SDL_GAMEPAD_BUTTON_DPAD_LEFT, SDL_GAMEPAD_BUTTON_DPAD_RIGHT,
+    };
+    const int edge = SDL_JOYSTICK_AXIS_MAX / 2;
+    SDL_Gamepad *g = pads[index];
+    if (!g) return;
+    int x = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFTX), y = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFTY);
+    bool state[SDL_arraysize(order)];
+    for (size_t i = 0; i < SDL_arraysize(order); ++i) state[i] = SDL_GetGamepadButton(g, order[i]);
+    state[6] = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > edge;
+    state[7] = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > edge;
+    state[12] |= y < -edge;
+    state[13] |= y > edge;
+    state[14] |= x < -edge;
+    state[15] |= x > edge;
+    for (unsigned i = 0; i < SDL_arraysize(order); ++i)
+        if (state[i]) set(current, pad + index * 16 + i);
+}
+
+static void readInput(void) {
+    SDL_memcpy(current, taps, sizeof current);
+    for (int i = 0; i < SDL_SCANCODE_COUNT; ++i)
+        if (pressed[i]) set(current, pressed[i]);
+    SDL_Keymod mods = SDL_GetModState();
+    if (mods & SDL_KMOD_SHIFT) set(current, shift);
+    if (mods & SDL_KMOD_CTRL) set(current, control);
+    if (mods & SDL_KMOD_ALT) set(current, option);
+    readPad(0);
+    readPad(1);
+}
+
+static int waitingSamples(void) { return stream ? SDL_GetAudioStreamQueued(stream) / (int)sizeof(int16_t) : 0; }
+
+// Bit 0 asks the player to quit. Bit 1 reports that the window lost focus.
+// Bit 2 reports that another cartridge was chosen.
+uint64_t gba_window_poll(void) {
+    SDL_zeroa(taps);
+    Uint64 now = SDL_GetTicksNS();
+    if (now > deadline + SDL_NS_PER_SECOND / 10) deadline = now;
+    // The computer's clock and the sound hardware drift apart. Change speed by
+    // at most half a percent to keep about 30 ms of sound waiting.
+    double off = playing ? (waitingSamples() - target) / (double)target : 0;
+    deadline += (Uint64)(frameTime * (1 + 0.005 * SDL_clamp(off, -1, 1)));
+    while (!closing && !SDL_GetAtomicPointer(&chosen)) {
+        SDL_Event event;
+        while (SDL_PollEvent(&event)) handle(&event);
+        now = SDL_GetTicksNS();
+        if (now >= deadline) break;
+        // Events can wake us in whole milliseconds, so sleep the last one exactly.
+        Uint64 left = deadline - now;
+        if (left > 2 * SDL_NS_PER_MS) {
+            if (SDL_WaitEventTimeout(&event, (Sint32)(left / SDL_NS_PER_MS) - 1)) handle(&event);
+        } else {
+            SDL_DelayPrecise(left);
+        }
+    }
+    if (closing) return 1;
+    if (SDL_GetAtomicPointer(&chosen)) return 4;
+    if (!(SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)) {
+        clearInput();
+        return 2;
+    }
+    readInput();
+    return 0;
+}
+
+uint64_t gba_input_bank(uint64_t bank) { return bank < banks ? current[bank] : 0; }
+
+// The first player's controller, or an empty name.
+uint64_t gba_input_controller(uint8_t *out, size_t capacity) {
+    const char *name = pads[0] ? SDL_GetGamepadName(pads[0]) : NULL;
+    size_t length = name ? SDL_strlen(name) : 0;
+    if (length > capacity) return 0;
+    if (length) SDL_memcpy(out, name, length);
+    return length;
+}
+
+// Copy the chosen cartridge's path and forget it. Zero means none, or too long.
+uint64_t gba_window_chosen(uint8_t *out, size_t capacity) {
+    char *path = SDL_SetAtomicPointer(&chosen, NULL);
+    size_t length = path ? SDL_strlen(path) : 0;
+    if (length > capacity) length = 0;
+    if (length) SDL_memcpy(out, path, length);
+    SDL_free(path);
+    return length;
+}
+
+void gba_window_tell(const uint8_t *text, size_t length) {
+    char *message = SDL_strndup((const char *)text, length);
+    if (ready()) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "This cartridge cannot be played.", message, NULL);
+    SDL_free(message);
+}
+
+// Leave part of the frame for drawing and events.
+uint64_t gba_window_has_time(void) { return SDL_GetTicksNS() < deadline + 12 * SDL_NS_PER_MS; }
+
+void gba_window_title(const uint8_t *text, size_t length) {
+    char *title = SDL_strndup((const char *)text, length);
+    if (title) SDL_SetWindowTitle(window, title);
+    SDL_free(title);
+}
+
+void gba_window_present(const uint8_t *pixels, size_t length) {
+    if (length != (size_t)pictureWidth * pictureHeight * 4) return;
+    SDL_FRect picture = place();
+    SDL_UpdateTexture(texture, NULL, pixels, pictureWidth * 4);
+    SDL_SetRenderDrawColor(renderer, 64, 64, 64, 255);
+    SDL_RenderClear(renderer);
+    SDL_RenderTexture(renderer, texture, NULL, &picture);
+    SDL_RenderPresent(renderer);
+}
+
+uint64_t gba_window_audio(const int16_t *samples, size_t count) {
+    if (!stream) {
+        const SDL_AudioSpec format = {SDL_AUDIO_S16, 2, rate};
+        if (SDL_InitSubSystem(SDL_INIT_AUDIO))
+            stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &format, NULL, NULL);
+        if (!stream) {
+            SDL_Log("No sound: %s", SDL_GetError());
+            return 0;
+        }
+    }
+    // Sound that piles up while the device starts would stay late for good.
+    // Skip a little of it. Emptying the queue would leave a gap instead.
+    if (playing && waitingSamples() > most) return 1;
+    if (!SDL_PutAudioStreamData(stream, samples, (int)(count * sizeof *samples))) goto fail;
+    if (!playing && waitingSamples() >= start) {
+        if (!SDL_ResumeAudioStreamDevice(stream)) goto fail;
+        playing = true;
+    }
+    return 1;
+fail:
+    SDL_Log("No sound: %s", SDL_GetError());
+    gba_window_stop_audio();
+    return 0;
+}
+
+#else
+#include <stdio.h>
+
+// Built without SDL3. Replays and tests still work.
+uint64_t gba_window_open(uint64_t width, uint64_t height, uint64_t clocks, uint64_t hertz, uint64_t tv) {
+    (void)width, (void)height, (void)clocks, (void)hertz, (void)tv;
+    fputs("This build has no player. Install the SDL3 development files and build again.\n", stderr);
+    return 0;
+}
+uint64_t gba_window_poll(void) { return 1; }
+uint64_t gba_window_pointer(void) { return 0; }
+uint64_t gba_input_bank(uint64_t bank) { (void)bank; return 0; }
+uint64_t gba_input_controller(uint8_t *out, size_t capacity) { (void)out, (void)capacity; return 0; }
+uint64_t gba_window_chosen(uint8_t *out, size_t capacity) { (void)out, (void)capacity; return 0; }
+void gba_window_tell(const uint8_t *text, size_t length) { (void)text, (void)length; }
+uint64_t gba_window_has_time(void) { return 0; }
+void gba_window_title(const uint8_t *text, size_t length) { (void)text, (void)length; }
+void gba_window_present(const uint8_t *pixels, size_t length) { (void)pixels, (void)length; }
+void gba_window_close(void) {}
+uint64_t gba_window_audio(const int16_t *samples, size_t count) { (void)samples, (void)count; return 0; }
+void gba_window_stop_audio(void) {}
+#endif
