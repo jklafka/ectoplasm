@@ -215,6 +215,7 @@ priv fn controller_name() -> str needs { Window } {
 test "focus loss, pause, single step and reset" {
     let cart = paddle()
     let m = boot(cart.clone())
+    assert next_frame(mut m, 0)
     let c = Controls { previous: 0, paused: false }
     assert update(mut m, mut c, 33, cart)
     assert m.r[2] == 96
@@ -222,12 +223,12 @@ test "focus loss, pause, single step and reset" {
     assert load(m, 0x04000130, 2) == 1023
     assert update(mut m, mut c, PAUSE, cart)
     assert update(mut m, mut c, PAUSE, cart)
-    assert c.paused && m.ticks == FRAME_TICKS
+    assert c.paused && m.ticks == FIRST_FRAME + FRAME_TICKS
     assert update(mut m, mut c, STEP, cart)
     assert update(mut m, mut c, STEP, cart)
-    assert c.paused && m.ticks == 2 * FRAME_TICKS
+    assert c.paused && m.ticks == FIRST_FRAME + 2 * FRAME_TICKS
     assert update(mut m, mut c, RESET, cart)
-    assert !c.paused && m.ticks == FRAME_TICKS && m.r[2] == 100
+    assert !c.paused && m.ticks == FIRST_FRAME
 }
 
 test "600 player frames match direct cartridge input and split execution" {
@@ -242,11 +243,12 @@ test "600 player frames match direct cartridge input and split execution" {
         assert update(mut m, mut c, keys, cart)
         let pad: u64 = (if left { 32 } else { 16 }) | (if serve { 1 } else { 0 })
         keypad(mut reference, pad)
-        assert run(mut reference, 197121)
-        assert run(mut reference, FRAME_TICKS - 197121)
+        let length = if i == 0 { FIRST_FRAME } else { FRAME_TICKS }
+        assert run(mut reference, 19712)
+        assert run(mut reference, length - 19712)
     }
     for i in 0..16 { assert m.r[i] == reference.r[i] }
-    assert m.ticks == 600 * FRAME_TICKS
+    assert m.ticks == FIRST_FRAME + 599 * FRAME_TICKS
     let pixels = Vec.new<u8>()
     paint(m.screen, mut pixels, true)
     let ppm = frame(reference)

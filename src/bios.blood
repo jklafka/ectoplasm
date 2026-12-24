@@ -8,6 +8,7 @@ priv fn magnitude(value: u64) -> u64 {
 /// stop at the calling instruction instead of returning fabricated results.
 priv fn bios(mut m: Machine, number: u64) -> bool {
     m.bios_bus = 0xe3a02004
+    bios_time(mut m, number)
     let a = m.r[0]
     let b = m.r[1]
     let c = m.r[2]
@@ -115,6 +116,9 @@ priv fn interrupt(mut m: Machine) {
     m.r[14] = 0x138
     m.bios_bus = 0xe25ef004
     m.r[15] = handler & 0xfffffffc
+    // The exception, saving six registers and the jump through memory.
+    m.busy += 20
+    refill_pipeline(mut m)
 }
 
 priv fn finish_irq(mut m: Machine) {
@@ -128,6 +132,7 @@ priv fn finish_irq(mut m: Machine) {
     m.r[13] = (sp + 24) & MASK
     m.r[15] = advance(m.r[14], 1, 4)
     restore_status(mut m)
+    m.busy += 10
     m.wait_mask = m.irq_waits.pop() ?? 0
     m.halted = m.wait_mask != 0
 }
@@ -162,9 +167,13 @@ priv fn unpack(mut m: Machine, src: u64, dst: u64, lz: bool, video: bool) -> boo
     if (header & 255) != (if lz { 16 } else { 48 }) || length > 0x40000 { return false }
     let data = Vec.with_capacity<u8>(length)
     let pos = src + 4
+    let from = bus_cycles(m, src, 1, false)
+    let to = bus_cycles(m, dst, if video { 2 } else { 1 }, false)
+    let clocks = 20 + length * to / (if video { 2 } else { 1 })
     while data.len() < length {
         let flags = read_byte(m, pos)
         pos += 1
+        clocks += 14 + from
         if lz {
             for i in 0..8 {
                 if data.len() == length { break }
@@ -172,11 +181,13 @@ priv fn unpack(mut m: Machine, src: u64, dst: u64, lz: bool, video: bool) -> boo
                 pos += 1
                 if (flags & (128 >> i)) == 0 {
                     data.push(first.to_u8())
+                    clocks += 32 + from
                 } else {
                     let distance = 1 + (first & 15) * 256 + read_byte(m, pos)
                     pos += 1
                     if distance > data.len() { return false }
                     let n = std.num.min(length - data.len(), (first >> 4) + 3)
+                    clocks += 32 + 2 * from + n * ((if video { 14 } else { 10 }) + to)
                     for _ in 0..n {
                         let value = data[data.len() - distance]
                         data.push(value)
@@ -186,6 +197,7 @@ priv fn unpack(mut m: Machine, src: u64, dst: u64, lz: bool, video: bool) -> boo
         } else {
             let repeat = (flags & 128) != 0
             let n = std.num.min(length - data.len(), (flags & 127) + (if repeat { 3 } else { 1 }))
+            clocks += n * (if repeat { 8 } else { 10 + from })
             for _ in 0..n {
                 data.push(read_byte(m, pos).to_u8())
                 if !repeat { pos += 1 }
@@ -193,6 +205,7 @@ priv fn unpack(mut m: Machine, src: u64, dst: u64, lz: bool, video: bool) -> boo
             if repeat { pos += 1 }
         }
     }
+    m.busy += clocks
     let i: u64 = 0
     while i < length {
         let value = data[i].to_u64()

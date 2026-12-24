@@ -1,8 +1,15 @@
 namespace ectoplasm
 
+/// Where video memory and the colors sit in the packed memory. The picture
+/// code reads them for every dot, so it skips the address translation.
+priv const VIDEO: u64 = 0x48800
+
+priv fn palette_color(m: Machine, index: u64) -> u64 { little_endian(m.ram, 0x48400 + index * 2, 2) }
+
+/// Bases of tiles are positions in the packed memory.
 priv fn texel(m: Machine, base: u64, x: u64, y: u64, full: bool, palette: u64) -> u64 {
-    if full { return read_byte(m, base + y * 8 + x) }
-    let packed = read_byte(m, base + y * 4 + x / 2)
+    if full { return m.ram[base + y * 8 + x].to_u64() }
+    let packed = m.ram[base + y * 4 + x / 2].to_u64()
     let index = (packed >> ((x & 1) * 4)) & 15
     if index == 0 { 0 } else { palette * 16 + index }
 }
@@ -13,8 +20,8 @@ priv fn background(m: Machine, bg: u64, attr: u64, y: u64, mut row: Vec<u64>) {
     let full = (attr & 128) != 0
     let wide = (attr & 0x4000) != 0
     let tall = (attr & 0x8000) != 0
-    let map_base = VRAM + ((attr >> 8) & 31) * 2048
-    let tiles = VRAM + ((attr >> 2) & 3) * 16384
+    let map_base = VIDEO + ((attr >> 8) & 31) * 2048
+    let tiles = VIDEO + ((attr >> 2) & 3) * 16384
     let scroll = load(m, 0x04000010 + bg * 4, 4)
     let mosaic = if (attr & 64) != 0 { read_byte(m, 0x0400004c) } else { 0 }
     let sy = (y - y % (1 + (mosaic >> 4)) + (scroll >> 16)) & (if tall { 511 } else { 255 })
@@ -22,14 +29,14 @@ priv fn background(m: Machine, bg: u64, attr: u64, y: u64, mut row: Vec<u64>) {
     let line = map_base + page * 2048 + ((sy >> 3) & 31) * 64
     for x in 0..240 {
         let sx = (x - x % (1 + (mosaic & 15)) + (scroll & 511)) & (if wide { 511 } else { 255 })
-        let entry = load(m, line + (sx >> 8) * 2048 + ((sx >> 3) & 31) * 2, 2)
+        let entry = little_endian(m.ram, line + (sx >> 8) * 2048 + ((sx >> 3) & 31) * 2, 2)
         let tx = (sx & 7) ^ (if (entry & 1024) != 0 { 7 } else { 0 })
         let ty = (sy & 7) ^ (if (entry & 2048) != 0 { 7 } else { 0 })
         let tile = tiles + (entry & 1023) * (if full { 64 } else { 32 })
         // Backgrounds cannot reach the sprite half of video memory.
-        if tile >= VRAM + 0x10000 { continue }
+        if tile >= VIDEO + 0x10000 { continue }
         let index = texel(m, tile, tx, ty, full, entry >> 12)
-        if index != 0 { overlay(mut row, x, load(m, 0x05000000 + index * 2, 2), 1 << bg, false) }
+        if index != 0 { overlay(mut row, x, palette_color(m, index), 1 << bg, false) }
     }
 }
 
@@ -96,6 +103,9 @@ priv fn objects(m: Machine, control: u64, y: u64, mut row: Vec<u64>) {
         let pitch: u64 = if (control & 64) != 0 { width / 8 * stride } else { 32 }
         let affine = (a & 256) != 0
         let matrix = 0x07000006 + ((b >> 9) & 31) * 32
+        let turn: [i64; 4] = if affine {
+            [matrix_term(m, matrix), matrix_term(m, matrix + 8), matrix_term(m, matrix + 16), matrix_term(m, matrix + 24)]
+        } else { [0, 0, 0, 0] }
         // The last mosaic block keeps its full width past the sprite's edge.
         let block = 1 + (mosaic & 15)
         let over = ((b & 511) + width * scale) & 511
@@ -108,8 +118,8 @@ priv fn objects(m: Machine, control: u64, y: u64, mut row: Vec<u64>) {
             if affine {
                 let u = sx.to_i64() - (width * scale / 2).to_i64()
                 let v = sy.to_i64() - (height * scale / 2).to_i64()
-                let tx = matrix_term(m, matrix) * u + matrix_term(m, matrix + 8) * v + width.to_i64() * 128
-                let ty = matrix_term(m, matrix + 16) * u + matrix_term(m, matrix + 24) * v + height.to_i64() * 128
+                let tx = turn[0] * u + turn[1] * v + width.to_i64() * 128
+                let ty = turn[2] * u + turn[3] * v + height.to_i64() * 128
                 if tx < 0 || ty < 0 { continue }
                 sx = tx.to_u64() >> 8
                 sy = ty.to_u64() >> 8
@@ -123,9 +133,11 @@ priv fn objects(m: Machine, control: u64, y: u64, mut row: Vec<u64>) {
             let across = (sx >> 3) * stride
             // A two-dimensional layout wraps within its row of 32 tiles.
             tile = if (control & 64) != 0 { tile + across } else { (tile & 0xffe0) | ((tile + across) & 31) }
-            tile = tile & 1023
-            let base = VRAM + 0x10000 + tile * 32
-            let index = texel(m, base, sx & 7, sy & 7, full, c >> 12)
+            // The lower half of a 256-color tile is the next number, and
+            // the last number wraps to the first.
+            let lower: u64 = if full { (sy >> 2) & 1 } else { 0 }
+            let base = VIDEO + 0x10000 + ((tile + lower) & 1023) * 32
+            let index = texel(m, base, sx & 7, (sy & 7) - lower * 4, full, c >> 12)
             if window {
                 let mask = read_byte(m, 0x0400004b) & 63
                 if index != 0 { row[x] = (row[x] & 0x3fffff) | (mask << 48) }
@@ -134,7 +146,7 @@ priv fn objects(m: Machine, control: u64, y: u64, mut row: Vec<u64>) {
             let old = row[240 + x]
             if old != 0 && ((old >> 16) & 3) <= priority { continue }
             if index != 0 {
-                let color = load(m, 0x05000200 + index * 2, 2) & 32767
+                let color = palette_color(m, 256 + index) & 32767
                 row[240 + x] = color | (priority << 16) | ((a & 1024) << 8) | 0x80000
             } else if old != 0 {
                 // A clear dot of a nearer sprite still lifts the one below.
@@ -192,8 +204,8 @@ priv fn affine_background(m: Machine, control: u64, bg: u64, attr: u64, y: u64, 
     }
     let size: u64 = 128 << (attr >> 14)
     let wrap = (attr & 8192) != 0
-    let map_base = VRAM + ((attr >> 8) & 31) * 2048
-    let tiles = VRAM + ((attr >> 2) & 3) * 16384
+    let map_base = VIDEO + ((attr >> 8) & 31) * 2048
+    let tiles = VIDEO + ((attr >> 2) & 3) * 16384
     for x in 0..240 {
         let step = (x - x % (1 + (mosaic & 15))).to_i64()
         let tx = start_x + step * dx
@@ -202,9 +214,9 @@ priv fn affine_background(m: Machine, control: u64, bg: u64, attr: u64, y: u64, 
         if !wrap && (tx < 0 || ty < 0 || tx >= limit || ty >= limit) { continue }
         let sx = ((tx + 0x10000000).to_u64() >> 8) & (size - 1)
         let sy = ((ty + 0x10000000).to_u64() >> 8) & (size - 1)
-        let tile = read_byte(m, map_base + (sy >> 3) * (size >> 3) + (sx >> 3))
-        let index = read_byte(m, tiles + tile * 64 + (sy & 7) * 8 + (sx & 7))
-        if index != 0 { overlay(mut row, x, load(m, 0x05000000 + index * 2, 2), 1 << bg, false) }
+        let tile = m.ram[map_base + (sy >> 3) * (size >> 3) + (sx >> 3)].to_u64()
+        let index = m.ram[tiles + tile * 64 + (sy & 7) * 8 + (sx & 7)].to_u64()
+        if index != 0 { overlay(mut row, x, palette_color(m, index), 1 << bg, false) }
     }
 }
 

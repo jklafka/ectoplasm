@@ -297,9 +297,11 @@ not establish CPU, audio or save equivalence.
 
 The scheduler tracks Game Pak wait states, sequential fetches, branch refills,
 DMA stalls and timer overflows. It captures each scanline before HBlank DMA
-and presents completed frames at VBlank. Instructions still take effect at
-issue and DMA copies are immediate with a timing charge. Prefetch, bus
-contention, interrupts and BIOS timing remain approximate.
+and presents completed frames at VBlank, when the next input is also read.
+Instructions take effect after their fetch. The cartridge prefetch buffer,
+multiplies, shifts and block transfers have their own costs. DMA copies are
+immediate with a timing charge. Interrupt entry and BIOS calls take an
+approximate time, and video memory contention is not modelled.
 
 The Blood mixer combines timer-driven Direct Sound A/B FIFOs with the two
 square channels, wave channel and noise channel in a 32,768 Hz stereo stream.

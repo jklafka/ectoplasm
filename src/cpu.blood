@@ -42,14 +42,17 @@ priv fn multiple(mut m: Machine, base: u64, list: u64, user_bank: bool, up: bool
     let addr = if up { start } else { end }
     if before == up { addr = (addr + 4) & MASK }
     let first = true
+    if reading { think(mut m, 1) }
     for i in 0..16 {
         if (regs & (1 << i)) != 0 {
+            let cost = bus_cycles(m, addr, 4, !first)
+            occupy(mut m, addr, cost)
             if user_bank && bank(m.control) != 0 && i >= 8 && i <= 14 && (i >= 13 || bank(m.control) == 1) {
                 let current = m.r[i]
                 if !reading {
                     m.r[i] = if i == 13 { m.sp[0] } else if i == 14 { m.lr[0] } else { m.fiq[i - 8] }
                 }
-                transfer(mut m, addr & 0xfffffffc, i, 4, reading)
+                move_data(mut m, addr & 0xfffffffc, i, 4, reading)
                 if reading {
                     if i == 13 { m.sp[0] = m.r[i] } else if i == 14 { m.lr[0] = m.r[i] } else { m.fiq[i - 8] = m.r[i] }
                 }
@@ -59,7 +62,7 @@ priv fn multiple(mut m: Machine, base: u64, list: u64, user_bank: bool, up: bool
                 store(mut m, addr, 4, data)
             } else {
                 if !reading && writeback && i == base && !first { m.r[base] = end }
-                transfer(mut m, addr & 0xfffffffc, i, 4, reading)
+                move_data(mut m, addr & 0xfffffffc, i, 4, reading)
             }
             addr = (addr + 4) & MASK
             first = false
@@ -74,6 +77,9 @@ priv fn multiple(mut m: Machine, base: u64, list: u64, user_bank: bool, up: bool
 
 priv fn signed_load(mut m: Machine, addr: u64, dst: u64, half: bool) {
     let size: u64 = if half && (addr & 1) == 0 { 2 } else { 1 }
+    let cost = bus_cycles(m, addr, size, false)
+    occupy(mut m, addr, cost)
+    think(mut m, 1)
     let value = load(m, addr, size)
     m.r[dst] = extend(value, size * 8)
 }
@@ -89,12 +95,14 @@ priv fn thumb_extra(mut m: Machine, pc: u64, ins: u64) -> bool {
     } else if (ins & 0xfc00) == 0x4000 {
         let op = (ins >> 6) & 15
         if (op >= 2 && op <= 4) || op == 7 {
+            think(mut m, 1)
             let kind = if op == 7 { 3 } else { op - 2 }
             let value = shift32(mut m, a, kind, b, false, true)
             alu(mut m, 13, dst, 0, value, true)
         } else if op == 9 {
             alu(mut m, 2, dst, 0, b, true)
         } else if op == 13 {
+            multiply_time(mut m, a, true)
             alu(mut m, 13, dst, 0, (a * b) & MASK, true)
         } else {
             alu(mut m, op, dst, a, b, true)
@@ -186,12 +194,23 @@ priv fn write_status(mut m: Machine, value: u64, fields: u64) {
     }
 }
 
+/// The multiplier stops after its last useful byte. Leading ones count as
+/// useless in signed forms.
+priv fn multiply_time(mut m: Machine, by: u64, signed: bool) {
+    let rest = if signed && by >= 0x80000000 { MASK ^ by } else { by }
+    think(mut m, if rest < 0x100 { 1 } else if rest < 0x10000 { 2 } else if rest < 0x1000000 { 3 } else { 4 })
+    m.nonseq = m.nonseq || m.ahead == 0
+}
+
 @overflow(wrap)
 priv fn multiply(mut m: Machine, ins: u64, wide: bool) {
     let lo = (ins >> 12) & 15
     let hi = (ins >> 16) & 15
     let a = m.r[ins & 15]
     let b = m.r[(ins >> 8) & 15]
+    multiply_time(mut m, b, !wide || (ins & 0x400000) != 0)
+    let more: u64 = (if wide { 1 } else { 0 }) + (if (ins & 0x200000) != 0 { 1 } else { 0 })
+    if more > 0 { think(mut m, more) }
     let value = a * b
     if wide && (ins & 0x400000) != 0 {
         if a >= 0x80000000 { value -= b << 32 }
