@@ -93,7 +93,7 @@ test "every hardware field survives a round trip" {
     assert n.sound.tone.sweep_on && n.sound.tone.sweep_pitch == 1000 && n.sound.tone.divider == 300 && n.sound.tone.shift == 99
     let again = save_state(mut n, TEST_ROM)
     assert same(file, again)
-    let picture = state_picture(file) ?? []
+    let picture = state_picture<Machine>(file) ?? []
     assert picture.len() == 38400 && picture[7] == 0x1234
 }
 

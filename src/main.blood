@@ -29,16 +29,14 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std
             std.sys.Stdio.eprintln("ECTOPLASM_REWIND_MB must be a whole number from 0 to 4096.")
             return 2
         }
-        provide { Window } { return player(cart, if args.len() == 2 { args[1] } else { "" }, config, history << 20)? }
+        provide { Window } { return player<Machine>(cart, if args.len() == 2 { args[1] } else { "" }, config, history << 20)? }
     }
     if args.len() == 2 && args[0] == "--state-image" {
-        let .Some(picture) = state_picture(std.sys.Fs.read(args[1])?) else {
+        let .Some(picture) = state_picture<Machine>(std.sys.Fs.read(args[1])?) else {
             std.sys.Stdio.eprintln("Expected a save state from this version of Ectoplasm.")
             return 2
         }
-        let m = boot([])
-        m.screen = picture
-        std.sys.Stdio.write_out(frame(m))?
+        std.sys.Stdio.write_out(ppm(picture, 240))?
         return 0
     }
     if args.len() == 1 && args[0] == "--controls" {
@@ -88,17 +86,20 @@ priv fn hex(value: u64) -> str {
     out
 }
 
-priv fn report(m: Machine) needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("stereo_samples=${m.sound.frames} peak=${m.sound.peak}")
-    std.sys.Stdio.eprintln("irq_depth=${m.irq_waits.len()} wait_mask=${hex(m.wait_mask)}")
+priv fn report(m: Machine) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(report_text(m)) }
+
+priv fn report_text(m: Machine) -> str {
+    let out = ""
+    out.push("stereo_samples=${m.sound.frames} peak=${m.sound.peak}\n")
+    out.push("irq_depth=${m.irq_waits.len()} wait_mask=${hex(m.wait_mask)}\n")
     let pc = m.r[15]
     let op = load(m, pc, if m.thumb { 2 } else { 4 })
-    std.sys.Stdio.eprintln("ticks=${m.ticks} pc=${hex(pc)} opcode=${hex(op)} thumb=${m.thumb} halted=${m.halted} cpsr=${hex(cpsr(m))}")
-    std.sys.Stdio.eprintln("DISPCNT=${hex(load(m, 0x04000000, 2))} DISPSTAT=${hex(load(m, 0x04000004, 2))} IE/IF=${hex(load(m, 0x04000200, 4))} IME=${load(m, 0x04000208, 2)} handler=${hex(load(m, 0x03007ffc, 4))}")
+    out.push("ticks=${m.ticks} pc=${hex(pc)} opcode=${hex(op)} thumb=${m.thumb} halted=${m.halted} cpsr=${hex(cpsr(m))}\n")
+    out.push("DISPCNT=${hex(load(m, 0x04000000, 2))} DISPSTAT=${hex(load(m, 0x04000004, 2))} IE/IF=${hex(load(m, 0x04000200, 4))} IME=${load(m, 0x04000208, 2)} handler=${hex(load(m, 0x03007ffc, 4))}\n")
     for i in 0..4 {
         let dma = 0x040000b0 + 12 * i
         let obj = 0x07000000 + i * 8
-        std.sys.Stdio.eprintln("dma$i=${hex(load(m,dma+8,4))} dst=${hex(load(m,dma+4,4))} obj=${hex(load(m,obj,4))} ${hex(load(m,obj+4,4))} bg=${hex(load(m,0x04000008+i*2,2))}")
+        out.push("dma$i=${hex(load(m,dma+8,4))} dst=${hex(load(m,dma+4,4))} obj=${hex(load(m,obj,4))} ${hex(load(m,obj+4,4))} bg=${hex(load(m,0x04000008+i*2,2))}\n")
     }
     for row in 0..4 {
         let line = ""
@@ -106,14 +107,15 @@ priv fn report(m: Machine) needs { std.sys.Stdio } {
             let i = row * 4 + col
             line.push("r$i=${hex(m.r[i])} ")
         }
-        std.sys.Stdio.eprintln(line)
+        out.push("$line\n")
     }
     for i in 0..m.history.len() {
         let entry = m.history[(m.cursor + i) % m.history.len()]
         let addr = entry & 0xfffffffe
         let size: u64 = if (entry & 1) == 1 { 2 } else { 4 }
-        std.sys.Stdio.eprintln("${hex(addr)} ${hex(load(m, addr, size))}")
+        out.push("${hex(addr)} ${hex(load(m, addr, size))}\n")
     }
+    out.trim()
 }
 
 /// A missing file means the defaults. Report a mistake instead of starting

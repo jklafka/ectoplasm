@@ -3,11 +3,10 @@ namespace ectoplasm
 // File layout: magic, version, ROM SHA-256, hardware state, checksum.
 // The picture comes first in the hardware state, at a fixed offset.
 priv const STATE_MAGIC: u64 = 0x5453504f54434500 // "\0ECTOPST" in the file
-priv const STATE_VERSION: u64 = 2
 priv const STATE_HEADER: u64 = 48
 
 /// One cursor both writes and reads, so each field is listed only once.
-/// Raise STATE_VERSION whenever the fields visited by `visit` change.
+/// A console lists its fields in Console.visit_state.
 priv struct Codec {
     priv data: Vec<u8>
     priv pos: u64
@@ -170,25 +169,26 @@ priv fn plausible(m: Machine) -> bool {
 }
 
 /// Hardware state alone, for snapshots that never leave this process.
-priv fn freeze(mut m: Machine) -> Vec<u8> {
+priv fn freeze<C: Console>(mut m: C) -> Vec<u8> {
     let c = Codec { data: Vec.with_capacity<u8>(700000), pos: 0, loading: false, ok: true }
-    visit(mut m, mut c)
+    m.visit_state(mut c)
     std.mem.take(mut c.data)
 }
 
 /// Returns false on malformed data and may leave a partly changed machine.
-priv fn thaw(mut m: Machine, move data: Vec<u8>, start: u64) -> bool {
-    let before = m.save_data.clone()
+priv fn thaw<C: Console>(mut m: C, move data: Vec<u8>, start: u64) -> bool {
+    let before = m.battery().to_owned()
     let c = Codec { data: data, pos: start, loading: true, ok: true }
-    visit(mut m, mut c)
-    if m.save_data != before { m.dirty = true }
-    c.ok && c.pos == c.data.len() && plausible(m)
+    m.visit_state(mut c)
+    let changed = m.battery() != before
+    if changed { m.set_dirty(true) }
+    c.ok && c.pos == c.data.len() && m.is_plausible()
 }
 
-priv fn save_state(mut m: Machine, rom: [u8; 32]) -> Vec<u8> {
+priv fn save_state<C: Console>(mut m: C, rom: [u8; 32]) -> Vec<u8> {
     let out = Vec.with_capacity<u8>(700000)
     put_word(mut out, STATE_MAGIC)
-    put_word(mut out, STATE_VERSION)
+    put_word(mut out, C.state_version())
     for i in 0..32 { out.push(rom[i]) }
     let body = freeze(mut m)
     for i in 0..body.len() { out.push(body[i]) }
@@ -199,29 +199,30 @@ priv fn save_state(mut m: Machine, rom: [u8; 32]) -> Vec<u8> {
 
 /// An empty result means the state was loaded. Otherwise it says why not,
 /// and the running game is unchanged.
-priv fn load_state(mut m: Machine, rom: [u8; 32], file: Vec<u8>) -> str {
+priv fn load_state<C: Console>(mut m: C, rom: [u8; 32], file: Vec<u8>) -> str {
     if file.len() < STATE_HEADER + 8 || get_word(file, 0) != STATE_MAGIC { return "not a save state" }
-    if get_word(file, 8) != STATE_VERSION { return "made by another version" }
+    if get_word(file, 8) != C.state_version() { return "made by another version" }
     for i in 0..32 {
         if file[16 + i] != rom[i] { return "made with another ROM" }
     }
     let end = file.len() - 8
     let body = file.slice(0, end)
     if std.hash.xxh64(body.view_of(), 0) != get_word(file, end) { return "damaged" }
-    let dirty = m.dirty
+    let dirty = m.is_dirty()
     let before = freeze(mut m)
     if thaw(mut m, move body, STATE_HEADER) { return "" }
     thaw(mut m, move before, 0)
-    m.dirty = dirty
+    m.set_dirty(dirty)
     "damaged"
 }
 
 /// The saved picture, without needing the cartridge.
-priv fn state_picture(file: Vec<u8>) -> Option<Vec<u16>> {
-    if file.len() < STATE_HEADER + 76800 || get_word(file, 0) != STATE_MAGIC { return .None }
-    if get_word(file, 8) != STATE_VERSION { return .None }
-    let out = Vec.with_capacity<u16>(38400)
-    for i in 0..38400 {
+priv fn state_picture<C: Console>(file: Vec<u8>) -> Option<Vec<u16>> {
+    let count = C.width() * C.height()
+    if file.len() < STATE_HEADER + 2 * count || get_word(file, 0) != STATE_MAGIC { return .None }
+    if get_word(file, 8) != C.state_version() { return .None }
+    let out = Vec.with_capacity<u16>(count)
+    for i in 0..count {
         let at = STATE_HEADER + 2 * i
         out.push((file[at].to_u64() | (file[at + 1].to_u64() << 8)).to_u16())
     }
