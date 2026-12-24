@@ -1,0 +1,204 @@
+namespace ectoplasm
+
+/// Signed values are stored with an offset.
+priv fn signed_word(mut c: Codec, mut value: i64) {
+    let raw = (value + (1 << 40)).to_u64()
+    word(mut c, mut raw)
+    if raw >= (1 << 41) { c.ok = false } else { value = raw.to_i64() - (1 << 40) }
+}
+
+priv fn visit_cpu816(mut p: Cpu816, mut c: Codec) {
+    word(mut c, mut p.a)
+    word(mut c, mut p.x)
+    word(mut c, mut p.y)
+    word(mut c, mut p.s)
+    word(mut c, mut p.d)
+    word(mut c, mut p.db)
+    word(mut c, mut p.pb)
+    word(mut c, mut p.pc)
+    word(mut c, mut p.p)
+    flag(mut c, mut p.e)
+    flag(mut c, mut p.nmi)
+    flag(mut c, mut p.irq)
+    flag(mut c, mut p.waiting)
+    flag(mut c, mut p.stopped)
+}
+
+priv fn visit_snes_video(mut v: SnesVideo, mut c: Codec) {
+    bytes(mut c, mut v.vram)
+    pixels(mut c, mut v.colors)
+    bytes(mut c, mut v.oam)
+    word_list(mut c, mut v.r)
+    word_list(mut c, mut v.scroll_x)
+    word_list(mut c, mut v.scroll_y)
+    word(mut c, mut v.scroll_old)
+    word(mut c, mut v.scroll_fine)
+    word_list(mut c, mut v.matrix)
+    word(mut c, mut v.matrix_old)
+    word(mut c, mut v.vram_at)
+    word(mut c, mut v.vram_word)
+    word(mut c, mut v.color_at)
+    word(mut c, mut v.color_low)
+    flag(mut c, mut v.color_odd)
+    word(mut c, mut v.oam_at)
+    word(mut c, mut v.oam_low)
+    word(mut c, mut v.fixed)
+    word(mut c, mut v.seen_x)
+    word(mut c, mut v.seen_y)
+    flag(mut c, mut v.seen)
+    flag(mut c, mut v.odd_x)
+    flag(mut c, mut v.odd_y)
+    word(mut c, mut v.over)
+    word(mut c, mut v.bus)
+    flag(mut c, mut v.field)
+}
+
+priv fn visit_snes_sound(mut s: SnesSound, mut c: Codec) {
+    bytes(mut c, mut s.ram)
+    bytes(mut c, mut s.regs)
+    word(mut c, mut s.reg)
+    word_list(mut c, mut s.from_cpu)
+    word_list(mut c, mut s.to_cpu)
+    word(mut c, mut s.boot)
+    flag(mut c, mut s.boot_on)
+    word(mut c, mut s.boot_seen)
+    word(mut c, mut s.cycles)
+    word(mut c, mut s.timer_on)
+    word_list(mut c, mut s.timer_goal)
+    word_list(mut c, mut s.timer_stage)
+    word_list(mut c, mut s.timer_count)
+    word(mut c, mut s.counter)
+    flag(mut c, mut s.odd)
+    word(mut c, mut s.noise)
+    word(mut c, mut s.key_on)
+    word(mut c, mut s.keying)
+    for i in 0..8 {
+        word(mut c, mut s.voice[i].delay)
+        word(mut c, mut s.voice[i].stage)
+        word(mut c, mut s.voice[i].level)
+        signed_word(mut c, mut s.voice[i].hidden)
+        word(mut c, mut s.voice[i].block)
+        word(mut c, mut s.voice[i].offset)
+        word(mut c, mut s.voice[i].place)
+        word(mut c, mut s.voice[i].position)
+        signed_word(mut c, mut s.voice[i].out)
+    }
+    for i in 0..96 { signed_word(mut c, mut s.waves[i]) }
+    word(mut c, mut s.echo_at)
+    word(mut c, mut s.echo_size)
+    for i in 0..16 { signed_word(mut c, mut s.echo_past[i]) }
+    word(mut c, mut s.echo_turn)
+    word(mut c, mut s.phase)
+    for i in 0..2 { signed_word(mut c, mut s.before[i]) }
+    flag(mut c, mut s.heard)
+}
+
+/// Everything except the cartridge, its page map, the interpolation table
+/// and the line buffers.
+priv fn visit_snes(mut s: Snes, mut c: Codec) {
+    pixels(mut c, mut s.bus.video.screen)
+    pixels(mut c, mut s.bus.video.drawing)
+    visit_cpu816(mut s.cpu, mut c)
+    bytes(mut c, mut s.bus.ram)
+    bytes(mut c, mut s.bus.save_data)
+    word(mut c, mut s.bus.clock)
+    word(mut c, mut s.bus.due)
+    word(mut c, mut s.bus.line)
+    word(mut c, mut s.bus.line_at)
+    word(mut c, mut s.bus.part)
+    word(mut c, mut s.bus.open)
+    flag(mut c, mut s.bus.fast)
+    word(mut c, mut s.bus.control)
+    flag(mut c, mut s.bus.nmi_flag)
+    flag(mut c, mut s.bus.nmi_edge)
+    flag(mut c, mut s.bus.irq_flag)
+    word(mut c, mut s.bus.irq_at)
+    word(mut c, mut s.bus.irq_line)
+    word(mut c, mut s.bus.goal_x)
+    word(mut c, mut s.bus.goal_y)
+    word(mut c, mut s.bus.ports)
+    word(mut c, mut s.bus.factor)
+    word(mut c, mut s.bus.dividend)
+    word(mut c, mut s.bus.quotient)
+    word(mut c, mut s.bus.product)
+    word(mut c, mut s.bus.ram_at)
+    bytes(mut c, mut s.bus.dma)
+    word(mut c, mut s.bus.line_dma)
+    word(mut c, mut s.bus.line_on)
+    word(mut c, mut s.bus.line_moves)
+    word(mut c, mut s.bus.buttons)
+    word(mut c, mut s.bus.shift)
+    flag(mut c, mut s.bus.strobe)
+    word(mut c, mut s.bus.pad)
+    word(mut c, mut s.bus.spc.a)
+    word(mut c, mut s.bus.spc.x)
+    word(mut c, mut s.bus.spc.y)
+    word(mut c, mut s.bus.spc.sp)
+    word(mut c, mut s.bus.spc.psw)
+    word(mut c, mut s.bus.spc.pc)
+    flag(mut c, mut s.bus.spc.stopped)
+    visit_snes_video(mut s.bus.video, mut c)
+    visit_snes_sound(mut s.bus.sound, mut c)
+}
+
+/// Values that running code can never produce would stop the emulator later.
+priv fn snes_plausible(s: Snes) -> bool {
+    let p = s.cpu
+    let b = s.bus
+    let v = b.video
+    let a = b.sound
+    let wide: [u64; 6] = [p.a, p.x, p.y, p.s, p.d, p.pc]
+    let narrow: [u64; 6] = [p.db, p.pb, p.p, b.open, b.control, b.ports]
+    let half: [u64; 6] = [b.dividend, b.quotient, b.product, b.shift, b.pad, b.buttons]
+    let small: [u64; 5] = [b.line_dma, b.line_on, b.line_moves, b.factor, v.bus]
+    let spc: [u64; 5] = [b.spc.a, b.spc.x, b.spc.y, b.spc.sp, b.spc.psw]
+    let cpu_ok = all_below(wide, 65536) && all_below(narrow, 256) && (!p.e || (p.p & 0x30) == 0x30)
+    // Drawing and DMA can overrun a line by several thousand clocks.
+    let time_ok = b.clock < (1 << 45) && b.line < 262 && b.part < 4 && b.line_at < b.clock + 1365 && b.clock < b.line_at + 20000
+        && b.due <= b.line_at + 1364 && a.cycles < (1 << 45)
+    let bus_ok = all_below(half, 65536) && all_below(small, 256) && b.goal_x < 512 && b.goal_y < 512 && b.ram_at < 0x20000
+    let video_ok = all_below(v.r, 256) && all_below(v.scroll_x, 1024) && all_below(v.scroll_y, 1024) && all_below(v.matrix, 65536)
+        && v.scroll_old < 256 && v.scroll_fine < 256 && v.matrix_old < 256 && v.vram_at < 65536 && v.vram_word < 65536
+        && v.color_at < 256 && v.color_low < 256 && v.oam_at < 1024 && v.oam_low < 256 && v.fixed < 32768
+        && v.seen_x < 512 && v.seen_y < 512 && v.over < 256
+    for color in v.colors { if color > 32767 { return false } }
+    let sound_ok = all_below(spc, 256) && b.spc.pc < 65536 && a.reg < 256 && all_below(a.from_cpu, 256) && all_below(a.to_cpu, 256)
+        && a.boot < 3 && a.boot_seen < 256 && a.timer_on < 8 && all_below(a.timer_goal, 256) && all_below(a.timer_stage, 256) && all_below(a.timer_count, 16)
+        && a.counter < 30720 && a.noise < 32768 && a.key_on < 256 && a.keying < 256 && a.echo_at < 65536 && a.echo_size < 65536
+        && a.echo_turn < 8 && a.phase < 32768
+    for one in a.voice {
+        if one.delay > 5 || one.stage > 3 || one.level > 0x7ff || one.block > 65535 || one.offset > 8 || one.place > 8
+            || one.position > 0x7fff || one.hidden.abs() > 8192 || one.out.abs() > 40000 { return false }
+    }
+    for wave in a.waves { if wave.abs() > 32768 { return false } }
+    for old in a.echo_past { if old.abs() > 32768 { return false } }
+    cpu_ok && time_ok && bus_ok && video_ok && sound_ok && a.before[0].abs() <= 32768 && a.before[1].abs() <= 32768
+}
+
+impl Console for Snes {
+    fn power_on(move cart: Vec<u8>) -> Snes { snes_boot(cart) }
+    fn play(mut c: Snes, buttons: u64) -> bool { snes_frame(mut c, buttons) }
+    fn release_buttons(mut c: Snes) { c.bus.buttons = 0 }
+    fn visit_state(mut c: Snes, mut codec: Codec) { visit_snes(mut c, mut codec) }
+    fn is_plausible(c: Snes) -> bool { snes_plausible(c) }
+    fn state_version() -> u64 { 0x201 }
+    fn clock(c: Snes) -> u64 { c.bus.clock }
+    fn frame_clocks() -> u64 { 357368 }
+    fn clock_rate() -> u64 { 21477272 }
+    fn width() -> u64 { 256 }
+    fn height() -> u64 { 224 }
+    fn picture(c: Snes) -> view Vec<u16> { c.bus.video.screen }
+    fn sound(c: Snes) -> view Vec<i16> { c.bus.sound.pcm }
+    fn heard(c: Snes) -> bool { c.bus.sound.heard }
+    fn battery(c: Snes) -> view Vec<u8> { c.bus.save_data }
+    fn set_battery(mut c: Snes, move data: Vec<u8>) { c.bus.save_data = data }
+    fn is_dirty(c: Snes) -> bool { c.bus.dirty }
+    fn set_dirty(mut c: Snes, dirty: bool) { c.bus.dirty = dirty && c.bus.has_battery }
+    fn explain(c: Snes) -> str {
+        let p = c.cpu
+        let out = "clock=${c.bus.clock} pc=${hex((p.pb << 16) | p.pc)} a=${hex(p.a)} x=${hex(p.x)} y=${hex(p.y)} s=${hex(p.s)} d=${hex(p.d)} db=${p.db} p=${p.p} emulation=${p.e} waiting=${p.waiting}\n"
+        out.push("line=${c.bus.line} mode=${c.bus.video.r[5] & 7} display=${c.bus.video.r[0]} layers=${c.bus.video.r[0x2c]}/${c.bus.video.r[0x2d]} sound_pc=${hex(c.bus.spc.pc)} heard=${c.bus.sound.heard}")
+        if p.stopped { out.push("\nThe game ran an instruction that stops the processor.") }
+        out
+    }
+}

@@ -1,0 +1,469 @@
+namespace ectoplasm
+
+// The sound unit has its own memory, timers and an eight-voice sampler. It
+// shares only four bytes in each direction with the main processor.
+
+priv struct SnesSound {
+    priv ram: Vec<u8>
+    priv regs: Vec<u8>
+    priv reg: u64
+    priv from_cpu: [u64; 4]
+    priv to_cpu: [u64; 4]
+    /// Boot loader progress: 0 waits for the greeting, 1 for a block, 2 copies.
+    priv boot: u64
+    priv boot_on: bool
+    priv boot_seen: u64
+    priv cycles: u64
+    priv timer_on: u64
+    priv timer_goal: [u64; 3]
+    priv timer_stage: [u64; 3]
+    priv timer_count: [u64; 3]
+
+    priv counter: u64
+    priv odd: bool
+    priv noise: u64
+    priv key_on: u64
+    priv keying: u64
+    priv voice: [Voice; 8]
+    /// Four decoded groups of four samples for each voice, in a ring of twelve.
+    priv waves: Vec<i64>
+    priv echo_at: u64
+    priv echo_size: u64
+    priv echo_past: [i64; 16]
+    priv echo_turn: u64
+
+    priv gauss: Vec<i64>
+    priv phase: u64
+    priv before: [i64; 2]
+    priv pcm: Vec<i16>
+    priv heard: bool
+}
+
+@derive(Copy)
+priv struct Voice {
+    priv delay: u64
+    priv stage: u64
+    priv level: u64
+    priv hidden: i64
+    priv block: u64
+    priv offset: u64
+    priv place: u64
+    priv position: u64
+    priv out: i64
+}
+
+priv const ATTACK: u64 = 0
+priv const DECAY: u64 = 1
+priv const SUSTAIN: u64 = 2
+priv const RELEASE: u64 = 3
+
+/// How many samples pass between steps for each of the 32 rates.
+priv const RATE_STEPS: [u64; 32] = [30721, 2048, 1536, 1280, 1024, 768, 640, 512, 384, 320, 256, 192, 160, 128, 96, 80,
+    64, 48, 40, 32, 24, 20, 16, 12, 10, 8, 6, 5, 4, 3, 2, 1]
+
+priv fn quiet_voice() -> Voice {
+    Voice { delay: 0, stage: RELEASE, level: 0, hidden: 0, block: 0, offset: 1, place: 0, position: 0, out: 0 }
+}
+
+priv fn new_snes_sound() -> SnesSound {
+    let waves: Vec<i64> = []
+    for _ in 0..96 { waves.push(0) }
+    let regs = zeros(128)
+    regs[0x6c] = 0xe0
+    let ram = zeros(65536)
+    SnesSound { ram: ram, regs: regs, reg: 0, from_cpu: [0, 0, 0, 0], to_cpu: [0xaa, 0xbb, 0, 0], boot: 0, boot_on: true, boot_seen: 0,
+        cycles: 0, timer_on: 0, timer_goal: [0, 0, 0], timer_stage: [0, 0, 0], timer_count: [0, 0, 0],
+        counter: 0, odd: false, noise: 0x4000, key_on: 0, keying: 0,
+        voice: [quiet_voice(), quiet_voice(), quiet_voice(), quiet_voice(), quiet_voice(), quiet_voice(), quiet_voice(), quiet_voice()],
+        waves: waves, echo_at: 0, echo_size: 0,
+        echo_past: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], echo_turn: 0,
+        gauss: gauss_table(), phase: 0, before: [0, 0], pcm: Vec.with_capacity<i16>(1400), heard: false }
+}
+
+/// The interpolation weights, computed from the filter's formula. Each set
+/// of four weights adds up to 2048.
+priv fn gauss_table() -> Vec<i64> {
+    let raw: Vec<f64> = []
+    let pi = 3.141592653589793
+    for i in 0..512 {
+        let k = (511 - i).to_f64() + 0.5
+        let s = std.f64.sin(pi * k * 1.28 / 1024.0)
+        let t = (std.f64.cos(pi * k * 2.0 / 1023.0) - 1.0) * 0.5
+        let u = (std.f64.cos(pi * k * 4.0 / 1023.0) - 1.0) * 0.08
+        raw.push(s * (t + u + 1.0) / k)
+    }
+    let out: Vec<i64> = []
+    for _ in 0..512 { out.push(0) }
+    for i in 0..128 {
+        let places: [u64; 4] = [i, i + 256, 511 - i, 255 - i]
+        let sum = 0.0
+        for at in places { sum += raw[at] }
+        for at in places { out[at] = (raw[at] * 2048.0 / sum + 0.5).to_i64() }
+    }
+    out
+}
+
+@inline
+priv fn spc_tick(mut s: SnesSound) {
+    s.cycles += 1
+    if (s.cycles & 15) != 0 { return }
+    if (s.timer_on & 4) != 0 { timer_step(mut s, 2) }
+    if (s.cycles & 127) == 0 {
+        if (s.timer_on & 1) != 0 { timer_step(mut s, 0) }
+        if (s.timer_on & 2) != 0 { timer_step(mut s, 1) }
+    }
+    if (s.cycles & 31) == 0 { sound_sample(mut s) }
+}
+
+priv fn timer_step(mut s: SnesSound, i: u64) {
+    s.timer_stage[i] = (s.timer_stage[i] + 1) & 255
+    if s.timer_stage[i] == s.timer_goal[i] {
+        s.timer_stage[i] = 0
+        s.timer_count[i] = (s.timer_count[i] + 1) & 15
+    }
+}
+
+impl CpuBus for SnesSound {
+    fn load8(mut b: SnesSound, addr: u64) -> u64 {
+        spc_tick(mut b)
+        if (addr & 0xfff0) != 0xf0 { return b.ram[addr].to_u64() }
+        if addr >= 0xf4 && addr < 0xf8 { return b.from_cpu[addr - 0xf4] }
+        if addr == 0xf2 { return b.reg }
+        if addr == 0xf3 { return b.regs[b.reg & 127].to_u64() }
+        if addr >= 0xfd {
+            let count = b.timer_count[addr - 0xfd]
+            b.timer_count[addr - 0xfd] = 0
+            return count
+        }
+        if addr == 0xf8 || addr == 0xf9 { b.ram[addr].to_u64() } else { 0 }
+    }
+    fn store8(mut b: SnesSound, addr: u64, value: u64) {
+        spc_tick(mut b)
+        b.ram[addr] = value.to_u8()
+        if (addr & 0xfff0) != 0xf0 { return }
+        if addr >= 0xf4 && addr < 0xf8 {
+            b.to_cpu[addr - 0xf4] = value
+        } else if addr == 0xf1 {
+            for i in 0..3 {
+                if (value & (1 << i)) != 0 && (b.timer_on & (1 << i)) == 0 {
+                    b.timer_stage[i] = 0
+                    b.timer_count[i] = 0
+                }
+            }
+            b.timer_on = value & 7
+            if (value & 16) != 0 {
+                b.from_cpu[0] = 0
+                b.from_cpu[1] = 0
+            }
+            if (value & 32) != 0 {
+                b.from_cpu[2] = 0
+                b.from_cpu[3] = 0
+            }
+            b.boot_on = (value & 128) != 0
+        } else if addr == 0xf2 {
+            b.reg = value
+        } else if addr == 0xf3 {
+            if b.reg < 128 { voice_write(mut b, value) }
+        } else if addr >= 0xfa && addr < 0xfd {
+            b.timer_goal[addr - 0xfa] = value
+        }
+    }
+    fn spend(mut b: SnesSound) { spc_tick(mut b) }
+}
+
+priv fn voice_write(mut s: SnesSound, value: u64) {
+    let reg = s.reg
+    // Any write to the list of finished voices clears it.
+    s.regs[reg] = if reg == 0x7c { 0 } else { value.to_u8() }
+    if reg == 0x4c { s.key_on = value }
+}
+
+/// Run the sound processor up to a point in its own clock.
+priv fn sound_run(mut c: Spc700, mut s: SnesSound, until: u64) {
+    while s.cycles < until {
+        if s.boot_on && c.pc >= 0xffc0 { boot_step(mut c, mut s) } else { spc_step(mut c, mut s) }
+    }
+}
+
+/// The console's boot loader receives blocks from the main processor, then
+/// jumps to an address. Only its handshake is reproduced here.
+priv fn boot_step(mut c: Spc700, mut s: SnesSound) {
+    for _ in 0..8 { spc_tick(mut s) }
+    let count = s.from_cpu[0]
+    // A 16-bit store changes the counter just before its data byte. Like the
+    // original, read the data a few cycles after noticing the counter.
+    if count != s.boot_seen {
+        s.boot_seen = count
+        return
+    }
+    let at = s.ram[0].to_u64() | (s.ram[1].to_u64() << 8)
+    if s.boot == 0 {
+        // A game that jumps back here waits for a new greeting.
+        s.to_cpu[0] = 0xaa
+        s.to_cpu[1] = 0xbb
+        if count == 0xcc { boot_block(mut c, mut s) }
+    } else if s.boot == 1 {
+        if count == 0 {
+            s.boot = 2
+            c.y = 0
+        }
+    } else if count == c.y {
+        let place = (at + c.y) & 0xffff
+        s.ram[place] = s.from_cpu[1].to_u8()
+        s.to_cpu[0] = c.y
+        c.y = (c.y + 1) & 255
+        if c.y == 0 { s.ram[1] = (((at >> 8) + 1) & 255).to_u8() }
+    } else if ((c.y + 256 - count) & 128) != 0 {
+        boot_block(mut c, mut s)
+    }
+}
+
+priv fn boot_block(mut c: Spc700, mut s: SnesSound) {
+    s.ram[0] = s.from_cpu[2].to_u8()
+    s.ram[1] = s.from_cpu[3].to_u8()
+    s.to_cpu[0] = s.from_cpu[0]
+    if s.from_cpu[1] != 0 {
+        s.boot = 1
+        return
+    }
+    s.boot = 0
+    c.pc = s.from_cpu[2] | (s.from_cpu[3] << 8)
+    c.a = 0
+    c.x = 0
+    c.y = 0
+    c.sp = 0xef
+    c.psw = 2
+}
+
+@inline
+priv fn wrap16(value: i64) -> i64 {
+    let low = value & 0xffff
+    if low >= 32768 { low - 65536 } else { low }
+}
+
+@inline
+priv fn limit16(value: i64) -> i64 { std.num.clamp(value, 0 - 32768, 32767) }
+
+@inline
+priv fn signed8(value: u8) -> i64 {
+    let v = value.to_i64()
+    if v >= 128 { v - 256 } else { v }
+}
+
+/// Three of the rate groups are offset so that they never step together.
+priv fn rate_due(s: SnesSound, rate: u64) -> bool {
+    if rate == 0 { return false }
+    let shift: u64 = if rate >= 30 { 0 } else if rate % 3 == 1 { 0 } else if rate % 3 == 2 { 1040 } else { 536 }
+    (s.counter + shift) % RATE_STEPS[rate] == 0
+}
+
+priv fn directory(s: SnesSound, voice: u64, loops: bool) -> u64 {
+    let at = (s.regs[0x5d].to_u64() * 256 + s.regs[voice * 16 + 4].to_u64() * 4 + (if loops { 2 } else { 0 })) & 0xffff
+    s.ram[at].to_u64() | (s.ram[(at + 1) & 0xffff].to_u64() << 8)
+}
+
+/// One 32 kHz step of every voice, the echo and the output.
+priv fn sound_sample(mut s: SnesSound) {
+    s.counter = if s.counter == 0 { 30719 } else { s.counter - 1 }
+    s.odd = !s.odd
+    if s.odd {
+        s.keying = s.key_on
+        s.key_on = 0
+    }
+    let flags = s.regs[0x6c].to_u64()
+    if rate_due(s, flags & 31) {
+        let bit = (s.noise ^ (s.noise >> 1)) & 1
+        s.noise = (s.noise >> 1) | (bit << 14)
+    }
+    let main: [i64; 2] = [0, 0]
+    let echo: [i64; 2] = [0, 0]
+    let last: i64 = 0
+    for i in 0..8 {
+        last = voice_step(mut s, i, last)
+        if last == 0 { continue }
+        for side in 0..2 {
+            let part = (last * signed8(s.regs[i * 16 + side])) >> 7
+            main[side] = limit16(main[side] + part)
+            if (s.regs[0x4d].to_u64() & (1 << i)) != 0 { echo[side] = limit16(echo[side] + part) }
+        }
+    }
+    let mute = (flags & 64) != 0
+    let result: [i64; 2] = [0, 0]
+    s.echo_turn = (s.echo_turn + 1) & 7
+    let base = (s.regs[0x6d].to_u64() * 256 + s.echo_at) & 0xffff
+    for side in 0..2 {
+        let at = (base + side * 2) & 0xffff
+        let word = s.ram[at].to_i64() | (s.ram[(at + 1) & 0xffff].to_i64() << 8)
+        s.echo_past[s.echo_turn * 2 + side] = wrap16(word) >> 1
+        let sum: i64 = 0
+        for tap in 0..8 {
+            let old = s.echo_past[((s.echo_turn + 1 + tap) & 7) * 2 + side]
+            let part = (old * signed8(s.regs[tap * 16 + 15])) >> 6
+            sum = if tap < 7 { wrap16(sum + part) } else { limit16(sum + part) }
+        }
+        sum = sum & (0 - 2)
+        let dry = (main[side] * signed8(s.regs[12 + side * 16])) >> 7
+        let wet = (sum * signed8(s.regs[0x2c + side * 16])) >> 7
+        result[side] = if mute { 0 } else { limit16(wrap16(dry) + wrap16(wet)) }
+        if (flags & 32) == 0 {
+            let back = limit16(echo[side] + wrap16((sum * signed8(s.regs[0x0d])) >> 7)) & 0xfffe
+            s.ram[at] = (back & 255).to_u8()
+            s.ram[(at + 1) & 0xffff] = (back >> 8).to_u8()
+        }
+    }
+    if s.echo_at == 0 { s.echo_size = (s.regs[0x7d].to_u64() & 15) * 2048 }
+    s.echo_at += 4
+    if s.echo_at >= s.echo_size { s.echo_at = 0 }
+    if result[0] != 0 || result[1] != 0 { s.heard = true }
+    // The player expects 32,768 samples a second.
+    s.phase += 32768
+    while s.phase >= 32000 {
+        s.phase -= 32000
+        let weight = 32768 - s.phase.to_i64()
+        for side in 0..2 {
+            let value = s.before[side] + (((result[side] - s.before[side]) * weight) >> 15)
+            if s.pcm.len() < 1400 { s.pcm.push(value.to_i16()) }
+        }
+    }
+    s.before = result
+}
+
+/// Advance one voice and return its sample. `last` comes from the voice
+/// before it, which may bend this one's pitch.
+priv fn voice_step(mut s: SnesSound, i: u64, last: i64) -> i64 {
+    let bit: u64 = 1 << i
+    let base = i * 16
+    let v = s.voice[i]
+    let pitch = s.regs[base + 2].to_i64() | ((s.regs[base + 3].to_i64() & 63) << 8)
+    if i > 0 && (s.regs[0x2d].to_u64() & bit) != 0 {
+        pitch = std.num.max(0, pitch + (((last >> 5) * pitch) >> 10))
+    }
+    if v.delay > 0 {
+        v.delay -= 1
+        if v.delay == 4 {
+            v.block = directory(s, i, false)
+            v.offset = 1
+            v.place = 0
+        }
+        v.level = 0
+        v.hidden = 0
+        v.position = if (v.delay & 3) != 0 { 0x4000 } else { 0 }
+        pitch = 0
+    }
+    let header: u64 = if v.delay >= 4 { 0 } else { s.ram[v.block].to_u64() }
+    v.out = 0
+    if v.level > 0 {
+        let sample: i64 = 0
+        if (s.regs[0x3d].to_u64() & bit) != 0 {
+            sample = wrap16(s.noise.to_i64() * 2)
+        } else {
+            let fraction = (v.position >> 4) & 255
+            let first = v.place + (v.position >> 12)
+            let weights: [u64; 4] = [255 - fraction, 511 - fraction, 256 + fraction, fraction]
+            for k in 0..4 {
+                sample += (s.gauss[weights[k]] * s.waves[base - i * 4 + (first + k) % 12]) >> 11
+                if k == 2 { sample = wrap16(sample) }
+            }
+            sample = limit16(sample) & (0 - 2)
+        }
+        v.out = ((sample * v.level.to_i64()) >> 11) & (0 - 2)
+    }
+    s.regs[base + 8] = (v.level >> 4).to_u8()
+    s.regs[base + 9] = ((v.out >> 8) & 255).to_u8()
+    if (s.regs[0x6c] & 128) != 0 || (header & 3) == 1 {
+        v.stage = RELEASE
+        v.level = 0
+    }
+    if s.odd {
+        if (s.regs[0x5c].to_u64() & bit) != 0 { v.stage = RELEASE }
+        if (s.keying & bit) != 0 {
+            v.delay = 5
+            v.stage = ATTACK
+            s.regs[0x7c] = (s.regs[0x7c].to_u64() & (255 ^ bit)).to_u8()
+        }
+    }
+    if v.delay == 0 { envelope(s, mut v, base) }
+    let old = v.position
+    v.position = std.num.min((old & 0x3fff) + pitch.to_u64(), 0x7fff)
+    if old >= 0x4000 {
+        decode_group(mut s, i, v, header)
+        v.place = (v.place + 4) % 12
+        v.offset += 2
+        if v.offset > 8 {
+            v.offset = 1
+            v.block = (v.block + 9) & 0xffff
+            if (header & 1) != 0 {
+                v.block = directory(s, i, true)
+                s.regs[0x7c] = (s.regs[0x7c].to_u64() | bit).to_u8()
+            }
+        }
+    }
+    s.voice[i] = v
+    v.out
+}
+
+priv fn envelope(s: SnesSound, mut v: Voice, base: u64) {
+    if v.stage == RELEASE {
+        v.level = if v.level > 8 { v.level - 8 } else { 0 }
+        return
+    }
+    let first = s.regs[base + 5].to_u64()
+    let data = s.regs[base + 6].to_u64()
+    let level = v.level.to_i64()
+    let rate: u64 = 31
+    if (first & 128) != 0 {
+        if v.stage == ATTACK {
+            rate = (first & 15) * 2 + 1
+            level += if rate < 31 { 32 } else { 1024 }
+        } else {
+            level -= 1
+            level -= level >> 8
+            rate = if v.stage == DECAY { ((first >> 3) & 14) + 16 } else { data & 31 }
+        }
+    } else {
+        data = s.regs[base + 7].to_u64()
+        let kind = data >> 5
+        if kind < 4 {
+            level = data.to_i64() * 16
+        } else {
+            rate = data & 31
+            if kind == 4 {
+                level -= 32
+            } else if kind == 5 {
+                level -= 1
+                level -= level >> 8
+            } else {
+                level += if kind == 7 && v.hidden >= 0x600 { 8 } else { 32 }
+            }
+        }
+    }
+    if v.stage == DECAY && level >> 8 == (data >> 5).to_i64() { v.stage = SUSTAIN }
+    v.hidden = level
+    if level < 0 || level > 0x7ff {
+        level = if level < 0 { 0 } else { 0x7ff }
+        if v.stage == ATTACK { v.stage = DECAY }
+    }
+    if rate_due(s, rate) { v.level = level.to_u64() }
+}
+
+/// Decode four samples. Each predicts from the two before it.
+priv fn decode_group(mut s: SnesSound, i: u64, v: Voice, header: u64) {
+    let base = i * 12
+    let at = v.block + v.offset
+    let word = (s.ram[at & 0xffff].to_u64() << 8) | s.ram[(at + 1) & 0xffff].to_u64()
+    let shift = header >> 4
+    for k in 0..4 {
+        let digit = ((word >> (12 - 4 * k)) & 15).to_i64()
+        if digit > 7 { digit -= 16 }
+        let value = if shift > 12 { if digit < 0 { 0 - 2048 } else { 0 } } else { (digit << shift.to_i64()) >> 1 }
+        let one = s.waves[base + (v.place + k + 11) % 12]
+        let two = s.waves[base + (v.place + k + 10) % 12] >> 1
+        value += match (header >> 2) & 3 {
+            0 => 0,
+            1 => (one >> 1) + ((0 - one) >> 5),
+            2 => one - two + (two >> 4) + ((one * (0 - 3)) >> 6),
+            _ => one - two + ((one * (0 - 13)) >> 7) + ((two * 3) >> 4),
+        }
+        s.waves[base + (v.place + k) % 12] = wrap16(limit16(value) * 2)
+    }
+}

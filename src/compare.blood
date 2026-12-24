@@ -23,6 +23,14 @@ priv fn replay(args: Vec<str>) -> u8 needs { Reference, std.sys.Fs, std.sys.Stdi
         }
         return simple_session<Nes>(cart, args)?
     }
+    if is_snes(cart) && !compare {
+        let problem = snes_problem(cart)
+        if !problem.is_empty() {
+            std.sys.Stdio.eprintln(problem)
+            return 2
+        }
+        return simple_session<Snes>(cart, args)?
+    }
     let m = boot(move cart)
     m.trace = true
     if compare && Reference.open(args[1], m.cart.view_of()) != 1 {
