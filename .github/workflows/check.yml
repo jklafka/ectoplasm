@@ -1,0 +1,49 @@
+name: check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      BLOOD_VERSION: 0.0.19
+      BLOOD_SHA256: 7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        run: |
+          archive="blood-$BLOOD_VERSION-macos-arm64.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/$archive"
+          echo "$BLOOD_SHA256  $RUNNER_TEMP/$archive" | shasum -a 256 -c -
+          mkdir "$RUNNER_TEMP/blood"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: blood load .
+      - run: blood test
+      - run: blood check
+      - name: blood lint
+        run: |
+          blood lint | tee "$RUNNER_TEMP/lint"
+          grep -q '^ok: 0 lint findings' "$RUNNER_TEMP/lint"
+      - name: Build and compare the demo frames
+        run: |
+          mkdir -p target
+          blood build ectoplasm.main -o target/ectoplasm
+          ./target/ectoplasm > target/frame.ppm
+          ./target/ectoplasm --demo-rom > target/demo.gba
+          ./target/ectoplasm target/demo.gba 4000000 > target/replay.ppm
+          cmp target/frame.ppm target/replay.ppm
