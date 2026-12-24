@@ -544,8 +544,8 @@ impl Console for Gb {
     fn is_plausible(c: Gb) -> bool { gb_plausible(c) }
     fn state_version() -> u64 { 0x301 }
     fn clock(c: Gb) -> u64 { c.bus.clock }
-    fn frame_clocks() -> u64 { GB_FRAME }
-    fn clock_rate() -> u64 { 4194304 }
+    fn frame_clocks(c: Gb) -> u64 { GB_FRAME }
+    fn clock_rate(c: Gb) -> u64 { 4194304 }
     fn width() -> u64 { 160 }
     fn height() -> u64 { 144 }
     fn television() -> bool { false }

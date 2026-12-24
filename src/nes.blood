@@ -1,7 +1,7 @@
 namespace ectoplasm
 
-/// NTSC Nintendo Entertainment System. Every CPU bus access advances the
-/// clock by one cycle, which moves the picture unit three dots.
+/// Nintendo Entertainment System. Every CPU bus access advances the clock by
+/// one cycle, which moves the picture unit three dots, or 3.2 on PAL consoles.
 priv struct Nes {
     priv prg: Vec<u8>
     priv chr: Vec<u8>
@@ -75,8 +75,13 @@ priv struct Nes {
     priv drawing: Vec<u16>
 
     priv strobe: bool
-    priv buttons: u64
-    priv shift: u64
+    priv buttons: [u64; 2]
+    priv shift: [u64; 2]
+    /// The light gun, in the player's format from bit 0.
+    priv aim: u64
+    priv pal: bool
+    /// PAL pictures repeat line 260, so that the other line numbers agree.
+    priv repeats: u64
     priv sound: NesSound
 }
 
@@ -147,7 +152,7 @@ priv fn nes_boot(cart: Vec<u8>) -> Nes {
         oam_addr: 0, line: 0, dot: 0, next_dot: 1, odd: false, frame_done: false, skip_blank: false,
         vram: zeros(if is_extra(mapper) { 8192 } else { 4096 }), palette: zeros(32), oam: zeros(256), tiles: zeros(272), sprites: zeros(256),
         screen: blank(61440), drawing: blank(61440),
-        strobe: false, buttons: 0, shift: 0, sound: new_nes_sound(mapper),
+        strobe: false, buttons: [0, 0], shift: [0, 0], aim: 0, pal: nes_pal(cart), repeats: 0, sound: new_nes_sound(mapper, nes_pal(cart)),
     }
     nes_mirror(mut n, if (flags & 8) != 0 { 4 } else { flags & 1 })
     board_reset(mut n)
@@ -165,7 +170,7 @@ priv fn nes_tick(mut n: Nes) {
     n.nmi_ready = n.nmi
     n.irq_ready = (n.p & 4) == 0 && (n.board_irq || n.sound.frame_irq || n.sound.dmc_irq)
     n.cycles += 1
-    n.dot += 2
+    n.dot += if n.pal && n.cycles % 5 == 0 { 3 } else { 2 }
     while n.dot >= n.next_dot { ppu_event(mut n) }
     if n.ticking { extra_tick(mut n) }
     if n.cycles >= n.sound.due { nes_sound_event(mut n) }
@@ -251,16 +256,35 @@ priv fn nes_buttons(pad: u64) -> u64 {
 }
 
 priv fn pad_read(mut n: Nes, addr: u64) -> u64 {
-    if addr == 0x4017 { return n.open_bus & 0xe0 }
-    if n.strobe { return (n.open_bus & 0xe0) | (n.buttons & 1) }
-    let bit = n.shift & 1
-    n.shift = (n.shift >> 1) | 128
-    (n.open_bus & 0xe0) | bit
+    let port = addr & 1
+    let bit = (if n.strobe { n.buttons[port] } else { n.shift[port] }) & 1
+    // The second port ends in zeros, as when nothing is plugged in.
+    if !n.strobe { n.shift[port] = (n.shift[port] >> 1) | (if port == 0 { 128 } else { 0 }) }
+    (n.open_bus & 0xe0) | bit | (if port == 1 { nes_gun(n) } else { 0 })
+}
+
+/// The gun shares the second port. Bit 3 is clear while it sees light, which
+/// lasts for about 20 lines after the beam passes a bright spot.
+priv fn nes_gun(n: Nes) -> u64 {
+    if (n.aim >> 17) == 0 { return 0 }
+    let x = n.aim & 255
+    let y = (n.aim >> 8) & 255
+    let trigger: u64 = if (n.aim & 65536) != 0 { 16 } else { 0 }
+    let passed = n.line < 240 && y < 240 && (n.line > y || (n.line == y && n.dot > x + 8)) && n.line < y + 20
+    if !passed { return trigger | 8 }
+    let color = n.drawing[y * 256 + x].to_u64()
+    if (color & 31) + ((color >> 5) & 31) + (color >> 10) > 55 { trigger } else { trigger | 8 }
+}
+
+/// The header can say that a cartridge is for PAL consoles.
+priv fn nes_pal(cart: Vec<u8>) -> bool {
+    if (cart[7] & 12) == 8 { (cart[12] & 3) == 1 } else { (cart[9] & 1) == 1 && cart[12] == 0 && cart[13] == 0 && cart[14] == 0 && cart[15] == 0 }
 }
 
 priv fn nes_frame(mut n: Nes, pad: u64) -> bool {
     n.sound.pcm.clear()
-    n.buttons = nes_buttons(pad)
+    n.buttons = [nes_buttons(pad), nes_buttons(pad >> 12)]
+    n.aim = (pad >> 24) & 0x3ffff
     if n.strobe { n.shift = n.buttons }
     n.frame_done = false
     // A frame can end early only by reaching vertical blank.
@@ -318,8 +342,10 @@ priv fn visit_nes(mut n: Nes, mut c: Codec) {
     bytes(mut c, mut n.tiles)
     bytes(mut c, mut n.sprites)
     flag(mut c, mut n.strobe)
-    word(mut c, mut n.buttons)
-    word(mut c, mut n.shift)
+    word_list(mut c, mut n.buttons)
+    word_list(mut c, mut n.shift)
+    word(mut c, mut n.aim)
+    word(mut c, mut n.repeats)
     visit_nes_sound(mut n.sound, mut c)
     if n.extra { visit_extra(mut n, mut c) }
 }
@@ -332,24 +358,27 @@ priv fn nes_plausible(n: Nes) -> bool {
     }
     for i in 0..8 { if n.chr_bank[i] + 1024 > n.chr.len() { return false } }
     let registers: [u64; 11] = [n.a, n.x, n.y, n.s, n.p, n.open_bus, n.ctrl, n.mask, n.status, n.read_buffer, n.ppu_bus]
-    let rest: [u64; 5] = [n.irq_latch, n.irq_count, n.oam_addr, n.buttons, n.shift]
+    let rest: [u64; 7] = [n.irq_latch, n.irq_count, n.oam_addr, n.buttons[0], n.buttons[1], n.shift[0], n.shift[1]]
     let events = n.next_dot == 257 || n.next_dot == 261 || n.next_dot == 280 || n.next_dot == 325
         || n.next_dot == 338 || n.next_dot == 340 || n.next_dot == 341 || n.next_dot == 1 || n.next_dot == 5 || (n.next_dot % 8 == 0 && n.next_dot > 0 && n.next_dot <= 336)
     all_below(registers, 256) && all_below(rest, 256) && all_below(n.board, 1 << 32)
         && n.pc < 65536 && n.v < 32768 && n.t < 32768 && n.fine_x < 8 && n.line < 262 && n.dot < n.next_dot && events
-        && n.cycles < (1 << 60) && all_below(n.bus_time, n.cycles + 1) && n.last_write <= n.cycles && n.stall < 1000 && nes_sound_plausible(n.sound, n.cycles)
+        && n.cycles < (1 << 60) && all_below(n.bus_time, n.cycles + 1) && n.last_write <= n.cycles && n.stall < 1000 && n.aim < 0x40000 && n.repeats < 51 && nes_sound_plausible(n.sound, n.cycles)
 }
 
 impl Console for Nes {
     fn power_on(move cart: Vec<u8>) -> Nes { nes_boot(cart) }
     fn play(mut c: Nes, buttons: u64) -> bool { nes_frame(mut c, buttons) }
-    fn release_buttons(mut c: Nes) { c.buttons = 0 }
+    fn release_buttons(mut c: Nes) {
+        c.buttons = [0, 0]
+        c.aim = 0
+    }
     fn visit_state(mut c: Nes, mut codec: Codec) { visit_nes(mut c, mut codec) }
     fn is_plausible(c: Nes) -> bool { nes_plausible(c) }
-    fn state_version() -> u64 { 0x102 }
+    fn state_version() -> u64 { 0x103 }
     fn clock(c: Nes) -> u64 { c.cycles }
-    fn frame_clocks() -> u64 { NES_FRAME }
-    fn clock_rate() -> u64 { 1789773 }
+    fn frame_clocks(c: Nes) -> u64 { if c.pal { 33248 } else { NES_FRAME } }
+    fn clock_rate(c: Nes) -> u64 { if c.pal { 1662607 } else { 1789773 } }
     fn width() -> u64 { 256 }
     fn height() -> u64 { 240 }
     fn television() -> bool { true }

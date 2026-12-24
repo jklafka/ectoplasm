@@ -2,7 +2,8 @@ namespace ectoplasm
 
 /// What the player, save states and rewind need from an emulated machine.
 /// Buttons use the action order in controls.blood: bits 0–9 are the GBA
-/// keypad, and bits 10 and 11 are X and Y.
+/// keypad, and bits 10 and 11 are X and Y. Bits 12–23 are the same for a second
+/// player. Bits 24–39 aim a light gun, 40 is its trigger and 41 says it is there.
 priv trait Console {
     fn power_on(move cart: Vec<u8>) -> Self
     /// Emulate up to the next finished picture. False means it cannot go on.
@@ -14,9 +15,9 @@ priv trait Console {
     /// Raise this number whenever visit_state changes. Each console has its own range.
     fn state_version() -> u64
     fn clock(c: Self) -> u64
-    fn frame_clocks() -> u64
+    fn frame_clocks(c: Self) -> u64
     /// Bus clocks per second, for pacing.
-    fn clock_rate() -> u64
+    fn clock_rate(c: Self) -> u64
     fn width() -> u64
     fn height() -> u64
     /// Whether pixels were meant to be shown slightly wide, at 8:7.
@@ -41,8 +42,8 @@ impl Console for Machine {
     fn is_plausible(c: Machine) -> bool { plausible(c) }
     fn state_version() -> u64 { 2 }
     fn clock(c: Machine) -> u64 { c.ticks }
-    fn frame_clocks() -> u64 { FRAME_TICKS }
-    fn clock_rate() -> u64 { 16777216 }
+    fn frame_clocks(c: Machine) -> u64 { FRAME_TICKS }
+    fn clock_rate(c: Machine) -> u64 { 16777216 }
     fn width() -> u64 { 240 }
     fn height() -> u64 { 160 }
     fn television() -> bool { false }

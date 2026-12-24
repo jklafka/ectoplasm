@@ -136,7 +136,7 @@ test "SPC700 multiplies, divides and adjusts decimals" {
 }
 
 test "SNES color math, windows and sprite order" {
-    let v = new_snes_video()
+    let v = new_snes_video(false)
     assert combine(0x7fff, 0x0421, false, false) == 0x7fff
     assert combine(0x0421, 0x7fff, true, false) == 0
     assert combine(0x001f, 0x001f, false, true) == 0x001f
@@ -185,4 +185,16 @@ test "SNES samples decode, interpolate and follow their envelope" {
     voice_write(mut s, 1)
     for _ in 0..300 { sound_sample(mut s) }
     assert s.before[0] == 0
+}
+
+test "SNES second controller and PAL region" {
+    let cart = snes_cart()
+    cart[0x7fd9] = 2
+    let s = snes_boot(cart)
+    for _ in 0..3 { assert snes_frame(mut s, 0) }
+    let before = s.bus.clock
+    assert snes_frame(mut s, 1 << 12)
+    assert snes_frame(mut s, 1 << 12)
+    assert s.bus.pad[0] == 0 && s.bus.pad[1] == 128 && (video_read(mut s.bus.video, 0x3f, 0, 0) & 16) == 16
+    assert s.bus.clock - before > 851000 && s.bus.clock - before < 851300
 }

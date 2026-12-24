@@ -5,6 +5,7 @@ priv extern service Window {
     fn poll() -> u64 = "gba_window_poll"
     fn inputs(bank: u64) -> u64 = "gba_input_bank"
     fn controller(mut name: [u8]) -> u64 = "gba_input_controller"
+    fn pointer() -> u64 = "gba_window_pointer"
     fn chosen(mut path: [u8]) -> u64 = "gba_window_chosen"
     fn tell(text: [u8]) = "gba_window_tell"
     fn title(text: [u8]) = "gba_window_title"
@@ -43,16 +44,17 @@ priv fn update<C: Console>(mut m: C, mut controls: Controls, keys: u64, cart: Ve
     m.play(pad_bits(keys))
 }
 
-/// X and Y were added after the player commands, so move them next to the pad.
-priv fn pad_bits(keys: u64) -> u64 { (keys & 1023) | (((keys >> 24) & 3) << 10) }
+/// X, Y, the second player and the light gun were added after the player
+/// commands, so move them next to the pad.
+priv fn pad_bits(keys: u64) -> u64 { (keys & 1023) | (((keys >> 24) & 0x3fffffff) << 10) }
 
 priv fn player<C: Console>(cart: Vec<u8>, rom_path: str, config: str, history: u64) -> u8 needs { Window, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
-    if Window.open(C.width(), C.height(), C.frame_clocks(), C.clock_rate(), if C.television() { 1 } else { 0 }) == 0 { return 1 }
+    let m = C.power_on(cart.clone())
+    if Window.open(C.width(), C.height(), m.frame_clocks(), m.clock_rate(), if C.television() { 1 } else { 0 }) == 0 { return 1 }
     defer Window.close()
     defer Window.stop_audio()
     let muted = false
     let available = true
-    let m = C.power_on(cart.clone())
     let save_path = if rom_path.is_empty() { "" } else { "$rom_path.blood.sav" }
     let slots = new_slots(rom_path, cart)
     if !restore_save_data(mut m, save_path)? {
@@ -81,7 +83,7 @@ priv fn player<C: Console>(cart: Vec<u8>, rom_path: str, config: str, history: u
             map = load_controls(config, gamepad) catch { BadControls { .. } => return 2 }
         }
         let inputs: [u64; 4] = [Window.inputs(0), Window.inputs(1), Window.inputs(2), Window.inputs(3)]
-        let keys = if (status & 2) != 0 { UNFOCUSED } else { actions(map, inputs) }
+        let keys = if (status & 2) != 0 { UNFOCUSED } else { actions(map, inputs) | (Window.pointer() << 38) }
         if (keys & QUIT) != 0 { break }
         let edge = keys & (keys ^ controls.previous)
         if (edge & MUTE) != 0 { muted = !muted }

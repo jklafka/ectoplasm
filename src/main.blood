@@ -157,20 +157,36 @@ priv fn read_controls() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.
     .Some(text)
 }
 
-/// Replay letters stay fixed whatever the player's own controls are.
+priv const BAD_KEYS: u64 = 1 << 63
+
+/// Replay letters stay fixed whatever the player's own controls are. Capitals
+/// are the second player. `@X,Y` at the end aims the light gun and `!` fires it.
 priv fn replay_keys(text: str) -> u64 {
+    let parts = text.split("@")
+    if parts.len() == 2 {
+        let place = parts[1].replace("!", "").split(",")
+        if place.len() != 2 { return BAD_KEYS }
+        let x = std.num.parse_u64(place[0]) ?? 256
+        let y = std.num.parse_u64(place[1]) ?? 256
+        if x > 255 || y > 239 { return BAD_KEYS }
+        let fire: u64 = if parts[1].ends_with("!") { 65536 } else { 0 }
+        return replay_keys(parts[0]) | ((x | (y << 8) | fire | (1 << 17)) << 24)
+    }
     if text == "-" { return 0 }
-    if text.is_empty() { return 4096 }
+    if text.is_empty() { return BAD_KEYS }
     let result: u64 = 0
-    for key in text.chars() {
+    for at in 0..text.len() {
+        let raw = text.byte(at)
+        let second = raw > 64 && raw < 91
+        let key: u8 = if second { raw + 32 } else { raw }
         let button: u64 = 12
         for i in 0..10 {
-            if key == "jkhtdawsiu".byte(i).to_u32() { button = i }
+            if key == "jkhtdawsiu".byte(i) { button = i }
         }
-        if key == 'x' { button = 10 }
-        if key == 'y' { button = 11 }
-        if button == 12 { return 4096 }
-        result = result | (1 << button)
+        if key == 120 { button = 10 }
+        if key == 121 { button = 11 }
+        if button == 12 { return BAD_KEYS }
+        result = result | (1 << (if second { button + 12 } else { button }))
     }
     result
 }

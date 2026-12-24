@@ -37,20 +37,23 @@ priv struct NesSound {
     priv dmc_addr: u64
     priv dmc_left: u64
     priv board: BoardSound
+    priv pal: bool
 }
 
 priv const NES_LENGTHS: [u64; 32] = [10, 254, 20, 2, 40, 4, 80, 6, 160, 8, 60, 10, 14, 12, 26, 14,
     12, 16, 24, 18, 48, 20, 96, 22, 192, 24, 72, 26, 16, 28, 32, 30]
 priv const NOISE_PERIODS: [u64; 16] = [4, 8, 16, 32, 64, 96, 128, 160, 202, 254, 380, 508, 762, 1016, 2034, 4068]
+priv const PAL_NOISE_PERIODS: [u64; 16] = [4, 8, 14, 30, 60, 88, 118, 148, 188, 236, 354, 472, 708, 944, 1890, 3778]
+priv const PAL_DMC_PERIODS: [u64; 16] = [398, 354, 316, 298, 276, 236, 210, 198, 176, 148, 132, 118, 98, 78, 66, 50]
 priv const DMC_PERIODS: [u64; 16] = [428, 380, 340, 320, 286, 254, 226, 214, 190, 160, 142, 128, 106, 84, 72, 54]
 
-priv fn new_nes_sound(mapper: u64) -> NesSound {
-    NesSound { pcm: Vec.with_capacity<i16>(1200), heard: false, due: 54, sample_at: 54, sample_part: 0, sampled: 0,
+priv fn new_nes_sound(mapper: u64, pal: bool) -> NesSound {
+    NesSound { pcm: Vec.with_capacity<i16>(1400), heard: false, due: 54, sample_at: 54, sample_part: 0, sampled: 0,
         regs: zeros(24), enabled: 0, length: [0, 0, 0, 0], wait: [1, 1, 1, 1], phase: [0, 0, 0, 0],
         restart: [false, false, false, false], decay: [0, 0, 0, 0], decay_wait: [0, 0, 0, 0],
         sweep_wait: [0, 0], sweep_reload: [false, false], linear: 0, noise: 1, center: 0,
-        step_at: 7457, step: 0, five: false, frame_irq: false, dmc_irq: false, dmc_at: 428, dmc_level: 0,
-        dmc_bits: 0, dmc_count: 8, dmc_silent: true, dmc_buffer: 0, dmc_full: false, dmc_addr: 0xc000, dmc_left: 0, board: new_board_sound(mapper) }
+        step_at: if pal { 8313 } else { 7457 }, step: 0, five: false, frame_irq: false, dmc_irq: false, dmc_at: 428, dmc_level: 0,
+        dmc_bits: 0, dmc_count: 8, dmc_silent: true, dmc_buffer: 0, dmc_full: false, dmc_addr: 0xc000, dmc_left: 0, board: new_board_sound(mapper), pal: pal }
 }
 
 priv fn nes_sound_event(mut n: Nes) {
@@ -129,14 +132,16 @@ priv fn nes_sound_step(mut s: NesSound) {
     if step < 3 || last { quarter_step(mut s) }
     if step == 1 || last { half_step(mut s) }
     if step >= 3 && !s.five && (s.regs[23] & 64) == 0 { s.frame_irq = true }
-    let short: [u64; 6] = [7456, 7458, 7457, 1, 1, 7457]
-    let long: [u64; 6] = [7456, 7458, 14910, 7458, 7458, 7458]
+    // PAL sequences are longer, at 8313, 16627, 24939 and 33253 or 41565.
+    let short: [u64; 6] = if s.pal { [8314, 8312, 8313, 1, 1, 8313] } else { [7456, 7458, 7457, 1, 1, 7457] }
+    let long: [u64; 6] = if s.pal { [8314, 8312, 16626, 8314, 8314, 8314] } else { [7456, 7458, 14910, 7458, 7458, 7458] }
     s.step_at += if s.five { long[step] } else { short[step] }
     s.step = if step == 5 || (s.five && step >= 3) { 0 } else { step + 1 }
 }
 
 priv fn dmc_step(mut n: Nes) {
-    n.sound.dmc_at += DMC_PERIODS[n.sound.regs[16].to_u64() & 15]
+    let rate = n.sound.regs[16].to_u64() & 15
+    n.sound.dmc_at += if n.sound.pal { PAL_DMC_PERIODS[rate] } else { DMC_PERIODS[rate] }
     if !n.sound.dmc_silent {
         if (n.sound.dmc_bits & 1) != 0 {
             if n.sound.dmc_level < 126 { n.sound.dmc_level += 2 }
@@ -210,7 +215,7 @@ priv fn nes_sound_write(mut n: Nes, reg: u64, value: u64) {
         // The sequencer restarts three or four cycles later.
         let start = n.cycles + (if n.cycles % 2 == 0 { 3 } else { 4 })
         n.sound.step = 0
-        n.sound.step_at = start + 7457
+        n.sound.step_at = start + (if n.sound.pal { 8313 } else { 7457 })
         if n.sound.five {
             quarter_step(mut n.sound)
             half_step(mut n.sound)
@@ -244,7 +249,8 @@ priv fn channel_area(mut s: NesSound, ch: u64, span: u64) -> u64 {
         period += 1
     } else {
         volume = channel_volume(s, 3)
-        period = NOISE_PERIODS[s.regs[14].to_u64() & 15]
+        let rate = s.regs[14].to_u64() & 15
+        period = if s.pal { PAL_NOISE_PERIODS[rate] } else { NOISE_PERIODS[rate] }
     }
     let area: u64 = 0
     let left = span
@@ -275,9 +281,9 @@ priv fn channel_area(mut s: NesSound, ch: u64, span: u64) -> u64 {
 priv fn nes_sample(mut s: NesSound, now: u64) {
     let span = now - s.sampled
     s.sampled = now
-    // 1,789,773 cycles make 32,768 samples.
-    s.sample_at += 54
-    s.sample_part += 20301
+    // 1,789,773 cycles make 32,768 samples, or 1,662,607 on PAL consoles.
+    s.sample_at += if s.pal { 50 } else { 54 }
+    s.sample_part += if s.pal { 24207 } else { 20301 }
     if s.sample_part >= 32768 {
         s.sample_part -= 32768
         s.sample_at += 1
@@ -294,7 +300,7 @@ priv fn nes_sample(mut s: NesSound, now: u64) {
     let level = (mix * 128 / span).to_i64()
     s.center += (level - s.center) / 512
     let out = std.num.clamp((level - s.center) * 3 / 1024, 0 - 32768, 32767).to_i16()
-    if s.pcm.len() < 1200 {
+    if s.pcm.len() < 1400 {
         s.pcm.push(out)
         s.pcm.push(out)
     }
