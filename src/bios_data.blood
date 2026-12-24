@@ -1,0 +1,179 @@
+namespace ectoplasm
+
+priv fn signed32(value: u64) -> i64 {
+    let low = (value & MASK).to_i64()
+    if low >= 0x80000000 { low - 0x100000000 } else { low }
+}
+
+priv fn low32(value: i64) -> u64 { (value & 0xffffffff).to_u64() }
+
+/// The BIOS evaluates this polynomial in 32-bit registers. It leaves the
+/// last two steps in R1 and R3, which some games read.
+priv fn arc_tangent(mut m: Machine, tangent: i64) -> i64 {
+    let a = 0 - (signed32(low32(tangent * tangent)) >> 14)
+    let terms: [i64; 7] = [0x390, 0x91c, 0xfb6, 0x16aa, 0x2081, 0x3651, 0xa2f9]
+    let b: i64 = 0xa9
+    for term in terms { b = signed32(low32((signed32(low32(b * a)) >> 14) + term)) }
+    m.r[1] = low32(a)
+    m.r[3] = low32(b)
+    signed32(low32(tangent * b)) >> 16
+}
+
+/// The full circle is 65536, counted from the positive x axis.
+priv fn arc_tangent2(mut m: Machine, x: i64, y: i64) -> u64 {
+    let angle: i64 = 0
+    if y == 0 {
+        if x < 0 { angle = 0x8000 }
+    } else if x == 0 {
+        angle = if y > 0 { 0x4000 } else { 0xc000 }
+    } else if (y > 0 && ((x > 0 && x >= y) || (x < 0 && 0 - x >= y))) || (y < 0 && ((x < 0 && x < y) || (x > 0 && x >= 0 - y))) {
+        angle = arc_tangent(mut m, (y << 14) / x) + (if x < 0 { 0x8000 } else { 0 })
+    } else {
+        angle = (if y > 0 { 0x4000i64 } else { 0xc000i64 }) - arc_tangent(mut m, (x << 14) / y)
+    }
+    (angle & 0xffff).to_u64()
+}
+
+/// The BIOS keeps its sines in 2.14 fixed point, 256 to a turn.
+priv fn turn_sine(angle: u64) -> i64 {
+    (std.f64.sin((angle & 255).to_f64() * 3.141592653589793 / 128.0) * 16384.0).to_i64()
+}
+
+/// Rotation and scale to a 2 by 2 matrix in 8.8 fixed point.
+priv fn turn_matrix(m: Machine, src: u64) -> [i64; 4] {
+    let sx = matrix_term(m, src)
+    let sy = matrix_term(m, src + 2)
+    let angle = load(m, src + 4, 2) >> 8
+    let sine = turn_sine(angle)
+    let cosine = turn_sine(angle + 64)
+    [(sx * cosine) >> 14, 0 - ((sx * sine) >> 14), (sy * sine) >> 14, (sy * cosine) >> 14]
+}
+
+priv fn background_matrices(mut m: Machine, src: u64, dst: u64, count: u64) {
+    for i in 0..count {
+        let from = src + i * 20
+        let to = dst + i * 16
+        let t = turn_matrix(m, from + 12)
+        for j in 0..4 { store(mut m, to + j * 2, 2, low32(t[j]) & 0xffff) }
+        let cx = matrix_term(m, from + 8)
+        let cy = matrix_term(m, from + 10)
+        let x = signed32(load(m, from, 4)) - t[0] * cx - t[1] * cy
+        let y = signed32(load(m, from + 4, 4)) - t[2] * cx - t[3] * cy
+        store(mut m, to + 8, 4, low32(x))
+        store(mut m, to + 12, 4, low32(y))
+    }
+}
+
+priv fn object_matrices(mut m: Machine, src: u64, dst: u64, count: u64, stride: u64) {
+    for i in 0..count {
+        let t = turn_matrix(m, src + i * 8)
+        for j in 0..4 { store(mut m, (dst + (i * 4 + j) * stride) & MASK, 2, low32(t[j]) & 0xffff) }
+    }
+}
+
+/// Widen packed fields, adding a bias to each. Zeros stay zero unless the
+/// top bit of the bias is set.
+priv fn unpack_bits(mut m: Machine, src: u64, dst: u64, info: u64) -> bool {
+    let length = load(m, info, 2)
+    let from = read_byte(m, info + 2)
+    let to = read_byte(m, info + 3)
+    // Widths are powers of two, up to 8 bits in and 32 out.
+    if from == 0 || from > 8 || (from & (from - 1)) != 0 { return false }
+    if to == 0 || to > 32 || (to & (to - 1)) != 0 { return false }
+    let bias = load(m, info + 4, 4)
+    let word: u64 = 0
+    let used: u64 = 0
+    let done: u64 = 0
+    for i in 0..length {
+        let byte = read_byte(m, src + i)
+        for j in 0..8 / from {
+            let value = (byte >> (j * from)) & ((1 << from) - 1)
+            if value != 0 || bias >= 0x80000000 { value += bias & 0x7fffffff }
+            word = word | ((value << used) & MASK)
+            used += to
+            if used < 32 { continue }
+            store(mut m, dst + done, 4, word)
+            done += 4
+            word = 0
+            used = 0
+        }
+    }
+    true
+}
+
+/// A tree node holds the distance to its pair of children, with a flag for
+/// each child that is data. Bits come from the top of 32-bit words.
+priv fn unpack_huffman(mut m: Machine, src: u64, dst: u64) -> bool {
+    let header = load(m, src, 4)
+    let width = header & 15
+    let length = header >> 8
+    if (header & 0xf0) != 32 || (width != 4 && width != 8) || length > 0x40000 { return false }
+    let root = src + 5
+    let stream = root + read_byte(m, src + 4) * 2 + 1
+    let at = root
+    let word: u64 = 0
+    let used: u64 = 0
+    let written: u64 = 0
+    // A tree without data in reach would never finish.
+    for i in 0..length * 64 + 32 {
+        if written >= length { return true }
+        let bits = load(m, stream + (i / 32) * 4, 4)
+        let right = (bits >> (31 - (i & 31))) & 1
+        let node = read_byte(m, at)
+        let child = (at & (MASK - 1)) + (node & 63) * 2 + 2 + right
+        if (node & (128 >> right)) == 0 {
+            at = child
+            continue
+        }
+        word = word | ((read_byte(m, child) & ((1 << width) - 1)) << used)
+        used += width
+        at = root
+        if used < 32 { continue }
+        store(mut m, dst + written, 4, word)
+        written += 4
+        word = 0
+        used = 0
+    }
+    written >= length
+}
+
+/// Each value is stored as the difference from the one before it.
+priv fn undo_differences(mut m: Machine, src: u64, dst: u64, wide: bool, video: bool) -> bool {
+    let header = load(m, src, 4)
+    let length = header >> 8
+    if (header & 0xf0) != 128 || length > 0x40000 { return false }
+    let total: u64 = 0
+    let width: u64 = if wide { 2 } else { 1 }
+    let pending: u64 = 0
+    for i in 0..(length + width - 1) / width {
+        let at = i * width
+        total = (total + load(m, src + 4 + at, width)) & (if wide { 0xffff } else { 0xff })
+        if wide || !video {
+            store(mut m, dst + at, width, total)
+        } else if (at & 1) == 0 {
+            pending = total
+            if at + 1 == length { store(mut m, dst + at, 2, pending) }
+        } else {
+            store(mut m, dst + at - 1, 2, pending | (total << 8))
+        }
+    }
+    true
+}
+
+/// Registers and stacks start again. The byte the game leaves near the top
+/// of fast memory chooses between the cartridge and a program in memory.
+priv fn soft_reset(mut m: Machine) {
+    let in_memory = read_byte(m, 0x03007ffa) != 0
+    write_status(mut m, 0x1f, 1)
+    for i in 0..0x200 { m.ram[0x47e00 + i] = 0 }
+    for i in 0..15 { m.r[i] = 0 }
+    m.saved = [0, 0, 0, 0, 0, 0]
+    m.lr = [0, 0, 0, 0, 0, 0]
+    m.sp[2] = 0x03007fa0
+    m.sp[3] = 0x03007fe0
+    m.r[13] = 0x03007f00
+    m.irq_waits.clear()
+    store(mut m, 0x04000208, 2, 0)
+    m.thumb = false
+    m.r[15] = if in_memory { 0x02000000 } else { ROM }
+}

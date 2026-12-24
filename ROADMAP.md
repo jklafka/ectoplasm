@@ -118,7 +118,22 @@ screenshots but use the same display table as demos that match.
 The external [GBA tests](https://github.com/jsmolka/gba-tests/tree/a7113b67e63f83a9b321696ddd7042ccfad6c881)
 for ARM, Thumb, SRAM, Flash64 and Flash128 each rendered the passing message
 after 84,268,800 clocks. The five PPMs matched byte for byte. EEPROM has a
-synthetic serial transfer test only.
+synthetic serial transfer test only. The later `unsafe` and `save/none` ROMs
+pass as well. `nes` runs but reports a failure on test 1.
+
+The picture code was compared with mGBA on random scenes: every layer, sprite,
+mosaic, window and blend register random, in all six modes. Of 120 scenes per
+feature, all match for backgrounds, sprites, both together, blending, and
+mosaic on unrotated sprites. Windows match in all but 2. With everything at
+once 195 of 240 match. The differences looked at are places where mGBA takes a
+shortcut, such as blending against an already brightened background. Rotated
+mosaic follows the screen grid here, while mGBA starts it at the picture's
+edge. The scenes avoid known mGBA faults, listed in the pull request.
+
+The BIOS calls for arctangent, bit unpacking, Huffman and differences give the
+same results as mGBA on random data. The matrix and pitch calls round
+differently from its floating point, by one step at most in the samples
+checked by hand.
 
 ### Reproduction notes
 
@@ -166,13 +181,14 @@ changing the CPU to match another emulator.
 
 The same 715-frame sequence from the README was used for all three games.
 The numbers include every mismatched frame, even when the screens later
-agree. They are reproducible checkpoints, not compatibility scores.
+agree. They are reproducible checkpoints, not compatibility scores. mGBA
+blends at eight bits per channel, so some frames differ only by rounding.
 
-| Cartridge | First differing frame | Differing frames | Different pixels on last frame |
-|---|---:|---:|---:|
-| 2048-GBA | 243 | 465 | 4,228 |
-| Skyland | 16 | 280 | 27,155 |
-| Goodboy Galaxy demo | 17 | 440 | 256 |
+| Cartridge | First differing frame | Differing frames | Beyond rounding | Different pixels on last frame |
+|---|---:|---:|---:|---:|
+| 2048-GBA | 243 | 465 | 448 | 4,228 |
+| Skyland | 16 | 219 | 166 | 199 |
+| Goodboy Galaxy demo | 17 | 440 | 409 | 256 |
 
 ## Save states
 
@@ -199,15 +215,13 @@ gamepad has been tested, alone or as a pair, including its reported name for a c
 2. Complete a battle and verify an isolated battery save round trip in
    The Third Age. Keep
    ROMs, personal saves and external reference binaries outside source control.
-3. Extend bitmap sprite composition and affine mosaic. Add tests for windows
-   crossing the screen edges and multiple overlapping translucent objects.
-4. Compare the square, wave and noise channels with a reference recording.
+3. Compare the square, wave and noise channels with a reference recording.
    They have synthetic register tests only. In 50-second runs of the sound
    queue with the frame rate up to 0.2% off, 17 to 56 ms of sound waited and
    none ran out. The delay inside the sound device and a sustained session in
    the player are still unmeasured. Verify the same input replay
    yields identical game state with host audio enabled or muted.
-5. Exercise EEPROM with a real game, interrupted saves, focus changes and
+4. Exercise EEPROM with a real game, interrupted saves, focus changes and
    sustained play. Profile before further optimization. A 715-frame headless
    2048 replay on the development Mac took about 1.19 seconds after adding
    scanline rendering. Reusing the scanline buffer cut measured allocations

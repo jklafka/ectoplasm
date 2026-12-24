@@ -284,9 +284,10 @@ cmake --build target/ref --target mgba_libretro
   > target/mismatch.ppm 2> target/compare.log
 ```
 
-A match returns zero and leaves the image empty. A difference returns one
-and writes the first differing frame as three panels showing Blood, mGBA and
-the changed pixels in red. The log gives a one-based frame number, zero-based
+A match returns zero and leaves the image empty. A difference returns one.
+mGBA blends colors at eight bits, so results can be one step off. The first
+frame with a larger difference is written as three panels showing Blood, mGBA
+and the changed pixels in red, and `beyond_rounding` counts such frames. The log gives a one-based frame number, zero-based
 coordinates, the two colors, the Blood CPU trace and total differing frames.
 Execution failures also return one. Invalid arguments or library errors return
 two. Use the log to distinguish failures. This is a video comparison. It does
@@ -308,6 +309,6 @@ macOS player queues the stream through Core Audio and changes speed by at most
 half a percent to keep the queue level steady. Mute affects only playback.
 Headless diagnostics include stereo sample count and peak.
 
-Tiled modes support windows, color effects and mosaic on regular backgrounds
-and sprites. Bitmap composition, affine effects, some BIOS calls and peripherals
-are incomplete. See the [test results and roadmap](ROADMAP.md).
+All six picture modes support sprites, windows, color effects, mosaic and
+scaling. The BIOS calls for music and multiplayer are missing. Most games carry
+their own music code. See the [test results and roadmap](ROADMAP.md).
