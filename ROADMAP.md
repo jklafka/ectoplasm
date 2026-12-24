@@ -110,7 +110,7 @@ screenshots but use the same display table as demos that match.
 | Cartridge | Observed result |
 |---|---|
 | Built-in demo and paddle | Original image unchanged. Movement, serve, hit, miss, reset and frame stepping pass. |
-| The Lord of the Rings: The Third Age (B3AE, revision 00) | Reached the first Basic Tutorial battle and selected Isildur. The game prompted for a movement destination. Later battles and EEPROM restoration remain unverified. |
+| The Lord of the Rings: The Third Age (B3AE, revision 00) | Won the Basic Tutorial battle with melee and ranged attacks and an enemy turn, then saved. A fresh machine given the 8 KiB EEPROM contents listed the saved game and loaded it into the War Room. Later battles remain unverified. |
 | [2048-GBA](https://basil-termini.itch.io/2048-advance), revision 02 | The short replay reaches score 12 and the longer replay 176. After saving with Start, a fresh machine restored the board with all 38,400 pixels matching. |
 | [Skyland](https://github.com/evanbowman/skyland-gba/releases/tag/2022.1.7.0), 2022.1.7.0 | Menu rendered and responded to navigation. Gameplay and saves remain unverified. |
 | [Goodboy Galaxy demo](https://goodboygalaxy.itch.io/goodboy-galaxy-demo), English Chapter Zero | Advanced through dialogue and moved right from the starting ship onto the platform section. The full game remains untested. |
@@ -118,7 +118,7 @@ screenshots but use the same display table as demos that match.
 The external [GBA tests](https://github.com/jsmolka/gba-tests/tree/a7113b67e63f83a9b321696ddd7042ccfad6c881)
 for ARM, Thumb, SRAM, Flash64 and Flash128 each rendered the passing message
 after 84,268,800 clocks. The five PPMs matched byte for byte. EEPROM has a
-synthetic serial transfer test only. The later `unsafe` and `save/none` ROMs
+synthetic serial transfer test and the Third Age save above. The later `unsafe` and `save/none` ROMs
 pass as well. `nes` runs but reports a failure on test 1.
 
 The picture code was compared with mGBA on random scenes: every layer, sprite,
@@ -168,6 +168,31 @@ suspended the game midway through the first turn.
 The whole sequence spans 3,374 frames. Against mGBA 543 frames differ, 22 of
 them by more than rounding, and the final frame is identical.
 
+This longer session has one more Start press before the battle. It wins the
+battle and saves:
+
+```sh
+./target/ectoplasm --replay third_age.gba \
+  240:- 4:j 180:- 4:t 120:- 4:j 90:- 4:t 120:- 4:t 120:- 4:t 120:- 4:t 120:- \
+  4:t 120:- 4:t 120:- 4:t 120:- 4:j 90:- 4:j 90:- 4:j 120:- 4:j 90:- 4:j \
+  120:- 4:j 150:- 4:j 120:- 4:j 60:- 4:j 60:- 4:j 60:- 4:j 60:- 4:j 60:- \
+  120:- 4:j 50:- 4:j 50:- 4:j 50:- 240:- 4:j 60:- 4:d 30:- 24:w 30:- 4:j \
+  60:- 4:s 20:- 4:s 30:- 4:j 60:- 4:j 60:- 4:j 90:- 4:j 60:- 8:w 30:- 8:w \
+  30:- 8:w 30:- 4:j 180:- 4:j 90:- 4:j 90:- 4:j 90:- 4:j 90:- 4:j 90:- 4:j \
+  90:- 8:d 30:- 8:s 30:- 8:s 30:- 8:s 30:- 8:s 30:- 4:j 90:- 4:j 90:- 8:w \
+  30:- 8:w 30:- 8:w 30:- 8:w 30:- 8:w 30:- 8:a 30:- 4:j 120:- 4:j 120:- 4:j \
+  120:- 4:j 120:- 4:j 120:- 4:j 120:- 4:j 120:- 4:j 120:- 4:j 120:- 4:j \
+  120:- 4:j 120:- 4:j 120:- 4:j 120:- 4:j 90:- 4:j 90:- 8:w 40:- 4:j 120:- \
+  4:j 120:- 4:j 120:- 4:j 120:- 4:j 120:- 4:j 120:- \
+  > victory.ppm
+```
+
+It spans 7,780 frames. Against mGBA 4,256 frames differ, 3,638 of them by
+more than rounding. The final frame is identical. The steady differences start
+with the battle near frame 2,600. Most sampled frames there differ in no
+pixels or a few hundred. An animation running one frame apart would look like
+this, but the cause is not confirmed.
+
 ## Differential results
 
 Using the [documented reference build](README.md#compare-with-mgba), 25
@@ -202,8 +227,8 @@ estimate. None has been checked on hardware.
 
 Six Skyland checkpoints between frames 37 and 700 were saved and loaded into a
 fresh machine. The next 60 frames matched the original in sound, and the whole
-hardware state matched at the end. Flash and EEPROM games have only synthetic
-coverage.
+hardware state matched at the end. Save states of Flash and EEPROM games
+have only synthetic coverage.
 
 ## Rewind cost
 
@@ -220,16 +245,15 @@ gamepad has been tested, alone or as a pair, including its reported name for a c
 1. Check timing against captured hardware behavior, especially interrupt
    arrival, BIOS calls and the timing of DMA writes. Find the cause of the
    remaining Skyland differences, about 110 pixels in most frames after the menu.
-2. Complete a battle and verify an isolated battery save round trip in
-   The Third Age. Keep
-   ROMs, personal saves and external reference binaries outside source control.
+2. Play later battles in The Third Age and find why its battle animations
+   drift from the reference. Keep ROMs, personal saves and external reference binaries outside source control.
 3. Compare the square, wave and noise channels with a reference recording.
    They have synthetic register tests only. In 50-second runs of the sound
    queue with the frame rate up to 0.2% off, 17 to 56 ms of sound waited and
    none ran out. The delay inside the sound device and a sustained session in
    the player are still unmeasured. Verify the same input replay
    yields identical game state with host audio enabled or muted.
-4. Exercise EEPROM with a real game, interrupted saves, focus changes and
+4. Exercise interrupted saves, focus changes and
    sustained play. Profile before further optimization. The 715-frame headless
    2048 replay takes about 0.44 seconds on the development Mac. 3,000 frames
    of The Third Age take 2.8.
