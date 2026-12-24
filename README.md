@@ -5,8 +5,8 @@
 >
 > — H. P. Lovecraft, [*The Nameless City*](https://www.hplovecraft.com/writings/texts/fiction/nc.aspx)
 
-A Game Boy Advance and NES emulator for macOS written in [Blood](https://github.com/anomalyco/blood).
-Play the built-in paddle game or load an external `.gba` or `.nes` file. No external ROMs or BIOS files are included.
+A Game Boy Advance, NES and Super Nintendo emulator for macOS written in [Blood](https://github.com/anomalyco/blood).
+Play the built-in paddle game or load an external `.gba`, `.nes` or `.sfc` file. No external ROMs or BIOS files are included.
 
 The [cartridge](src/paddle.blood) contains
 original ARM instructions for input, movement, collisions and drawing. The
@@ -40,7 +40,8 @@ controls. The emulator maps the full keypad for other cartridges.
 | L / R | U / I |
 | Start / Select | Return / Shift |
 
-NES cartridges use the same keys without L and R. These are the defaults. See [Controls](#controls) to change them or use a gamepad.
+NES cartridges use the same keys without L and R. Super Nintendo cartridges
+also use H for X and L for Y. These are the defaults. See [Controls](#controls) to change them or use a gamepad.
 
 **M** toggles sound, **P** pauses or resumes, **N** advances a single paused frame, **R** resets
 and **Escape** closes the window. Switching away pauses execution and releases
@@ -81,7 +82,7 @@ the choices above it, so put it first.
 
 - **Actions:** `up down left right a b l r start select mute pause step reset quit
   save_state load_state undo_load previous_slot next_slot
-  fast_forward fast_forward_lock fast_forward_speed rewind`.
+  fast_forward fast_forward_lock fast_forward_speed rewind x y`.
 - **Keys:** any unshifted character, or `up down left right return tab space
   backspace escape shift control option` and `f1` to `f12`.
 - **Gamepad:** `pad.a b x y l1 r1 l2 r2 l3 r3 menu options up down left right`,
@@ -145,6 +146,22 @@ player names the board when it refuses another one. Battery saves, save states,
 fast forward and rewind work as they do for GBA games. `--probe` and
 `--diff-mgba` are for GBA only.
 
+## Super Nintendo cartridges
+
+```sh
+./target/ectoplasm --play "$HOME/Downloads/game.sfc"
+./target/ectoplasm --replay game.sfc 600:- 4:t 120:- > title.ppm
+```
+
+LoROM, HiROM and ExHiROM cartridges are recognized by their internal header,
+with or without the 512 bytes some copiers add. NTSC timing is always used.
+Cartridges with an extra processor, such as the Super FX, are refused with
+the name of the chip. In replays, `x` and `y` press X and Y.
+
+The picture is always 256×224. The high-resolution modes blend each pair of
+half-width pixels, interlaced pictures show one field at a time, and games
+that draw 239 lines show the middle 224.
+
 ## Save states
 
 | Action | Default key |
@@ -205,8 +222,8 @@ DMA channels and the last 16 instruction addresses with current memory values.
 ```
 
 Each replay token holds the named keys for the given number of frames.
-Use lowercase WASD, J/K and U/I, with `t` for Start, `h` for Select and
-`-` for no buttons. For example, `18:dj` holds Right and A together.
+Use lowercase WASD, J/K and U/I, with `t` for Start, `h` for Select, `x` and
+`y` for X and Y, and `-` for no buttons. For example, `18:dj` holds Right and A together.
 
 ## Compare with mGBA
 

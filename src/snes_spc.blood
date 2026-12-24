@@ -3,6 +3,7 @@ namespace ectoplasm
 // SPC700, the sound processor. Status bits in psw, from bit 0: carry, zero,
 // interrupt, half carry, break, direct page one, overflow, negative.
 
+@derive(Copy)
 priv struct Spc700 {
     priv a: u64
     priv x: u64

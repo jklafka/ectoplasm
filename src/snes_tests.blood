@@ -1,0 +1,188 @@
+namespace ectoplasm
+
+/// A 32 KiB cartridge. The program uploads a sound program, copies tiles and
+/// colors by DMA, then waits. The vertical blank handler counts frames in $10
+/// and saves the controller to battery memory.
+priv fn snes_cart() -> Vec<u8> {
+    let cart = zeros(32768)
+    let main: Vec<u64> = [
+        0x78, 0x18, 0xfb, 0xc2, 0x10, 0xa2, 0xff, 0x1f, 0x9a, 0xe2, 0x20,
+        // Wait for the sound unit, then send 8 bytes to $0200 and start them.
+        0xc2, 0x20, 0xa9, 0xaa, 0xbb, 0xcd, 0x40, 0x21, 0xd0, 0xfb, 0xa9, 0x00, 0x02, 0x8d, 0x42, 0x21, 0xe2, 0x20,
+        0xa9, 0x01, 0x8d, 0x41, 0x21, 0xa9, 0xcc, 0x8d, 0x40, 0x21, 0xcd, 0x40, 0x21, 0xd0, 0xfb,
+        0xa2, 0x00, 0x00,
+        0xbf, 0x00, 0x82, 0x00, 0x8d, 0x41, 0x21, 0x8a, 0x8d, 0x40, 0x21, 0xcd, 0x40, 0x21, 0xd0, 0xfb,
+        0xe8, 0xe0, 0x08, 0x00, 0xd0, 0xea,
+        0x9c, 0x41, 0x21, 0xa9, 0x0a, 0x8d, 0x40, 0x21, 0xcd, 0x40, 0x21, 0xd0, 0xfb,
+        // Color 1 is white. Tile data goes to word address 0 by DMA.
+        0xa9, 0x01, 0x8d, 0x21, 0x21, 0xa9, 0xff, 0x8d, 0x22, 0x21, 0xa9, 0x7f, 0x8d, 0x22, 0x21,
+        0xa9, 0x80, 0x8d, 0x15, 0x21, 0xa2, 0x00, 0x00, 0x8e, 0x16, 0x21,
+        0xa2, 0x01, 0x18, 0x8e, 0x00, 0x43, 0xa2, 0x00, 0x83, 0x8e, 0x02, 0x43, 0x9c, 0x04, 0x43,
+        0xa2, 0x10, 0x00, 0x8e, 0x05, 0x43, 0xa9, 0x01, 0x8d, 0x0b, 0x42,
+        // Mode 0, map at word address $1000, background 1, full brightness.
+        0xa9, 0x10, 0x8d, 0x07, 0x21, 0xa9, 0x01, 0x8d, 0x2c, 0x21, 0xa9, 0x0f, 0x8d, 0x00, 0x21,
+        0xa9, 0x81, 0x8d, 0x00, 0x42, 0xcb, 0x80, 0xfd,
+    ]
+    let blank: Vec<u64> = [
+        0xad, 0x10, 0x42, 0xe6, 0x10, 0xad, 0x12, 0x42, 0x4a, 0xb0, 0xfa,
+        0xad, 0x18, 0x42, 0x8f, 0x00, 0x00, 0x70, 0xad, 0x19, 0x42, 0x8f, 0x01, 0x00, 0x70, 0x40,
+    ]
+    // MOV $F4,#$55 then a loop: INC $20, BRA back.
+    let sound: [u64; 8] = [0x8f, 0x55, 0xf4, 0xab, 0x20, 0x2f, 0xfc, 0x00]
+    for i in 0..main.len() { cart[i] = main[i].to_u8() }
+    for i in 0..blank.len() { cart[0x180 + i] = blank[i].to_u8() }
+    for i in 0..8 {
+        cart[0x200 + i] = sound[i].to_u8()
+        cart[0x300 + i * 2] = 0xf0
+    }
+    let name = "ECTOPLASM TEST       "
+    for i in 0..21 { cart[0x7fc0 + i] = name.byte(i) }
+    let header: [u64; 11] = [0x20, 0x02, 5, 1, 1, 0, 0, 0xff, 0xff, 0, 0]
+    for i in 0..11 { cart[0x7fd5 + i] = header[i].to_u8() }
+    cart[0x7fea] = 0x80
+    cart[0x7feb] = 0x81
+    cart[0x7ffd] = 0x80
+    cart
+}
+
+test "SNES cartridges are recognized by their header" {
+    let cart = snes_cart()
+    assert snes_header(cart) == 0x7fc0 && snes_problem(cart) == ""
+    assert !is_snes(paddle()) && !is_snes(demo()) && !is_snes(nes_cart(0, 2)) && !is_snes(zeros(0x20000))
+    let copied = zeros(512)
+    for i in 0..cart.len() { copied.push(cart[i]) }
+    assert snes_header(copied) == 0x81c0
+    cart[0x7fd6] = 0x13
+    assert snes_problem(cart) == "This cartridge uses the Super FX chip, which is not supported yet."
+}
+
+test "SNES program uploads sound code, draws by DMA and saves the controller" {
+    let s = snes_boot(snes_cart())
+    for _ in 0..12 { assert snes_frame(mut s, 0) }
+    let before = s.bus.ram[16].to_u64()
+    // B, Start, Up and X.
+    for _ in 0..10 { assert snes_frame(mut s, 2 | 8 | 64 | 1024) }
+    assert s.bus.ram[16].to_u64() == before + 10
+    assert s.bus.save_data[0] == 0x40 && s.bus.save_data[1] == 0x98 && s.bus.dirty
+    assert s.bus.sound.to_cpu[0] == 0x55 && s.bus.sound.ram[0x200] == 0x8f
+    for y in 0..224 {
+        for x in 0..256 { assert s.bus.video.screen[y * 256 + x] == (if x % 8 < 4 { 32767 } else { 0 }) }
+    }
+    // One frame is 1/60 of a second of sound.
+    assert s.bus.sound.pcm.len() / 2 > 540 && s.bus.sound.pcm.len() / 2 < 550
+}
+
+test "SNES states resume identically and are refused by other consoles" {
+    let cart = snes_cart()
+    let s = snes_boot(cart)
+    for i in 0..20 { assert snes_frame(mut s, i % 7) }
+    let file = save_state(mut s, TEST_ROM)
+    let other = snes_boot(cart)
+    assert load_state(mut other, TEST_ROM, file) == ""
+    for i in 0..30 {
+        assert snes_frame(mut s, i % 11)
+        assert snes_frame(mut other, i % 11)
+    }
+    let a = freeze(mut s)
+    let b = freeze(mut other)
+    assert a == b
+    let n = nes_boot(nes_cart(0, 1))
+    assert load_state(mut n, TEST_ROM, file) == "made by another version"
+}
+
+test "SNES ROM sizes that are not a power of two repeat their last part" {
+    assert rom_place(0x180000, 0x180000) == 0x100000
+    assert rom_place(0x17ffff, 0x180000) == 0x17ffff
+    assert rom_place(0x3fffff, 0x100000) == 0xfffff
+    let pages = map_pages(0x100000, 0x2000, 0xffc0)
+    assert pages[0xc0 * 8] == PAGE_ROM && pages[0x00 * 8 + 4] == PAGE_ROM | 0x8000
+    assert pages[0x30 * 8 + 3] & 7 == PAGE_SAVE && pages[0x7e * 8] == PAGE_RAM
+}
+
+priv fn flat816(code: Vec<u64>) -> Snes {
+    let cart = zeros(32768)
+    for i in 0..code.len() { cart[i] = code[i].to_u8() }
+    cart[0x7ffd] = 0x80
+    cart[0x7fd5] = 0x20
+    cart[0x7fdc] = 0xff
+    cart[0x7fdd] = 0xff
+    snes_boot(cart)
+}
+
+test "65C816 decimal arithmetic, widths and block moves" {
+    // CLC XCE REP #$30 SED LDA #$1999 CLC ADC #$0001 STA $00 CLD
+    let s = flat816([0x18, 0xfb, 0xc2, 0x30, 0xf8, 0xa9, 0x99, 0x19, 0x18, 0x69, 0x01, 0x00, 0x85, 0x00, 0xd8,
+        // LDX #$0000 LDY #$0010 LDA #$0001 MVN $7E,$7E
+        0xa2, 0x00, 0x00, 0xa0, 0x10, 0x00, 0xa9, 0x01, 0x00, 0x54, 0x7e, 0x7e, 0xdb])
+    for _ in 0..15 { step816(mut s.cpu, mut s.bus) }
+    assert s.bus.ram[0] == 0 && s.bus.ram[1] == 0x20
+    assert s.bus.ram[16] == 0 && s.bus.ram[17] == 0x20
+    assert s.cpu.a == 0xffff && s.cpu.x == 2 && s.cpu.y == 0x12 && s.cpu.db == 0x7e && s.cpu.stopped
+}
+
+test "SPC700 multiplies, divides and adjusts decimals" {
+    let sound = new_snes_sound()
+    // MOV A,#$19 CLRC ADC A,#$28 DAA A MOV Y,#$0C MUL YA MOV X,#$07 DIV YA,X
+    let code: [u64; 13] = [0xe8, 0x19, 0x60, 0x88, 0x28, 0xdf, 0x8d, 0x0c, 0xcf, 0xcd, 0x07, 0x9e, 0xff]
+    for i in 0..13 { sound.ram[512 + i] = code[i].to_u8() }
+    let c = new_spc()
+    c.pc = 512
+    for _ in 0..4 { spc_step(mut c, mut sound) }
+    assert c.a == 0x47
+    for _ in 0..2 { spc_step(mut c, mut sound) }
+    assert c.a | (c.y << 8) == 0x47 * 12
+    for _ in 0..2 { spc_step(mut c, mut sound) }
+    assert c.a == 0x47 * 12 / 7 && c.y == 0x47 * 12 % 7
+}
+
+test "SNES color math, windows and sprite order" {
+    let v = new_snes_video()
+    assert combine(0x7fff, 0x0421, false, false) == 0x7fff
+    assert combine(0x0421, 0x7fff, true, false) == 0
+    assert combine(0x001f, 0x001f, false, true) == 0x001f
+    video_write(mut v, 0, 15)
+    video_write(mut v, 1, 0)
+    video_write(mut v, 0x2c, 16)
+    // Tile 0 is solid color 1. Sprite palettes 0 and 1 are red and green.
+    for i in 0..8 { v.vram[i * 2] = 255 }
+    v.colors[129] = 31
+    v.colors[145] = 31 << 5
+    for i in 0..128 { v.oam[i * 4 + 1] = 240 }
+    let sprites: [u64; 8] = [10, 0, 0, 0, 14, 0, 0, 2]
+    for i in 0..8 { v.oam[i] = sprites[i].to_u8() }
+    draw_line(mut v, 1)
+    assert v.drawing[10] == 31 && v.drawing[17] == 31 && v.drawing[18] == 31 << 5 && v.drawing[22] == 0
+    // Hide sprites from 12 to 15 on the main screen.
+    video_write(mut v, 0x25, 2)
+    video_write(mut v, 0x26, 12)
+    video_write(mut v, 0x27, 15)
+    video_write(mut v, 0x2e, 16)
+    draw_line(mut v, 1)
+    assert v.drawing[11] == 31 && v.drawing[12] == 0 && v.drawing[15] == 0 && v.drawing[16] == 31
+}
+
+test "SNES samples decode, interpolate and follow their envelope" {
+    let s = new_snes_sound()
+    assert s.gauss[0] == 0 && s.gauss[511] == 1305 && s.gauss[256] == 1305 - s.gauss[511] + s.gauss[256]
+    for i in 0..128 { assert s.gauss[i] + s.gauss[i + 256] + s.gauss[511 - i] + s.gauss[255 - i] >= 2046 }
+    // One looping block that holds a constant level, at 32 kHz.
+    s.ram[0x100] = 0
+    s.ram[0x101] = 2
+    s.ram[0x102] = 0
+    s.ram[0x103] = 2
+    s.ram[0x200] = 0xb3
+    for i in 1..9 { s.ram[0x200 + i] = 0x77 }
+    let setup: [u64; 20] = [0x5d, 1, 0x6c, 0x20, 0x0c, 127, 0x1c, 127, 0, 127, 1, 64, 3, 16, 5, 0, 7, 0x7f, 0x4c, 1]
+    for i in 0..10 {
+        s.reg = setup[i * 2]
+        voice_write(mut s, setup[i * 2 + 1])
+    }
+    for _ in 0..200 { sound_sample(mut s) }
+    let left = s.before[0]
+    assert left > 12000 && left < 15000 && (s.before[1] * 2 - left).abs() < 300
+    assert s.regs[0x7c] == 1 && s.regs[8] == 0x7f
+    s.reg = 0x5c
+    voice_write(mut s, 1)
+    for _ in 0..300 { sound_sample(mut s) }
+    assert s.before[0] == 0
+}

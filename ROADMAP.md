@@ -13,8 +13,8 @@ and rewind are shared.
 |---|---|
 | Game Boy Advance | Playable. See the checkpoints below. |
 | NES (NTSC) | Playable. Boards 0–4, 7, 9–11, 34, 66 and 71. |
-| SNES | Next. |
-| Game Boy and Game Boy Color | After SNES. The tone channels can be shared. |
+| SNES (NTSC) | Playable without extra cartridge processors. |
+| Game Boy and Game Boy Color | Next. The tone channels can be shared. |
 
 ### NES results
 
@@ -41,6 +41,35 @@ shooting and enemies work. The replay starts with
 - Mega Man 2 is the only commercial game tested, headless. Sound has been
   measured, not compared with a recording.
 - No battery save has been checked with a real NES game.
+
+### SNES results
+
+The 65C816 matches the public
+[per-instruction vectors](https://github.com/SingleStepTests/65816) for up to
+150 cases of each opcode in both modes, 76,203 in all, including cycle counts.
+The block moves, WAI and STP are only partly checked by them. The SPC700
+matches [its vectors](https://github.com/SingleStepTests/spc700) for 38,400
+cases, apart from the cycle counts of SLEEP and STOP.
+
+Of the [PeterLemon test ROMs](https://github.com/PeterLemon/SNES), all CPU,
+SPC700 and bank tests report PASS except `CPUMSC`, which stops the processor
+on purpose. After 200 frames, 50 screens match the author's screenshots
+exactly, and `MosaicMode3` does with L held. The others are animated, scrolled
+by hand or 512 pixels wide.
+
+| Cartridge | Observed result, headless |
+|---|---|
+| Mega Man X (USA, revision 1) | Plays the first stage. Running, jumping, charged shots, enemies and damage work. Start with `500:- 4:t 120:- 4:t 120:- 4:t 150:- 4:t 1000:-`. |
+| Super Castlevania IV (USA) | Enters a name and reaches block 1-1. Start with `600:- 4:t 120:- 4:t 200:- 4:j 30:- 4:t 60:- 4:t 1500:-`. |
+
+### SNES follow-ups
+
+- Extra processors: DSP-1, Super FX, SA-1, CX4 and others are refused.
+- Lines are drawn in one step, so register changes in the middle of a line
+  are missed. Video memory can be written at times the hardware forbids.
+- PAL timing, the second controller, the mouse and the Super Scope are missing.
+- Sound has been measured with synthetic samples and heard to be present, not
+  compared with a recording. No battery save has been checked with a real game.
 
 ## Verified checkpoints
 

@@ -184,7 +184,7 @@ priv fn snes_boot(cart: Vec<u8>) -> Snes {
     let shift = std.num.min(cart[at + 0x18].to_u64(), 7)
     let save: u64 = if shift == 0 || kind == 0 { 0 } else { 1024 << shift }
     let ram = zeros(0x20000)
-    for i in 0..ram.len() { ram[i] = 0x55 }
+    for byte in mut ram { byte = 0x55 }
     let bus = SnesBus {
         pages: map_pages(rom.len(), save, at - start), rom: rom, ram: ram, save_data: zeros(save),
         has_battery: save > 0 && (kind == 2 || kind == 5 || kind == 6), dirty: false,
