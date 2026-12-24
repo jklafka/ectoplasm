@@ -187,6 +187,7 @@ impl Console for Snes {
     fn clock_rate() -> u64 { 21477272 }
     fn width() -> u64 { 256 }
     fn height() -> u64 { 224 }
+    fn television() -> bool { true }
     fn picture(c: Snes) -> view Vec<u16> { c.bus.video.screen }
     fn sound(c: Snes) -> view Vec<i16> { c.bus.sound.pcm }
     fn heard(c: Snes) -> bool { c.bus.sound.heard }

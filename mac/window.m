@@ -7,23 +7,89 @@ static NSWindow *window;
 static CALayer *screenLayer;
 static double deadline, frameTime;
 static size_t pictureWidth, pictureHeight;
+static bool narrowPixels; // The console was made for a television.
+static NSString *chosen;  // A cartridge picked from the menu or Finder.
+static NSString *const shapeSetting = @"TelevisionShape";
 
-uint64_t gba_window_open(uint64_t width, uint64_t height, uint64_t clocks, uint64_t rate) {
+// Televisions stretched each dot of these consoles to 8:7.
+static CGFloat pixelWidth(void) {
+    return narrowPixels && [NSUserDefaults.standardUserDefaults boolForKey:shapeSetting] ? 8.0 / 7 : 1;
+}
+
+@interface PlayerMenu : NSObject <NSApplicationDelegate, NSMenuItemValidation>
+@end
+
+@implementation PlayerMenu
+- (void)openCartridge:(id)sender {
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    panel.message = @"Choose a .gba, .nes or .sfc cartridge file.";
+    if ([panel runModal] == NSModalResponseOK) chosen = panel.URL.path;
+}
+- (void)toggleShape:(id)sender {
+    NSUserDefaults *settings = NSUserDefaults.standardUserDefaults;
+    [settings setBool:![settings boolForKey:shapeSetting] forKey:shapeSetting];
+}
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.action != @selector(toggleShape:)) return YES;
+    item.state = [NSUserDefaults.standardUserDefaults boolForKey:shapeSetting];
+    return narrowPixels;
+}
+- (BOOL)application:(NSApplication *)app openFile:(NSString *)path {
+    chosen = path;
+    return YES;
+}
+// The player saves its state first, then exits on its own.
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
+    if (!window) return NSTerminateNow;
+    [window close];
+    return NSTerminateCancel;
+}
+@end
+
+static PlayerMenu *menu;
+
+static NSMenuItem *submenu(NSString *title) {
+    NSMenuItem *item = [NSMenuItem new];
+    item.submenu = [[NSMenu alloc] initWithTitle:title];
+    [NSApp.mainMenu addItem:item];
+    return item;
+}
+
+static void startApplication(void) {
+    if (menu) return;
+    [NSApplication sharedApplication];
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+    [NSUserDefaults.standardUserDefaults registerDefaults:@{shapeSetting: @YES}];
+    menu = [PlayerMenu new];
+    NSApp.delegate = menu;
+    NSApp.mainMenu = [NSMenu new];
+    [submenu(@"Ectoplasm").submenu addItemWithTitle:@"Quit Ectoplasm" action:@selector(terminate:) keyEquivalent:@"q"];
+    NSMenu *file = submenu(@"File").submenu;
+    [file addItemWithTitle:@"Open…" action:@selector(openCartridge:) keyEquivalent:@"o"].target = menu;
+    [file addItemWithTitle:@"Close" action:@selector(performClose:) keyEquivalent:@"w"];
+    NSMenu *view = submenu(@"View").submenu;
+    [view addItemWithTitle:@"Television Pixel Shape" action:@selector(toggleShape:) keyEquivalent:@""].target = menu;
+    [view addItemWithTitle:@"Enter Full Screen" action:@selector(toggleFullScreen:) keyEquivalent:@"f"]
+        .keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagControl;
+    [NSApp finishLaunching];
+}
+
+uint64_t gba_window_open(uint64_t width, uint64_t height, uint64_t clocks, uint64_t rate, uint64_t television) {
     pictureWidth = width;
     pictureHeight = height;
     frameTime = (double)clocks / rate;
+    narrowPixels = television;
     CGFloat zoom = height > 200 ? 3 : 4;
     @autoreleasepool {
-        [NSApplication sharedApplication];
-        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
-        [NSApp finishLaunching];
-        window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, width * zoom, height * zoom)
+        startApplication();
+        window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, ceil(width * pixelWidth()) * zoom, height * zoom)
             styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                       NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
             backing:NSBackingStoreBuffered defer:NO];
         if (!window) return 0;
         window.releasedWhenClosed = NO;
         window.contentMinSize = NSMakeSize(width, height);
+        window.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
         window.contentView.wantsLayer = YES;
         window.contentView.layer.backgroundColor = NSColor.darkGrayColor.CGColor;
         screenLayer = [CALayer layer];
@@ -39,6 +105,7 @@ uint64_t gba_window_open(uint64_t width, uint64_t height, uint64_t clocks, uint6
 }
 
 // Bit 0 asks the player to quit. Bit 1 reports that the window lost focus.
+// Bit 2 reports that another cartridge was chosen.
 uint64_t gba_window_poll(void) {
     @autoreleasepool {
         // Pump events while waiting for the next frame. Keep very short taps.
@@ -51,15 +118,20 @@ uint64_t gba_window_poll(void) {
             NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny
                 untilDate:until inMode:NSDefaultRunLoopMode dequeue:YES];
             if (!event) break;
-            if (event.type == NSEventTypeKeyDown || event.type == NSEventTypeKeyUp) {
-                if (input_key(event)) return 1;
+            bool command = event.type == NSEventTypeKeyDown && (event.modifierFlags & NSEventModifierFlagCommand);
+            if (command && [NSApp.mainMenu performKeyEquivalent:event]) {
+                if (chosen) break;
+            } else if (event.type == NSEventTypeKeyDown || event.type == NSEventTypeKeyUp) {
+                input_key(event);
             } else {
                 [NSApp sendEvent:event];
             }
             if (!window.keyWindow) input_clear();
+            if (chosen) break;
             if (CACurrentMediaTime() >= deadline) break;
         }
         [NSApp updateWindows];
+        if (chosen) return 4;
         if (!window.visible && !window.miniaturized) return 1;
         if (!window.keyWindow || !NSApp.active) {
             input_clear();
@@ -67,6 +139,27 @@ uint64_t gba_window_poll(void) {
         }
         input_end();
         return 0;
+    }
+}
+
+// Copy the chosen cartridge's path and forget it. Zero means none, or too long.
+uint64_t gba_window_chosen(uint8_t *out, size_t capacity) {
+    @autoreleasepool {
+        NSData *path = [chosen dataUsingEncoding:NSUTF8StringEncoding];
+        chosen = nil;
+        if (path.length > capacity) return 0;
+        [path getBytes:out length:path.length];
+        return path.length;
+    }
+}
+
+void gba_window_tell(const uint8_t *text, size_t length) {
+    @autoreleasepool {
+        startApplication();
+        NSAlert *alert = [NSAlert new];
+        alert.messageText = @"This cartridge cannot be played.";
+        alert.informativeText = [[NSString alloc] initWithBytes:text length:length encoding:NSUTF8StringEncoding] ?: @"";
+        [alert runModal];
     }
 }
 
@@ -89,11 +182,13 @@ void gba_window_present(const uint8_t *pixels, size_t length) {
         CGImageRef image = CGImageCreate(pictureWidth, pictureHeight, 8, 32, pictureWidth * 4, rgb,
             (CGBitmapInfo)kCGImageAlphaNoneSkipLast, data, NULL, false, kCGRenderingIntentDefault);
         CGSize size = window.contentView.bounds.size;
-        CGFloat scale = MAX(1, floor(MIN(size.width / pictureWidth, size.height / pictureHeight)));
+        CGFloat shape = pixelWidth();
+        CGFloat scale = MAX(1, floor(MIN(size.width / (pictureWidth * shape), size.height / pictureHeight)));
+        CGFloat across = round(pictureWidth * shape * scale);
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
-        screenLayer.frame = CGRectMake(floor((size.width - pictureWidth * scale) / 2),
-            floor((size.height - pictureHeight * scale) / 2), pictureWidth * scale, pictureHeight * scale);
+        screenLayer.frame = CGRectMake(floor((size.width - across) / 2),
+            floor((size.height - pictureHeight * scale) / 2), across, pictureHeight * scale);
         screenLayer.contents = (__bridge id)image;
         [CATransaction commit];
         CGImageRelease(image);

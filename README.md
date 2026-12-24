@@ -45,13 +45,23 @@ also use H for X and L for Y. These are the defaults. See [Controls](#controls) 
 
 **M** toggles sound, **P** pauses or resumes, **N** advances a single paused frame, **R** resets
 and **Escape** closes the window. Switching away pauses execution and releases
-all buttons. Resize the window for integer scaling.
+all buttons. Resize the window for integer scaling, or press Control-Command-F for full screen.
+**Command-O** opens another cartridge after saving the current game's state.
+**View > Television Pixel Shape** shows NES and Super Nintendo games slightly
+wider, as a television did. It is on at first.
 
 To run the same game from a file, export the cartridge and supply its path.
 
 ```sh
 ./target/ectoplasm --paddle-rom > target/paddle.gba
 ./target/ectoplasm --play target/paddle.gba
+```
+
+To get an application you can keep in the Dock and open cartridges with from
+Finder, build `target/Ectoplasm.app`. It is signed for your own Mac only.
+
+```sh
+sh mac/bundle.sh
 ```
 
 ## Controls
@@ -92,7 +102,7 @@ Listing a key replaces an action's keys and keeps its gamepad buttons, and the
 reverse. Use `none` to clear both. Lines under a `[controller name]` apply only
 while that gamepad is the one used most recently. Comments start with `#` on
 their own line. The player refuses to start if a name is unknown or one input
-is bound to two actions. Command-Q and Command-W always close the player.
+is bound to two actions. Shortcuts with Command always belong to the menu.
 
 Gamepads use Apple's GameController framework. By default A, B, L1, R1, Menu
 and Options act as A, B, L, R, Start and Select. Replay letters never change.

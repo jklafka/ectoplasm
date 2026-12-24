@@ -19,6 +19,8 @@ priv trait Console {
     fn clock_rate() -> u64
     fn width() -> u64
     fn height() -> u64
+    /// Whether pixels were meant to be shown slightly wide, at 8:7.
+    fn television() -> bool
     fn picture(c: Self) -> view Vec<u16>
     fn sound(c: Self) -> view Vec<i16>
     /// Whether the game has produced any sound yet.
@@ -43,6 +45,7 @@ impl Console for Machine {
     fn clock_rate() -> u64 { 16777216 }
     fn width() -> u64 { 240 }
     fn height() -> u64 { 160 }
+    fn television() -> bool { false }
     fn picture(c: Machine) -> view Vec<u16> { c.screen }
     fn sound(c: Machine) -> view Vec<i16> { c.sound.pcm }
     fn heard(c: Machine) -> bool { c.sound.peak > 0 }

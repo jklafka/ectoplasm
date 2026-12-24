@@ -1,10 +1,12 @@
 namespace ectoplasm
 
 priv extern service Window {
-    fn open(width: u64, height: u64, clocks: u64, rate: u64) -> u64 = "gba_window_open"
+    fn open(width: u64, height: u64, clocks: u64, rate: u64, television: u64) -> u64 = "gba_window_open"
     fn poll() -> u64 = "gba_window_poll"
     fn inputs(bank: u64) -> u64 = "gba_input_bank"
     fn controller(mut name: [u8]) -> u64 = "gba_input_controller"
+    fn chosen(mut path: [u8]) -> u64 = "gba_window_chosen"
+    fn tell(text: [u8]) = "gba_window_tell"
     fn title(text: [u8]) = "gba_window_title"
     fn has_time() -> u64 = "gba_window_has_time"
     fn present(pixels: [u8]) = "gba_window_present"
@@ -12,6 +14,9 @@ priv extern service Window {
     fn audio(samples: [i16]) -> u64 = "gba_window_audio"
     fn stop_audio() = "gba_window_stop_audio"
 }
+
+/// The player ended because another cartridge was chosen from the menu.
+priv const OPEN_ANOTHER: u8 = 254
 
 @derive(Copy)
 priv struct Controls {
@@ -42,7 +47,7 @@ priv fn update<C: Console>(mut m: C, mut controls: Controls, keys: u64, cart: Ve
 priv fn pad_bits(keys: u64) -> u64 { (keys & 1023) | (((keys >> 24) & 3) << 10) }
 
 priv fn player<C: Console>(cart: Vec<u8>, rom_path: str, config: str, history: u64) -> u8 needs { Window, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
-    if Window.open(C.width(), C.height(), C.frame_clocks(), C.clock_rate()) == 0 { return 1 }
+    if Window.open(C.width(), C.height(), C.frame_clocks(), C.clock_rate(), if C.television() { 1 } else { 0 }) == 0 { return 1 }
     defer Window.close()
     defer Window.stop_audio()
     let muted = false
@@ -63,9 +68,13 @@ priv fn player<C: Console>(cart: Vec<u8>, rom_path: str, config: str, history: u
     let rewind = new_rewind(history)
     let pace = Pace { locked: false, speed: 1 }
     let turn: u64 = 0
+    let another = false
     while true {
         let status = Window.poll()
-        if (status & 1) != 0 { break }
+        if (status & 5) != 0 {
+            another = (status & 4) != 0
+            break
+        }
         let connected = controller_name()
         if connected != gamepad {
             gamepad = connected
@@ -140,6 +149,53 @@ priv fn player<C: Console>(cart: Vec<u8>, rom_path: str, config: str, history: u
     // Rewinding leaves the older battery save unwritten until play resumes.
     flush_save_data(mut m, save_path)?
     if !auto_save(mut m, slots) { std.sys.Stdio.eprintln("Could not write the automatic save state.") }
+    if another { OPEN_ANOTHER } else { 0 }
+}
+
+priv fn chosen_path() -> str needs { Window } {
+    provide { std.mem.Arena } {
+        let bytes: [u8] = std.slice.new(4096, 0)
+        let count = Window.chosen(mut bytes)
+        std.text.from_utf8_slice(bytes[0..count]) ?? ""
+    }
+}
+
+/// An empty result means some console can play the cartridge.
+priv fn cart_problem(cart: Vec<u8>) -> str {
+    if cart.len() < 4 || cart.len() > 0x2000000 { return "Expected a 4-byte to 32 MiB ROM." }
+    if is_nes(cart) { return nes_problem(cart) }
+    if is_snes(cart) { return snes_problem(cart) }
+    ""
+}
+
+/// Play cartridges until the window closes. An empty path is the built-in game.
+priv fn play_all(first: str, config: str, history: u64) -> u8 needs { Window, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let path = first.clone()
+    let cart = if path.is_empty() { paddle() } else { std.sys.Fs.read(path)? }
+    let problem = cart_problem(cart)
+    if !problem.is_empty() {
+        std.sys.Stdio.eprintln(problem)
+        return 2
+    }
+    while true {
+        let code = if is_nes(cart) {
+            player<Nes>(cart, path, config, history)?
+        } else if is_snes(cart) {
+            player<Snes>(cart, path, config, history)?
+        } else {
+            player<Machine>(cart, path, config, history)?
+        }
+        if code != OPEN_ANOTHER { return code }
+        let next = chosen_path()
+        let data = std.sys.Fs.read(next) catch { std.sys.IoError { .. } => [] }
+        let reason = if data.is_empty() { "The file could not be read." } else { cart_problem(data) }
+        if reason.is_empty() {
+            path = next
+            cart = data
+        } else {
+            Window.tell(std.bytes.of_str(reason).view_of())
+        }
+    }
     0
 }
 

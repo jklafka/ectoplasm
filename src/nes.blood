@@ -325,6 +325,7 @@ impl Console for Nes {
     fn clock_rate() -> u64 { 1789773 }
     fn width() -> u64 { 256 }
     fn height() -> u64 { 240 }
+    fn television() -> bool { true }
     fn picture(c: Nes) -> view Vec<u16> { c.screen }
     fn sound(c: Nes) -> view Vec<i16> { c.sound.pcm }
     fn heard(c: Nes) -> bool { c.sound.heard }
