@@ -80,7 +80,8 @@ Start and Backspace for Select. The default preset is `wasd`. A preset replaces
 the choices above it, so put it first.
 
 - **Actions:** `up down left right a b l r start select mute pause step reset quit
-  save_state load_state undo_load previous_slot next_slot`.
+  save_state load_state undo_load previous_slot next_slot
+  fast_forward fast_forward_lock fast_forward_speed rewind`.
 - **Keys:** any unshifted character, or `up down left right return tab space
   backspace escape shift control option` and `f1` to `f12`.
 - **Gamepad:** `pad.a b x y l1 r1 l2 r2 l3 r3 menu options up down left right`,
@@ -157,6 +158,25 @@ Each state includes its picture.
 ```sh
 ./target/ectoplasm --state-image 2048.gba.blood.state1 > target/state.ppm
 ```
+
+## Fast forward and rewind
+
+| Action | Default key |
+|---|---|
+| Fast forward while held | Tab |
+| Lock fast forward on or off | F |
+| Choose 2x, 4x or maximum speed | V |
+| Rewind while held | ` (backquote) |
+
+Fast forward starts at 4x and is silent. A demanding game may run slower than
+the chosen speed. Rewind goes back at about three times normal speed, also
+silently, in steps of six frames. It crosses resets and loaded states, and
+play continues from wherever you let go. Battery saves are not written while
+rewinding. When play resumes, the save file goes back to match that moment.
+
+History uses up to 64 MB of memory, about two minutes in Skyland. Busier games
+get less. Set `ECTOPLASM_REWIND_MB` to change the limit, or to 0 to turn
+rewind off.
 
 ## Reproduce a game session
 

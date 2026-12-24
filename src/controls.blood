@@ -1,7 +1,7 @@
 namespace ectoplasm
 
 // Actions 0–9 follow the GBA keypad register. The rest are player commands.
-priv const ACTION_COUNT: u64 = 20
+priv const ACTION_COUNT: u64 = 24
 priv const MUTE: u64 = 1024
 priv const PAUSE: u64 = 2048
 priv const STEP: u64 = 4096
@@ -12,6 +12,10 @@ priv const LOAD_STATE: u64 = 65536
 priv const UNDO_LOAD: u64 = 131072
 priv const PREVIOUS_SLOT: u64 = 262144
 priv const NEXT_SLOT: u64 = 524288
+priv const FAST_FORWARD: u64 = 1048576
+priv const FAST_LOCK: u64 = 2097152
+priv const FAST_SPEED: u64 = 4194304
+priv const REWIND: u64 = 8388608
 // Not an action. The player reports it while another window has the keyboard.
 priv const UNFOCUSED: u64 = 1 << 63
 
@@ -22,7 +26,7 @@ priv const NAMED: u64 = 128
 priv const PAD: u64 = 192
 
 priv fn action_names() -> Vec<str> {
-    "a b select start right left up down r l mute pause step reset quit save_state load_state undo_load previous_slot next_slot".split(" ")
+    "a b select start right left up down r l mute pause step reset quit save_state load_state undo_load previous_slot next_slot fast_forward fast_forward_lock fast_forward_speed rewind".split(" ")
 }
 
 priv fn named_keys() -> Vec<str> {
@@ -33,7 +37,7 @@ priv fn pad_buttons() -> Vec<str> {
     "pad.a pad.b pad.x pad.y pad.l1 pad.r1 pad.l2 pad.r2 pad.l3 pad.r3 pad.menu pad.options pad.up pad.down pad.left pad.right".split(" ")
 }
 
-priv const WASD: str = "a = j pad.a\nb = k pad.b\nselect = shift pad.options\nstart = return pad.menu\nright = d pad.right\nleft = a pad.left\nup = w pad.up\ndown = s pad.down\nr = i pad.r1\nl = u pad.l1\nmute = m\npause = p\nstep = n\nreset = r\nquit = escape\nsave_state = t\nload_state = g\nundo_load = b\nprevious_slot = [\nnext_slot = ]\n"
+priv const WASD: str = "a = j pad.a\nb = k pad.b\nselect = shift pad.options\nstart = return pad.menu\nright = d pad.right\nleft = a pad.left\nup = w pad.up\ndown = s pad.down\nr = i pad.r1\nl = u pad.l1\nmute = m\npause = p\nstep = n\nreset = r\nquit = escape\nsave_state = t\nload_state = g\nundo_load = b\nprevious_slot = [\nnext_slot = ]\nfast_forward = tab\nfast_forward_lock = f\nfast_forward_speed = v\nrewind = `\n"
 priv const ARROWS: str = "a = x\nb = z\nselect = backspace\nstart = return\nright = right\nleft = left\nup = up\ndown = down\nr = s\nl = a\n"
 
 priv struct BadControls {

@@ -1,0 +1,99 @@
+namespace ectoplasm
+
+test "rewinding returns every snapshot in order and play continues identically" {
+    let m = boot(paddle())
+    let r = new_rewind(64 << 20)
+    let kept: Vec<Vec<u8>> = []
+    for i in 0..181 {
+        assert next_frame(mut m, if i % 50 < 25 { 33 } else { 17 })
+        remember(mut r, mut m)
+        if r.current {
+            let state = freeze(mut m)
+            kept.push(state)
+        }
+    }
+    assert kept.len() == 31 && r.count == 30
+    assert next_frame(mut m, 0)
+    remember(mut r, mut m)
+    assert !r.current
+    let i = kept.len()
+    while i > 0 {
+        i -= 1
+        assert step_back(mut r, mut m)
+        let state = freeze(mut m)
+        assert state == kept[i]
+    }
+    assert !step_back(mut r, mut m) && r.size == 0
+    let state = freeze(mut m)
+    assert state == kept[0]
+    // Resuming here records again without a gap or a stale snapshot.
+    for j in 1..7 {
+        assert next_frame(mut m, if j % 50 < 25 { 33 } else { 17 })
+        remember(mut r, mut m)
+    }
+    let again = freeze(mut m)
+    assert again == kept[1] && r.count == 1
+}
+
+test "rewind history stays within its limit and drops the oldest" {
+    let m = boot(paddle())
+    let r = new_rewind(20000)
+    for i in 0..600 {
+        assert next_frame(mut m, if i % 60 < 30 { 33 } else { 17 })
+        remember(mut r, mut m)
+        assert r.size <= 20000 || r.count == 1
+    }
+    assert r.count > 0 && r.count < 99
+    let steps: u64 = 0
+    let last = m.ticks + 1
+    while step_back(mut r, mut m) {
+        assert m.ticks < last
+        last = m.ticks
+        steps += 1
+    }
+    assert steps > 1 && m.ticks > REWIND_GAP
+    let off = new_rewind(0)
+    remember(mut off, mut m)
+    assert !step_back(mut off, mut m)
+}
+
+test "snapshots of different lengths, resets and loads can be rewound" {
+    let old: Vec<u8> = []
+    for i in 0..37 { old.push(i.to_u8()) }
+    let new = old.slice(0, 20)
+    new[3] = 99
+    let change = difference(old, new)
+    restore_difference(mut new, change)
+    assert new == old
+    let longer = old.clone()
+    longer.push(1)
+    change = difference(old, longer)
+    restore_difference(mut longer, change)
+    assert longer == old
+
+    let m = boot(paddle())
+    let r = new_rewind(64 << 20)
+    for _ in 0..20 {
+        assert next_frame(mut m, 1)
+        remember(mut r, mut m)
+    }
+    let ticks = r.ticks
+    m = boot(paddle())
+    assert next_frame(mut m, 0)
+    remember(mut r, mut m)
+    assert r.current
+    assert step_back(mut r, mut m) && m.ticks == ticks
+}
+
+test "battery memory changed by rewinding is written when play resumes" {
+    let m = boot(paddle())
+    let r = new_rewind(64 << 20)
+    assert next_frame(mut m, 0)
+    remember(mut r, mut m)
+    m.save_data[5] = 9
+    m.dirty = false
+    assert next_frame(mut m, 0)
+    remember(mut r, mut m)
+    assert step_back(mut r, mut m)
+    assert m.save_data[5] == 255 && m.dirty
+}

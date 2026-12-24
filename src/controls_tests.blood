@@ -34,6 +34,10 @@ test "WASD, JK, UI, Return and Shift map to the active-low keypad by default" {
     assert press(map, "r") == RESET
     assert press(map, "escape") == QUIT
     assert press(map, "pad.a pad.up pad.menu") == 73
+    assert press(map, "t") == SAVE_STATE && press(map, "g") == LOAD_STATE && press(map, "b") == UNDO_LOAD
+    assert press(map, "[") == PREVIOUS_SLOT && press(map, "]") == NEXT_SLOT
+    assert press(map, "tab") == FAST_FORWARD && press(map, "f") == FAST_LOCK
+    assert press(map, "v") == FAST_SPEED && press(map, "`") == REWIND
     assert press(map, "x up") == 0
 }
 

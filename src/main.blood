@@ -24,7 +24,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std
             return 2
         }
         let .Some(config) = read_controls()? else { return 2 }
-        provide { Window } { return player(cart, if args.len() == 2 { args[1] } else { "" }, config)? }
+        let history = std.num.parse_u64(std.sys.Env.var("ECTOPLASM_REWIND_MB") ?? "64") ?? 4097
+        if history > 4096 {
+            std.sys.Stdio.eprintln("ECTOPLASM_REWIND_MB must be a whole number from 0 to 4096.")
+            return 2
+        }
+        provide { Window } { return player(cart, if args.len() == 2 { args[1] } else { "" }, config, history << 20)? }
     }
     if args.len() == 2 && args[0] == "--state-image" {
         let .Some(picture) = state_picture(std.sys.Fs.read(args[1])?) else {

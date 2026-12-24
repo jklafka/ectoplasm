@@ -65,6 +65,9 @@ uint64_t gba_window_poll(void) {
     }
 }
 
+// Leave part of the frame for drawing and events.
+uint64_t gba_window_has_time(void) { return CACurrentMediaTime() < deadline + 0.012; }
+
 void gba_window_title(const uint8_t *text, size_t length) {
     @autoreleasepool {
         NSString *title = [[NSString alloc] initWithBytes:text length:length encoding:NSUTF8StringEncoding];
