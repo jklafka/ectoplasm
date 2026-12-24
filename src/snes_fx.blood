@@ -1,0 +1,613 @@
+namespace ectoplasm
+
+// Super FX (GSU), a drawing processor on the cartridge. It shares the ROM and
+// the cartridge memory with the console and runs from the same master clock.
+
+priv struct SuperFx {
+    priv r: [u64; 16]
+    /// Program, ROM data and memory banks, then the code cache's address.
+    priv code_bank: u64
+    priv rom_bank: u64
+    priv ram_bank: u64
+    priv cache_at: u64
+    priv cache: Vec<u8>
+    priv cached: u64
+    priv screen: u64
+    priv mode: u64
+    priv color: u64
+    priv plot: u64
+    priv setup: u64
+    priv quick: bool
+
+    priv zero: bool
+    priv carry: bool
+    priv sign: bool
+    priv over: bool
+    priv running: bool
+    priv irq: bool
+    /// Prefixes change the next instruction: ALT1, ALT2, then WITH.
+    priv alt: u64
+    priv with: bool
+    priv from: u64
+    priv to: u64
+
+    /// The next opcode has always been fetched already.
+    priv pipe: u64
+    priv jumped: bool
+    priv rom_data: u64
+    priv last_ram: u64
+    priv clock: u64
+    priv rom_ready: u64
+    priv ram_ready: u64
+    priv tile_row: u64
+}
+
+priv fn new_super_fx() -> SuperFx {
+    SuperFx { r: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], code_bank: 0, rom_bank: 0, ram_bank: 0, cache_at: 0,
+        cache: zeros(512), cached: 0, screen: 0, mode: 0, color: 0, plot: 0, setup: 0, quick: false,
+        zero: false, carry: false, sign: false, over: false, running: false, irq: false, alt: 0, with: false, from: 0, to: 0,
+        pipe: 1, jumped: false, rom_data: 0, last_ram: 0, clock: 0, rom_ready: 0, ram_ready: 0, tile_row: 0 }
+}
+
+priv fn fx_flags(f: SuperFx) -> u64 {
+    (if f.zero { 2 } else { 0 }) | (if f.carry { 4 } else { 0 }) | (if f.sign { 8 } else { 0 }) | (if f.over { 16 } else { 0 })
+        | (if f.running { 32 } else { 0 }) | (f.alt << 8) | (if f.with { 0x1000 } else { 0 }) | (if f.irq { 0x8000 } else { 0 })
+}
+
+/// The console's view of $3000–$32FF.
+priv fn fx_read(mut b: SnesBus, addr: u64) -> u64 {
+    fx_run(mut b)
+    let at = addr & 0x3ff
+    if at >= 0x100 && at < 0x300 { return b.fx.cache[(at - 0x100 + b.fx.cache_at) & 511].to_u64() }
+    if at < 32 {
+        let word = b.fx.r[at / 2]
+        return if at % 2 == 0 { word & 255 } else { word >> 8 }
+    }
+    match at {
+        0x30 => fx_flags(b.fx) & 255,
+        0x31 => {
+            let value = fx_flags(b.fx) >> 8
+            b.fx.irq = false
+            value
+        },
+        0x34 => b.fx.code_bank,
+        0x36 => b.fx.rom_bank,
+        0x3b => 4,
+        0x3c => b.fx.ram_bank,
+        0x3e => b.fx.cache_at & 255,
+        0x3f => b.fx.cache_at >> 8,
+        _ => 0,
+    }
+}
+
+priv fn fx_write(mut b: SnesBus, addr: u64, value: u64) {
+    fx_run(mut b)
+    let at = addr & 0x3ff
+    if at >= 0x100 && at < 0x300 {
+        let place = (at - 0x100 + b.fx.cache_at) & 511
+        b.fx.cache[place] = value.to_u8()
+        if place % 16 == 15 { b.fx.cached = b.fx.cached | (1 << (place / 16)) }
+        return
+    }
+    if at < 32 {
+        let old = b.fx.r[at / 2]
+        b.fx.r[at / 2] = if at % 2 == 0 { (old & 0xff00) | value } else { (old & 255) | (value << 8) }
+        if at / 2 == 14 { fx_rom_fetch(mut b) }
+        if at == 31 { b.fx.running = true }
+        return
+    }
+    match at {
+        0x30 => {
+            b.fx.zero = (value & 2) != 0
+            b.fx.carry = (value & 4) != 0
+            b.fx.sign = (value & 8) != 0
+            b.fx.over = (value & 16) != 0
+            b.fx.running = (value & 32) != 0
+            if !b.fx.running {
+                b.fx.cache_at = 0
+                b.fx.cached = 0
+            }
+        },
+        0x31 => {
+            b.fx.alt = value & 3
+            b.fx.with = (value & 16) != 0
+        },
+        0x34 => {
+            b.fx.code_bank = value & 127
+            b.fx.cached = 0
+        },
+        0x37 => b.fx.setup = value,
+        0x38 => b.fx.screen = value,
+        0x39 => b.fx.quick = (value & 1) != 0,
+        0x3a => b.fx.mode = value,
+        _ => {},
+    }
+}
+
+/// While the chip owns the ROM, the console reads made-up interrupt vectors.
+priv fn fx_vector(addr: u64) -> u64 {
+    if (addr & 1) != 0 { return 1 }
+    match addr & 14 {
+        4 => 4,
+        10 => 8,
+        14 => 12,
+        _ => 0,
+    }
+}
+
+priv fn fx_owns_rom(b: SnesBus) -> bool { b.fx.running && (b.fx.mode & 16) != 0 }
+
+priv fn fx_owns_ram(b: SnesBus) -> bool { b.fx.running && (b.fx.mode & 8) != 0 }
+
+priv fn fx_memory_time(f: SuperFx) -> u64 { if f.quick { 5 } else { 6 } }
+
+/// Reads for code and data. Banks $70 and $71 are cartridge memory.
+priv fn fx_load(b: SnesBus, bank: u64, addr: u64) -> u64 {
+    if bank < 0x40 { return b.rom[((bank << 15) | (addr & 0x7fff)) % b.rom.len()].to_u64() }
+    if bank < 0x60 { return b.rom[(((bank & 31) << 16) | addr) % b.rom.len()].to_u64() }
+    b.save_data[(((bank & 1) << 16) | addr) & (b.save_data.len() - 1)].to_u64()
+}
+
+priv fn fx_ram_wait(mut b: SnesBus) { b.fx.clock = std.num.max(b.fx.clock, b.fx.ram_ready) }
+
+priv fn fx_ram_load(mut b: SnesBus, addr: u64) -> u64 {
+    fx_ram_wait(mut b)
+    b.fx.clock += fx_memory_time(b.fx)
+    fx_load(b, 0x70 | b.fx.ram_bank, addr)
+}
+
+priv fn fx_ram_word(mut b: SnesBus, addr: u64) -> u64 {
+    b.fx.last_ram = addr
+    let low = fx_ram_load(mut b, addr)
+    low | (fx_ram_load(mut b, addr ^ 1) << 8)
+}
+
+/// Stores go through a buffer, so only the next access has to wait.
+priv fn fx_ram_store(mut b: SnesBus, addr: u64, value: u64) {
+    fx_ram_wait(mut b)
+    b.fx.ram_ready = b.fx.clock + fx_memory_time(b.fx)
+    let at = ((b.fx.ram_bank << 16) | addr) & (b.save_data.len() - 1)
+    b.save_data[at] = value.to_u8()
+}
+
+priv fn fx_ram_store_word(mut b: SnesBus, addr: u64, value: u64) {
+    b.fx.last_ram = addr
+    fx_ram_store(mut b, addr, value & 255)
+    fx_ram_store(mut b, addr ^ 1, value >> 8)
+}
+
+/// Writing R14 starts a ROM read that later instructions pick up.
+priv fn fx_rom_fetch(mut b: SnesBus) {
+    b.fx.rom_data = fx_load(b, b.fx.rom_bank, b.fx.r[14])
+    b.fx.rom_ready = b.fx.clock + fx_memory_time(b.fx)
+}
+
+priv fn fx_rom_take(mut b: SnesBus) -> u64 {
+    b.fx.clock = std.num.max(b.fx.clock, b.fx.rom_ready)
+    b.fx.rom_data
+}
+
+priv fn fx_fetch(mut b: SnesBus) {
+    let at = b.fx.r[15]
+    let offset = (at + 0x10000 - b.fx.cache_at) & 0xffff
+    if offset < 512 {
+        let line = offset / 16
+        // Each cache line sits at the low address bits of its code.
+        if (b.fx.cached & (1 << line)) == 0 {
+            for i in 0..16 {
+                let value = fx_load(b, b.fx.code_bank, (b.fx.cache_at + line * 16 + i) & 0xffff)
+                b.fx.cache[(b.fx.cache_at + line * 16 + i) & 511] = value.to_u8()
+            }
+            b.fx.cached = b.fx.cached | (1 << line)
+            b.fx.clock += 16 * fx_memory_time(b.fx)
+        }
+        b.fx.clock += if b.fx.quick { 1 } else { 2 }
+        b.fx.pipe = b.fx.cache[at & 511].to_u64()
+    } else {
+        b.fx.clock = std.num.max(b.fx.clock, if b.fx.code_bank < 0x60 { b.fx.rom_ready } else { b.fx.ram_ready }) + fx_memory_time(b.fx)
+        b.fx.pipe = fx_load(b, b.fx.code_bank, at)
+    }
+}
+
+priv fn fx_operand(mut b: SnesBus) -> u64 {
+    let value = b.fx.pipe
+    b.fx.r[15] = (b.fx.r[15] + 1) & 0xffff
+    fx_fetch(mut b)
+    value
+}
+
+priv fn fx_set(mut b: SnesBus, i: u64, value: u64) {
+    b.fx.r[i] = value & 0xffff
+    if i == 14 { fx_rom_fetch(mut b) }
+    if i == 15 { b.fx.jumped = true }
+}
+
+/// Store a result and its sign and zero flags.
+priv fn fx_result(mut b: SnesBus, value: u64) {
+    let word = value & 0xffff
+    b.fx.sign = word > 0x7fff
+    b.fx.zero = word == 0
+    let to = b.fx.to
+    fx_set(mut b, to, word)
+}
+
+/// Prefixes last until an ordinary instruction has used them.
+priv fn fx_finish(mut f: SuperFx) {
+    f.alt = 0
+    f.with = false
+    f.from = 0
+    f.to = 0
+}
+
+/// Catch up with the console.
+priv fn fx_run(mut b: SnesBus) {
+    while b.fx.running && b.fx.clock < b.clock {
+        let op = b.fx.pipe
+        fx_fetch(mut b)
+        b.fx.jumped = false
+        fx_step(mut b, op)
+        if !b.fx.jumped { b.fx.r[15] = (b.fx.r[15] + 1) & 0xffff }
+    }
+    if !b.fx.running { b.fx.clock = b.clock }
+}
+
+priv fn fx_step(mut b: SnesBus, op: u64) {
+    let n = op & 15
+    let alt = b.fx.alt
+    let source = b.fx.r[b.fx.from]
+    match op >> 4 {
+        0 => {
+            if n > 4 {
+                let offset = fx_operand(mut b)
+                let taken = match n {
+                    5 => true,
+                    6 => b.fx.sign == b.fx.over,
+                    7 => b.fx.sign != b.fx.over,
+                    8 => !b.fx.zero,
+                    9 => b.fx.zero,
+                    10 => !b.fx.sign,
+                    11 => b.fx.sign,
+                    12 => !b.fx.carry,
+                    13 => b.fx.carry,
+                    14 => !b.fx.over,
+                    _ => b.fx.over,
+                }
+                if taken {
+                    let target = b.fx.r[15] + offset + (if offset > 127 { 0xff00 } else { 0 })
+                    fx_set(mut b, 15, target)
+                }
+                // Branches keep the prefixes.
+                return
+            }
+            if n == 0 {
+                b.fx.running = false
+                b.fx.pipe = 1
+                if (b.fx.setup & 128) == 0 { b.fx.irq = true }
+            } else if n == 2 {
+                let at = b.fx.r[15] & 0xfff0
+                if at != b.fx.cache_at {
+                    b.fx.cache_at = at
+                    b.fx.cached = 0
+                }
+            } else if n == 3 {
+                b.fx.carry = (source & 1) != 0
+                fx_result(mut b, source >> 1)
+            } else if n == 4 {
+                let low: u64 = if b.fx.carry { 1 } else { 0 }
+                b.fx.carry = source > 0x7fff
+                fx_result(mut b, (source << 1) | low)
+            }
+        },
+        1 => {
+            if !b.fx.with {
+                b.fx.to = n
+                return
+            }
+            fx_set(mut b, n, source)
+        },
+        2 => {
+            b.fx.from = n
+            b.fx.to = n
+            b.fx.with = true
+            return
+        },
+        3 => {
+            if n > 12 {
+                b.fx.alt = b.fx.alt | (n - 12)
+                b.fx.with = false
+                return
+            }
+            if n == 12 {
+                let count = (b.fx.r[12] + 0xffff) & 0xffff
+                b.fx.r[12] = count
+                b.fx.sign = count > 0x7fff
+                b.fx.zero = count == 0
+                if count != 0 {
+                    let top = b.fx.r[13]
+                    fx_set(mut b, 15, top)
+                }
+            } else {
+                let at = b.fx.r[n]
+                if (alt & 1) == 0 { fx_ram_store_word(mut b, at, source) } else {
+                    b.fx.last_ram = at
+                    fx_ram_store(mut b, at, source & 255)
+                }
+            }
+        },
+        4 => {
+            if n < 12 {
+                let at = b.fx.r[n]
+                b.fx.last_ram = at
+                let value = if (alt & 1) == 0 { fx_ram_word(mut b, at) } else { fx_ram_load(mut b, at) }
+                let to = b.fx.to
+                fx_set(mut b, to, value)
+            } else if n == 12 {
+                if (alt & 1) == 0 { fx_plot(mut b) } else { fx_pixel(mut b) }
+            } else if n == 13 {
+                fx_result(mut b, (source >> 8) | (source << 8))
+            } else if n == 14 {
+                if (alt & 1) == 0 { fx_color(mut b.fx, source & 255) } else { b.fx.plot = source & 31 }
+            } else {
+                fx_result(mut b, source ^ 0xffff)
+            }
+        },
+        5 => {
+            let value = if (alt & 2) == 0 { b.fx.r[n] } else { n }
+            let sum = source + value + (if (alt & 1) != 0 && b.fx.carry { 1 } else { 0 })
+            b.fx.over = ((source ^ sum) & (value ^ sum) & 0x8000) != 0
+            b.fx.carry = sum > 0xffff
+            fx_result(mut b, sum)
+        },
+        6 => {
+            let value = if alt == 2 { n } else { b.fx.r[n] }
+            let rest = source + 0x10000 - value - (if alt == 1 && !b.fx.carry { 1 } else { 0 })
+            b.fx.over = ((source ^ value) & (source ^ rest) & 0x8000) != 0
+            b.fx.carry = rest > 0xffff
+            if alt == 3 {
+                b.fx.sign = (rest & 0x8000) != 0
+                b.fx.zero = (rest & 0xffff) == 0
+            } else {
+                fx_result(mut b, rest)
+            }
+        },
+        7 => {
+            if n == 0 {
+                let value = (b.fx.r[7] & 0xff00) | (b.fx.r[8] >> 8)
+                let to = b.fx.to
+                fx_set(mut b, to, value)
+                b.fx.over = (value & 0xc0c0) != 0
+                b.fx.sign = (value & 0x8080) != 0
+                b.fx.carry = (value & 0xe0e0) != 0
+                b.fx.zero = (value & 0xf0f0) != 0
+            } else {
+                let value = if (alt & 2) == 0 { b.fx.r[n] } else { n }
+                fx_result(mut b, source & (if (alt & 1) == 0 { value } else { value ^ 0xffff }))
+            }
+        },
+        8 => {
+            let value = (if (alt & 2) == 0 { b.fx.r[n] } else { n }) & 255
+            let left = source & 255
+            if (b.fx.setup & 32) == 0 { b.fx.clock += if b.fx.quick { 1 } else { 2 } }
+            // Extend the signs. Only the low 16 bits of the product are kept.
+            fx_result(mut b, if (alt & 1) != 0 { left * value } else { fx_extend(left) * fx_extend(value) })
+        },
+        9 => fx_step9(mut b, n, alt, source),
+        10 => {
+            if alt == 0 || alt == 3 {
+                let value = fx_operand(mut b)
+                fx_set(mut b, n, fx_extend(value))
+            } else {
+                let at = fx_operand(mut b) * 2
+                if alt == 1 {
+                    let value = fx_ram_word(mut b, at)
+                    fx_set(mut b, n, value)
+                } else {
+                    let value = b.fx.r[n]
+                    fx_ram_store_word(mut b, at, value)
+                }
+            }
+        },
+        11 => {
+            if !b.fx.with {
+                b.fx.from = n
+                return
+            }
+            let value = b.fx.r[n]
+            b.fx.over = (value & 128) != 0
+            fx_result(mut b, value)
+        },
+        12 => {
+            if n == 0 {
+                fx_result(mut b, source >> 8)
+                b.fx.sign = source > 0x7fff
+            } else {
+                let value = if (alt & 2) == 0 { b.fx.r[n] } else { n }
+                fx_result(mut b, if (alt & 1) == 0 { source | value } else { source ^ value })
+            }
+        },
+        13 | 14 => {
+            if n < 15 {
+                let value = (b.fx.r[n] + (if op < 0xe0 { 1 } else { 0xffff })) & 0xffff
+                b.fx.sign = value > 0x7fff
+                b.fx.zero = value == 0
+                fx_set(mut b, n, value)
+            } else if op == 0xdf {
+                if alt == 2 {
+                    b.fx.ram_bank = source & 1
+                } else if alt == 3 {
+                    b.fx.rom_bank = source & 127
+                } else {
+                    let value = fx_rom_take(mut b)
+                    fx_color(mut b.fx, value)
+                }
+            } else {
+                let value = fx_rom_take(mut b)
+                let to = b.fx.to
+                fx_set(mut b, to, match alt {
+                    0 => value,
+                    1 => (value << 8) | (source & 255),
+                    2 => (source & 0xff00) | value,
+                    _ => fx_extend(value),
+                })
+            }
+        },
+        _ => {
+            let low = fx_operand(mut b)
+            let word = low | (fx_operand(mut b) << 8)
+            if alt == 1 {
+                let value = fx_ram_word(mut b, word)
+                fx_set(mut b, n, value)
+            } else if alt == 2 {
+                let value = b.fx.r[n]
+                fx_ram_store_word(mut b, word, value)
+            } else {
+                fx_set(mut b, n, word)
+            }
+        },
+    }
+    fx_finish(mut b.fx)
+}
+
+priv fn fx_extend(value: u64) -> u64 { if value > 127 { value | 0xff00 } else { value } }
+
+priv fn fx_step9(mut b: SnesBus, n: u64, alt: u64, source: u64) {
+    if n == 0 {
+        let at = b.fx.last_ram
+        fx_ram_store_word(mut b, at, source)
+    } else if n < 5 {
+        b.fx.r[11] = (b.fx.r[15] + n) & 0xffff
+    } else if n == 5 {
+        fx_result(mut b, fx_extend(source & 255))
+    } else if n == 6 {
+        b.fx.carry = (source & 1) != 0
+        // DIV2 rounds minus one up to zero.
+        fx_result(mut b, if (alt & 1) != 0 && source == 0xffff { 0 } else { (source >> 1) | (source & 0x8000) })
+    } else if n == 7 {
+        let high: u64 = if b.fx.carry { 0x8000 } else { 0 }
+        b.fx.carry = (source & 1) != 0
+        fx_result(mut b, (source >> 1) | high)
+    } else if n < 14 {
+        let target = b.fx.r[n]
+        if (alt & 1) == 0 { fx_set(mut b, 15, target) } else {
+            b.fx.code_bank = target & 127
+            fx_set(mut b, 15, source)
+            b.fx.cache_at = source & 0xfff0
+            b.fx.cached = 0
+        }
+    } else if n == 14 {
+        fx_result(mut b, source & 255)
+        b.fx.sign = (source & 128) != 0
+    } else {
+        let left = signed16(source)
+        let product = left * signed16(b.fx.r[6])
+        let low = if product < 0 { (product + (1 << 32)).to_u64() } else { product.to_u64() }
+        b.fx.clock += (if (b.fx.setup & 32) != 0 { 3 } else { 7 }) * (if b.fx.quick { 1 } else { 2 })
+        if (alt & 1) != 0 { b.fx.r[4] = low & 0xffff }
+        fx_result(mut b, low >> 16)
+        b.fx.carry = (low & 0x8000) != 0
+    }
+}
+
+/// The plot options can keep or repeat half of the color.
+priv fn fx_color(mut f: SuperFx, value: u64) {
+    f.color = if (f.plot & 4) != 0 { (f.color & 0xf0) | (value >> 4) } else if (f.plot & 8) != 0 { (f.color & 0xf0) | (value & 15) } else { value }
+}
+
+/// Address of a pixel's tile row, and its number of planes in the top bits.
+priv fn fx_place(f: SuperFx, x: u64, y: u64) -> u64 {
+    let depth = f.mode & 3
+    let planes: u64 = if depth == 0 { 2 } else if depth == 3 { 8 } else { 4 }
+    let across = x >> 3
+    let down = y >> 3
+    let shape = if (f.plot & 16) != 0 { 3 } else { ((f.mode >> 2) & 1) | ((f.mode >> 4) & 2) }
+    let tile = match shape {
+        0 => across * 16 + down,
+        1 => across * 20 + down,
+        2 => across * 24 + down,
+        _ => ((y & 128) << 2) + ((x & 128) << 1) + ((y & 0x78) << 1) + ((x & 0x78) >> 3),
+    }
+    ((f.screen << 10) + tile * planes * 8 + (y & 7) * 2) | (planes << 32)
+}
+
+priv fn fx_plot(mut b: SnesBus) {
+    let x = b.fx.r[1] & 255
+    let y = b.fx.r[2] & 255
+    b.fx.r[1] = (b.fx.r[1] + 1) & 0xffff
+    let deep = (b.fx.mode & 3) == 3
+    let color = b.fx.color
+    let seen = if deep && (b.fx.plot & 8) == 0 { color } else { color & 15 }
+    if (b.fx.plot & 1) == 0 && seen == 0 { return }
+    if (b.fx.plot & 2) != 0 && !deep { color = (if ((x ^ y) & 1) != 0 { color >> 4 } else { color }) & 15 }
+    let place = fx_place(b.fx, x, y)
+    let planes = place >> 32
+    // Eight pixels in a row are written together.
+    let row = (place << 5) | (x >> 3)
+    if row != b.fx.tile_row {
+        b.fx.tile_row = row
+        fx_ram_wait(mut b)
+        b.fx.ram_ready = b.fx.clock + planes * fx_memory_time(b.fx)
+    }
+    let bit = 7 - (x & 7)
+    let size = b.save_data.len() - 1
+    for i in 0..planes {
+        let at = ((place & 0xffffffff) + (i >> 1) * 16 + (i & 1)) & size
+        let old = b.save_data[at].to_u64()
+        b.save_data[at] = ((old & (255 ^ (1 << bit))) | (((color >> i) & 1) << bit)).to_u8()
+    }
+}
+
+priv fn fx_pixel(mut b: SnesBus) {
+    let x = b.fx.r[1] & 255
+    let place = fx_place(b.fx, x, b.fx.r[2] & 255)
+    let planes = place >> 32
+    let bit = 7 - (x & 7)
+    let value: u64 = 0
+    fx_ram_wait(mut b)
+    b.fx.clock += planes * fx_memory_time(b.fx)
+    for i in 0..planes {
+        let at = ((place & 0xffffffff) + (i >> 1) * 16 + (i & 1)) & (b.save_data.len() - 1)
+        value = value | (((b.save_data[at].to_u64() >> bit) & 1) << i)
+    }
+    fx_result(mut b, value)
+}
+
+priv fn visit_fx(mut f: SuperFx, mut c: Codec) {
+    word_list(mut c, mut f.r)
+    word(mut c, mut f.code_bank)
+    word(mut c, mut f.rom_bank)
+    word(mut c, mut f.ram_bank)
+    word(mut c, mut f.cache_at)
+    bytes(mut c, mut f.cache)
+    word(mut c, mut f.cached)
+    word(mut c, mut f.screen)
+    word(mut c, mut f.mode)
+    word(mut c, mut f.color)
+    word(mut c, mut f.plot)
+    word(mut c, mut f.setup)
+    flag(mut c, mut f.quick)
+    flag(mut c, mut f.zero)
+    flag(mut c, mut f.carry)
+    flag(mut c, mut f.sign)
+    flag(mut c, mut f.over)
+    flag(mut c, mut f.running)
+    flag(mut c, mut f.irq)
+    word(mut c, mut f.alt)
+    flag(mut c, mut f.with)
+    word(mut c, mut f.from)
+    word(mut c, mut f.to)
+    word(mut c, mut f.pipe)
+    word(mut c, mut f.rom_data)
+    word(mut c, mut f.last_ram)
+    word(mut c, mut f.clock)
+    word(mut c, mut f.rom_ready)
+    word(mut c, mut f.ram_ready)
+    word(mut c, mut f.tile_row)
+}
+
+priv fn fx_plausible(f: SuperFx, clock: u64) -> bool {
+    let small: [u64; 7] = [f.screen, f.mode, f.color, f.plot, f.setup, f.pipe, f.rom_data]
+    let soon = clock + 100000
+    all_below(f.r, 65536) && all_below(small, 256) && f.code_bank < 128 && f.rom_bank < 128 && f.ram_bank < 2
+        && f.cache_at < 65536 && f.cached < (1 << 32) && f.alt < 4 && f.from < 16 && f.to < 16 && f.last_ram < 65536
+        && f.clock < soon && f.rom_ready < soon && f.ram_ready < soon
+}
