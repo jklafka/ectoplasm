@@ -131,3 +131,31 @@ test "NES MMC3 swaps banks and interrupts after the chosen line count" {
     board_write(mut n, 0xe000, 0)
     assert !n.board_irq
 }
+
+test "NES sprite overflow copies the hardware's faulty search" {
+    let n = nes_boot(nes_cart(0, 1))
+    n.line = 50
+    for i in 0..256 { n.oam[i] = 240 }
+    for i in 0..8 { n.oam[i * 4] = 50 }
+    assert overflow_dot(n) == 999
+    // The ninth check reads a Y position and is correct.
+    n.oam[32] = 50
+    assert overflow_dot(n) == 65 + 8 * 8 + 2
+    // The tenth reads a tile number instead.
+    n.oam[32] = 240
+    n.oam[36] = 50
+    assert overflow_dot(n) == 999
+    n.oam[37] = 50
+    assert overflow_dot(n) == 65 + 8 * 8 + 4
+}
+
+test "NES color emphasis dims the other channels and unused bits fade" {
+    let n = nes_boot(nes_cart(0, 1))
+    n.palette[0] = 0x30
+    n.mask = 0x20
+    assert nes_shade(n, 0).to_u64() == 31 | (23 << 5) | (23 << 10)
+    ppu_write(mut n, 3, 0xff)
+    assert ppu_read(mut n, 5) == 0xff
+    n.cycles += 2000000
+    assert ppu_read(mut n, 5) == 0
+}

@@ -36,6 +36,20 @@ priv fn chr_read(n: Nes, addr: u64) -> u64 {
     n.chr[n.chr_bank[addr >> 10] + (addr & 1023)].to_u64()
 }
 
+/// Each emphasis bit in the mask register dims the two other channels.
+priv fn nes_shade(n: Nes, entry: u64) -> u16 {
+    let color = nes_color(n.palette[entry].to_u64() & (if (n.mask & 1) != 0 { 0x30 } else { 0x3f }))
+    let emphasis = n.mask >> 5
+    if emphasis == 0 { return color }
+    let out: u64 = 0
+    for i in 0..3 {
+        let level = (color.to_u64() >> (i * 5)) & 31
+        if (emphasis & (7 ^ (1 << i))) != 0 { level = level * 3 / 4 }
+        out = out | (level << (i * 5))
+    }
+    out.to_u16()
+}
+
 priv fn palette_at(addr: u64) -> u64 { if (addr & 3) == 0 { addr & 15 } else { addr & 31 } }
 
 priv fn nes_rendering(n: Nes) -> bool { (n.mask & 24) != 0 }
@@ -64,10 +78,16 @@ priv fn ppu_event(mut n: Nes) {
             n.frame_done = true
         }
         if n.line == 261 { n.status = n.status & 31 }
-        n.next_dot = if picture { 8 } else { 341 }
+        n.next_dot = if n.line == 261 { 5 } else if picture { 8 } else { 341 }
         return
     }
     let on = nes_rendering(n)
+    if at == 5 {
+        // The first tile fetch after vertical blank also reaches the board.
+        if on && (n.ctrl & 0x38) == 0x10 { count_line(mut n) }
+        n.next_dot = 8
+        return
+    }
     if at <= 256 {
         if n.line < 240 { draw_tile(mut n, at - 8) }
         if on { fetch_tile(mut n, at / 8 + 1) }
@@ -83,8 +103,8 @@ priv fn ppu_event(mut n: Nes) {
         n.next_dot = 280
     } else if at == 280 {
         if on && n.line == 261 { n.v = (n.v & 0x041f) | (n.t & 0x7be0) }
-        n.next_dot = 324
-    } else if at == 324 {
+        n.next_dot = 325
+    } else if at == 325 {
         if on && (n.ctrl & 0x38) == 0x10 { count_line(mut n) }
         n.next_dot = 328
     } else if at == 338 {
@@ -130,20 +150,41 @@ priv fn next_row(mut n: Nes) {
     n.v = (v & 0xc1f) | (row << 5)
 }
 
+/// The dot at which this line's sprite search reports too many sprites, or
+/// 999. After eight matches the hardware steps through the wrong bytes, so it
+/// can miss a ninth sprite or report one that is not there.
+priv fn overflow_dot(n: Nes) -> u64 {
+    let height: u64 = if (n.ctrl & 32) != 0 { 16 } else { 8 }
+    let dot: u64 = 65
+    let count: u64 = 0
+    let byte: u64 = 0
+    for i in 0..64 {
+        let top = n.oam[i * 4 + byte].to_u64()
+        let inside = n.line >= top && n.line - top < height
+        dot += 2
+        if count == 8 {
+            if inside { return dot }
+            byte = (byte + 1) & 3
+        } else if inside {
+            count += 1
+            dot += 6
+        }
+    }
+    999
+}
+
 /// Sprite pixels keep color in bits 0–3. Bit 4 puts them behind the
 /// background and bit 5 marks sprite zero.
 priv fn find_sprites(mut n: Nes, on: bool) {
     for i in 0..256 { n.sprites[i] = 0 }
     if !on || n.line >= 240 { return }
+    if overflow_dot(n) <= 256 { n.status = n.status | 32 }
     let height: u64 = if (n.ctrl & 32) != 0 { 16 } else { 8 }
     let count: u64 = 0
     for i in 0..64 {
         let top = n.oam[i * 4].to_u64()
         if n.line < top || n.line - top >= height { continue }
-        if count == 8 {
-            n.status = n.status | 32
-            break
-        }
+        if count == 8 { break }
         count += 1
         let tile = n.oam[i * 4 + 1].to_u64()
         let look = n.oam[i * 4 + 2].to_u64()
@@ -172,10 +213,9 @@ priv fn find_sprites(mut n: Nes, on: bool) {
 
 priv fn draw_tile(mut n: Nes, left: u64) {
     let base = n.line * 256
-    let shades: u64 = if (n.mask & 1) != 0 { 0x30 } else { 0x3f }
     if !nes_rendering(n) {
         let entry: u64 = if (n.v & 0x3f00) == 0x3f00 { palette_at(n.v) } else { 0 }
-        let color = nes_color(n.palette[entry].to_u64() & shades)
+        let color = nes_shade(n, entry)
         for x in left..left + 8 { n.drawing[base + x] = color }
         return
     }
@@ -189,7 +229,7 @@ priv fn draw_tile(mut n: Nes, left: u64) {
             if (front & 32) != 0 && back != 0 && x != 255 { n.status = n.status | 64 }
             if back == 0 || (front & 16) == 0 { entry = 16 | (front & 15) }
         }
-        n.drawing[base + x] = nes_color(n.palette[entry].to_u64() & shades)
+        n.drawing[base + x] = nes_shade(n, entry)
     }
 }
 
@@ -224,25 +264,42 @@ priv fn catch_hit(mut n: Nes) {
     }
 }
 
+/// Remember when bits of the shared data latch were last driven.
+priv fn drive_bus(mut n: Nes, value: u64, bits: u64) {
+    n.ppu_bus = (n.ppu_bus & (255 ^ bits)) | (value & bits)
+    for i in 0..8 { if (bits & (1 << i)) != 0 { n.bus_time[i] = n.cycles } }
+}
+
+/// Bits nobody drives fade to zero after roughly 600 milliseconds.
+priv fn fade_bus(mut n: Nes) {
+    for i in 0..8 {
+        if n.cycles - n.bus_time[i] > 1073000 { n.ppu_bus = n.ppu_bus & (255 ^ (1 << i)) }
+    }
+}
+
 priv fn ppu_read(mut n: Nes, reg: u64) -> u64 {
+    fade_bus(mut n)
     if reg == 2 {
         catch_hit(mut n)
-        n.ppu_bus = (n.status & 0xe0) | (n.ppu_bus & 31)
+        if n.line < 240 && n.dot > 64 && nes_rendering(n) && n.dot >= overflow_dot(n) { n.status = n.status | 32 }
+        let status = n.status
+        drive_bus(mut n, status, 0xe0)
         n.status = n.status & 127
         n.second = false
         if n.line == 241 && n.dot == 0 { n.skip_blank = true }
         if blank_edge(n) { n.nmi = false }
     } else if reg == 4 {
         let value = n.oam[n.oam_addr].to_u64()
-        n.ppu_bus = if (n.oam_addr & 3) == 2 { value & 0xe3 } else { value }
+        drive_bus(mut n, if (n.oam_addr & 3) == 2 { value & 0xe3 } else { value }, 255)
     } else if reg == 7 {
         let addr = n.v & 0x3fff
         let value = ppu_memory(n, addr)
         if addr >= 0x3f00 {
-            n.ppu_bus = value | (n.ppu_bus & 0xc0)
+            drive_bus(mut n, value, 63)
             n.read_buffer = n.vram[name_at(n, addr)].to_u64()
         } else {
-            n.ppu_bus = n.read_buffer
+            let buffered = n.read_buffer
+            drive_bus(mut n, buffered, 255)
             n.read_buffer = value
         }
         step_address(mut n)
@@ -251,7 +308,7 @@ priv fn ppu_read(mut n: Nes, reg: u64) -> u64 {
 }
 
 priv fn ppu_write(mut n: Nes, reg: u64, value: u64) {
-    n.ppu_bus = value
+    drive_bus(mut n, value, 255)
     if reg == 0 {
         let ending = n.line == 261 && n.dot == 0
         if (n.ctrl & 128) == 0 && (value & 128) != 0 && (n.status & 128) != 0 && !ending { n.nmi = true }

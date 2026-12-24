@@ -47,6 +47,7 @@ priv struct Nes {
     priv second: bool
     priv read_buffer: u64
     priv ppu_bus: u64
+    priv bus_time: [u64; 8]
     priv oam_addr: u64
     priv line: u64
     priv dot: u64
@@ -124,7 +125,7 @@ priv fn nes_boot(cart: Vec<u8>) -> Nes {
         irq_on: false, board_irq: false, last_write: 0,
         a: 0, x: 0, y: 0, s: 0xfd, p: 0x24, pc: 0, cycles: 0, stall: 0, open_bus: 0,
         nmi: false, nmi_ready: false, irq_ready: false, jammed: false,
-        ctrl: 0, mask: 0, status: 0, v: 0, t: 0, fine_x: 0, second: false, read_buffer: 0, ppu_bus: 0,
+        ctrl: 0, mask: 0, status: 0, v: 0, t: 0, fine_x: 0, second: false, read_buffer: 0, ppu_bus: 0, bus_time: [0, 0, 0, 0, 0, 0, 0, 0],
         oam_addr: 0, line: 0, dot: 0, next_dot: 1, odd: false, frame_done: false, skip_blank: false,
         vram: zeros(4096), palette: zeros(32), oam: zeros(256), tiles: zeros(272), sprites: zeros(256),
         screen: blank(61440), drawing: blank(61440),
@@ -156,6 +157,15 @@ priv fn prg_read(n: Nes, addr: u64) -> u64 {
 }
 
 priv fn nes_read(mut n: Nes, addr: u64) -> u64 {
+    // While a sample byte is fetched the interrupted read is repeated. The
+    // controller sees one long extra read, and video memory sees two.
+    if n.stall > 0 && n.stall < 5 {
+        if addr == 0x4016 { pad_read(mut n, addr) }
+        if (addr & 0xe007) == 0x2007 {
+            ppu_read(mut n, 7)
+            ppu_read(mut n, 7)
+        }
+    }
     while n.stall > 0 {
         n.stall -= 1
         nes_tick(mut n)
@@ -273,6 +283,7 @@ priv fn visit_nes(mut n: Nes, mut c: Codec) {
     flag(mut c, mut n.second)
     word(mut c, mut n.read_buffer)
     word(mut c, mut n.ppu_bus)
+    word_list(mut c, mut n.bus_time)
     word(mut c, mut n.oam_addr)
     word(mut c, mut n.line)
     word(mut c, mut n.dot)
@@ -295,11 +306,11 @@ priv fn nes_plausible(n: Nes) -> bool {
     for i in 0..8 { if n.chr_bank[i] + 1024 > n.chr.len() { return false } }
     let registers: [u64; 11] = [n.a, n.x, n.y, n.s, n.p, n.open_bus, n.ctrl, n.mask, n.status, n.read_buffer, n.ppu_bus]
     let rest: [u64; 5] = [n.irq_latch, n.irq_count, n.oam_addr, n.buttons, n.shift]
-    let events = n.next_dot == 257 || n.next_dot == 261 || n.next_dot == 280 || n.next_dot == 324
-        || n.next_dot == 338 || n.next_dot == 340 || n.next_dot == 341 || n.next_dot == 1 || (n.next_dot % 8 == 0 && n.next_dot > 0 && n.next_dot <= 336)
+    let events = n.next_dot == 257 || n.next_dot == 261 || n.next_dot == 280 || n.next_dot == 325
+        || n.next_dot == 338 || n.next_dot == 340 || n.next_dot == 341 || n.next_dot == 1 || n.next_dot == 5 || (n.next_dot % 8 == 0 && n.next_dot > 0 && n.next_dot <= 336)
     all_below(registers, 256) && all_below(rest, 256) && all_below(n.board, 1 << 32)
         && n.pc < 65536 && n.v < 32768 && n.t < 32768 && n.fine_x < 8 && n.line < 262 && n.dot < n.next_dot && events
-        && n.cycles < (1 << 60) && n.last_write <= n.cycles && n.stall < 1000 && nes_sound_plausible(n.sound, n.cycles)
+        && n.cycles < (1 << 60) && all_below(n.bus_time, n.cycles + 1) && n.last_write <= n.cycles && n.stall < 1000 && nes_sound_plausible(n.sound, n.cycles)
 }
 
 impl Console for Nes {
@@ -308,7 +319,7 @@ impl Console for Nes {
     fn release_buttons(mut c: Nes) { c.buttons = 0 }
     fn visit_state(mut c: Nes, mut codec: Codec) { visit_nes(mut c, mut codec) }
     fn is_plausible(c: Nes) -> bool { nes_plausible(c) }
-    fn state_version() -> u64 { 0x101 }
+    fn state_version() -> u64 { 0x102 }
     fn clock(c: Nes) -> u64 { c.cycles }
     fn frame_clocks() -> u64 { NES_FRAME }
     fn clock_rate() -> u64 { 1789773 }
