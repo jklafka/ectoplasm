@@ -37,7 +37,7 @@ test "NES headers select a board and bad cartridges are refused" {
     let cart = nes_cart(0, 1)
     assert is_nes(cart) && nes_problem(cart) == ""
     assert nes_mapper(nes_cart(66, 2)) == 66
-    assert nes_problem(nes_cart(5, 1)) == "Cartridge board 5 is not supported yet."
+    assert nes_problem(nes_cart(6, 1)) == "Cartridge board 6 is not supported yet."
     assert nes_problem(cart.slice(0, 20000)) == "The cartridge file is shorter than its header says."
     assert !is_nes(paddle())
     // Text left in the header must not change the board.

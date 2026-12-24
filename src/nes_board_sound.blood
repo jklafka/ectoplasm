@@ -1,0 +1,207 @@
+namespace ectoplasm
+
+// Sound channels that some cartridge boards add to the console's own.
+
+priv struct BoardSound {
+    priv kind: u64
+    priv regs: Vec<u8>
+    priv phase: [u64; 8]
+    priv wait: [u64; 8]
+    priv length: [u64; 2]
+    priv decay: [u64; 2]
+    priv decay_wait: [u64; 2]
+    priv restart: [bool; 2]
+    priv step: u64
+    /// MMC5 sample level, VRC6 sawtooth level or Namco's sound-off switch.
+    priv level: u64
+}
+
+priv fn new_board_sound(kind: u64) -> BoardSound {
+    BoardSound { kind: kind, regs: zeros(128), phase: [0, 0, 0, 0, 0, 0, 0, 0], wait: [1, 1, 1, 1, 1, 1, 1, 1], length: [0, 0],
+        decay: [0, 0], decay_wait: [0, 0], restart: [false, false], step: 7457, level: 0 }
+}
+
+/// Cycles until the next step of a waveform, and its share of `left`.
+priv fn board_part(mut s: BoardSound, ch: u64, left: u64) -> u64 {
+    let part = std.num.min(left, s.wait[ch])
+    s.wait[ch] -= part
+    part
+}
+
+/// Level times duration, on the scale the console's mixer uses. One level of
+/// a console pulse channel is 752.
+priv fn board_area(mut s: BoardSound, span: u64) -> u64 {
+    match s.kind {
+        5 => mmc5_area(mut s, span),
+        19 => namco_area(mut s, span),
+        24 | 26 => vrc6_area(mut s, span),
+        69 => sunsoft_area(mut s, span),
+        _ => 0,
+    }
+}
+
+priv fn mmc5_playing(s: BoardSound) -> u64 { (if s.length[0] > 0 { 1 } else { 0 }) | (if s.length[1] > 0 { 2 } else { 0 }) }
+
+priv fn mmc5_sound_write(mut s: BoardSound, at: u64, value: u64) {
+    s.regs[at] = value.to_u8()
+    if at == 0x11 {
+        // Zero is ignored. The bit in $5010 selects reading instead.
+        if value > 0 && (s.regs[0x10] & 1) == 0 { s.level = value }
+    } else if at == 0x15 {
+        for i in 0..2 { if (value & (1 << i)) == 0 { s.length[i] = 0 } }
+    } else if at == 3 || at == 7 {
+        let i = at / 4
+        if (s.regs[0x15].to_u64() & (1 << i)) != 0 { s.length[i] = NES_LENGTHS[value >> 3] }
+        s.phase[i] = 0
+        s.restart[i] = true
+    }
+}
+
+priv fn mmc5_area(mut s: BoardSound, span: u64) -> u64 {
+    // Volume and length both step 240 times a second.
+    if s.step > span { s.step -= span } else {
+        s.step += 7457 - span
+        for i in 0..2 {
+            let control = s.regs[i * 4].to_u64()
+            if s.restart[i] {
+                s.restart[i] = false
+                s.decay[i] = 15
+                s.decay_wait[i] = control & 15
+            } else if s.decay_wait[i] > 0 {
+                s.decay_wait[i] -= 1
+            } else {
+                s.decay_wait[i] = control & 15
+                if s.decay[i] > 0 { s.decay[i] -= 1 } else if (control & 32) != 0 { s.decay[i] = 15 }
+            }
+            if (control & 32) == 0 && s.length[i] > 0 { s.length[i] -= 1 }
+        }
+    }
+    let area = s.level * span * 335 / 2
+    let duties: [u64; 4] = [0x02, 0x06, 0x1e, 0xf9]
+    for i in 0..2 {
+        if s.length[i] == 0 { continue }
+        let control = s.regs[i * 4].to_u64()
+        let volume = if (control & 16) != 0 { control & 15 } else { s.decay[i] }
+        let period = (s.regs[i * 4 + 2].to_u64() | ((s.regs[i * 4 + 3].to_u64() & 7) << 8)) * 2 + 2
+        let left = span
+        while left > 0 {
+            let high = (duties[control >> 6] >> s.phase[i]) & 1
+            let part = board_part(mut s, i, left)
+            area += high * volume * part * 752
+            left -= part
+            if s.wait[i] == 0 {
+                s.wait[i] = period
+                s.phase[i] = (s.phase[i] + 1) & 7
+            }
+        }
+    }
+    area
+}
+
+priv fn vrc6_area(mut s: BoardSound, span: u64) -> u64 {
+    let area: u64 = 0
+    let speed = s.regs[3].to_u64()
+    let shift: u64 = if (speed & 4) != 0 { 8 } else if (speed & 2) != 0 { 4 } else { 0 }
+    for ch in 0..3 {
+        let control = s.regs[ch * 4].to_u64()
+        let high = s.regs[ch * 4 + 2].to_u64()
+        if high < 128 { continue }
+        let period = ((s.regs[ch * 4 + 1].to_u64() | ((high & 15) << 8)) >> shift) + 1
+        let left = span
+        while left > 0 {
+            let level = if ch == 2 { s.level >> 3 } else if control > 127 || s.phase[ch] <= (control >> 4) { control & 15 } else { 0 }
+            if (speed & 1) != 0 {
+                area += level * left * 752
+                break
+            }
+            let part = board_part(mut s, ch, left)
+            area += level * part * 752
+            left -= part
+            if s.wait[ch] > 0 { continue }
+            s.wait[ch] = period
+            if ch < 2 {
+                s.phase[ch] = (s.phase[ch] + 1) & 15
+            } else {
+                // The sawtooth adds its rate on every other of 14 steps.
+                s.phase[2] = (s.phase[2] + 1) % 14
+                if s.phase[2] == 0 { s.level = 0 } else if s.phase[2] % 2 == 0 { s.level = (s.level + (control & 63)) & 255 }
+            }
+        }
+    }
+    area
+}
+
+/// Up to eight waves take turns of 15 cycles, starting from the last one.
+/// Phase 0 holds the channel whose turn it is.
+priv fn namco_area(mut s: BoardSound, span: u64) -> u64 {
+    if s.level == 1 { return 0 }
+    let area: u64 = 0
+    let left = span
+    while left > 0 {
+        let count = ((s.regs[0x7f].to_u64() >> 4) & 7) + 1
+        let base = 0x78 - (s.phase[0] % count) * 8
+        let length = 256 - (s.regs[base + 4].to_u64() & 0xfc)
+        let place = s.regs[base + 5].to_u64() % length
+        let at = (s.regs[base + 6].to_u64() + place) & 255
+        let pair = s.regs[at / 2].to_u64()
+        let digit = if at % 2 == 0 { pair & 15 } else { pair >> 4 }
+        let part = board_part(mut s, 0, left)
+        area += digit * (s.regs[base + 7].to_u64() & 15) * part * 100
+        left -= part
+        if s.wait[0] > 0 { continue }
+        s.wait[0] = 15
+        s.phase[0] = (s.phase[0] + 1) % count
+        let next = 0x78 - s.phase[0] * 8
+        let pitch = s.regs[next].to_u64() | (s.regs[next + 2].to_u64() << 8) | ((s.regs[next + 4].to_u64() & 3) << 16)
+        let size = (256 - (s.regs[next + 4].to_u64() & 0xfc)) << 16
+        let phase = ((s.regs[next + 1].to_u64() | (s.regs[next + 3].to_u64() << 8) | (s.regs[next + 5].to_u64() << 16)) + pitch) % size
+        s.regs[next + 1] = (phase & 255).to_u8()
+        s.regs[next + 3] = ((phase >> 8) & 255).to_u8()
+        s.regs[next + 5] = (phase >> 16).to_u8()
+    }
+    area
+}
+
+/// The three square channels. Each volume step is three decibels. The noise
+/// and envelope units, which no licensed game used, are left out.
+priv const SUNSOFT_LEVELS: [u64; 16] = [0, 118, 167, 236, 333, 471, 665, 940, 1327, 1875, 2648, 3741, 5284, 7464, 10543, 14892]
+
+priv fn sunsoft_area(mut s: BoardSound, span: u64) -> u64 {
+    let area: u64 = 0
+    for ch in 0..3 {
+        let level = SUNSOFT_LEVELS[s.regs[8 + ch].to_u64() & 15]
+        if level == 0 || (s.regs[8 + ch] & 16) != 0 || (s.regs[7].to_u64() & (1 << ch)) != 0 { continue }
+        let pitch = s.regs[ch * 2].to_u64() | ((s.regs[ch * 2 + 1].to_u64() & 15) << 8)
+        let period = std.num.max(pitch, 1) * 16
+        let left = span
+        while left > 0 {
+            let part = board_part(mut s, ch, left)
+            area += s.phase[ch] * level * part
+            left -= part
+            if s.wait[ch] == 0 {
+                s.wait[ch] = period
+                s.phase[ch] = 1 - s.phase[ch]
+            }
+        }
+    }
+    area
+}
+
+priv fn visit_board_sound(mut s: BoardSound, mut c: Codec) {
+    bytes(mut c, mut s.regs)
+    word_list(mut c, mut s.phase)
+    word_list(mut c, mut s.wait)
+    word_list(mut c, mut s.length)
+    word_list(mut c, mut s.decay)
+    word_list(mut c, mut s.decay_wait)
+    for i in 0..2 { flag(mut c, mut s.restart[i]) }
+    word(mut c, mut s.step)
+    word(mut c, mut s.level)
+}
+
+priv fn board_sound_plausible(s: BoardSound) -> bool {
+    let limit: u64 = if s.kind == 69 { 2 } else if s.kind == 5 || s.kind == 19 { 8 } else { 16 }
+    for wait in s.wait { if wait == 0 { return false } }
+    all_below(s.phase, limit) && all_below(s.wait, 70000) && all_below(s.length, 256) && all_below(s.decay, 16) && all_below(s.decay_wait, 16)
+        && s.step > 0 && s.step <= 7457 && s.level < 256
+}

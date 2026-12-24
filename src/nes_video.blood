@@ -78,12 +78,14 @@ priv fn ppu_event(mut n: Nes) {
             n.frame_done = true
         }
         if n.line == 261 { n.status = n.status & 31 }
-        n.next_dot = if n.line == 261 { 5 } else if picture { 8 } else { 341 }
+        if n.mapper == 5 && n.line == 240 { n.more[56] = 0 }
+        n.next_dot = if n.line == 261 || (picture && n.mapper == 5) { 5 } else if picture { 8 } else { 341 }
         return
     }
     let on = nes_rendering(n)
     if at == 5 {
         // The first tile fetch after vertical blank also reaches the board.
+        if on && n.mapper == 5 && n.line < 240 { mmc5_line(mut n) }
         if on && (n.ctrl & 0x38) == 0x10 { count_line(mut n) }
         n.next_dot = 8
         return
@@ -118,6 +120,11 @@ priv fn ppu_event(mut n: Nes) {
 
 priv fn fetch_tile(mut n: Nes, slot: u64) {
     let v = n.v
+    if n.mapper == 5 {
+        let parts = mmc5_fetch(n, slot)
+        put_tile(mut n, slot, parts[0], parts[1], parts[2])
+        return
+    }
     let tile = n.vram[name_at(n, v)].to_u64()
     let group = n.vram[name_at(n, 0x3c0 | (v & 0xc00) | ((v >> 4) & 0x38) | ((v >> 2) & 7))].to_u64()
     let color = ((group >> (((v >> 4) & 4) | (v & 2))) & 3) << 2
@@ -125,6 +132,12 @@ priv fn fetch_tile(mut n: Nes, slot: u64) {
     let low = chr_read(n, addr)
     let high = chr_read(n, addr + 8)
     if n.mapper == 9 || n.mapper == 10 { board_latch(mut n, addr + 8) }
+    put_tile(mut n, slot, low, high, color)
+}
+
+/// Unpack one tile row, then move to the next column.
+priv fn put_tile(mut n: Nes, slot: u64, low: u64, high: u64, color: u64) {
+    let v = n.v
     for i in 0..8 {
         let bit = 7 - i
         let value = ((low >> bit) & 1) | (((high >> bit) & 1) << 1)
@@ -234,7 +247,7 @@ priv fn draw_tile(mut n: Nes, left: u64) {
 }
 
 priv fn ppu_memory(n: Nes, addr: u64) -> u64 {
-    if addr < 0x2000 { return chr_read(n, addr) }
+    if addr < 0x2000 { return if n.mapper == 5 && n.more[49] == 1 { mmc5_back(n, addr) } else { chr_read(n, addr) } }
     if addr >= 0x3f00 { return n.palette[palette_at(addr)].to_u64() & (if (n.mask & 1) != 0 { 0x30 } else { 0x3f }) }
     n.vram[name_at(n, addr)].to_u64()
 }
@@ -317,6 +330,7 @@ priv fn ppu_write(mut n: Nes, reg: u64, value: u64) {
         n.t = (n.t & 0x73ff) | ((value & 3) << 10)
     } else if reg == 1 {
         n.mask = value
+        if n.mapper == 5 && (value & 24) == 0 { n.more[56] = 0 }
     } else if reg == 3 {
         n.oam_addr = value
     } else if reg == 4 {
@@ -343,6 +357,8 @@ priv fn ppu_write(mut n: Nes, reg: u64, value: u64) {
         let addr = n.v & 0x3fff
         if addr >= 0x3f00 {
             n.palette[palette_at(addr)] = (value & 63).to_u8()
+        } else if n.extra {
+            extra_vram_write(mut n, addr, value)
         } else if addr >= 0x2000 {
             let at = name_at(n, addr)
             n.vram[at] = value.to_u8()
