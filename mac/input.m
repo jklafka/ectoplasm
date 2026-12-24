@@ -45,19 +45,17 @@ void input_clear(void) {
     memset(current, 0, sizeof current);
 }
 
-bool input_key(NSEvent *event) {
+void input_key(NSEvent *event) {
     // Release by hardware key, since the character may have changed meanwhile.
     uint8_t *slot = &pressed[event.keyCode & 255];
     if (event.type == NSEventTypeKeyUp) {
         *slot = 0;
-        return false;
+        return;
     }
     unsigned code = keyCode(event);
-    if (event.modifierFlags & NSEventModifierFlagCommand) return code == 'q' || code == 'w';
-    if (!code || event.isARepeat) return false;
+    if (!code || event.isARepeat || (event.modifierFlags & NSEventModifierFlagCommand)) return;
     *slot = code;
     set(taps, code); // Keep taps shorter than a frame.
-    return false;
 }
 
 static void readPad(void) {
