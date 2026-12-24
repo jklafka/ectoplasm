@@ -39,6 +39,8 @@ test "every hardware field survives a round trip" {
     m.eeprom_block = 80
     m.wait_mask = 77
     m.bios_bus = 1234
+    m.origin = [21, 22, 23, 24]
+    m.windows_open = 2
     m.dma_src = [1, 2, 3, 4]
     m.dma_dst = [5, 6, 7, 8]
     m.timers = [9, 10, 11, 12]
@@ -88,6 +90,7 @@ test "every hardware field survives a round trip" {
     assert n.r[3] == 103 && n.irq_waits == [5, 0, 9] && n.sp[0] == 6 && n.lr[5] == 12 && n.fiq[4] == 5
     assert n.flash_id && n.halted && n.thumb && n.negative && n.zero && n.carry && n.overflow && n.irq_check && !n.nonseq
     assert n.sound.held[0] == 0 - 128 && n.sound.held[1] == 127 && n.sound.head[1] == 31 && n.sound.fifo[9] == 200
+    assert n.origin[3] == 24 && n.windows_open == 2
     assert n.timer_due == 5000 && n.elapsed[3] == 20 && n.save_data[31] == 4 && n.dirty
     assert n.sound.tone.on[2] && n.sound.tone.length[2] == 256 && n.sound.tone.phase[2] == 63 && n.sound.tone.wave[31] == 17
     assert n.sound.tone.sweep_on && n.sound.tone.sweep_pitch == 1000 && n.sound.tone.divider == 300 && n.sound.tone.shift == 99

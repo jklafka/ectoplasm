@@ -26,6 +26,8 @@ priv fn background(m: Machine, bg: u64, attr: u64, y: u64, mut row: Vec<u64>) {
         let tx = (sx & 7) ^ (if (entry & 1024) != 0 { 7 } else { 0 })
         let ty = (sy & 7) ^ (if (entry & 2048) != 0 { 7 } else { 0 })
         let tile = tiles + (entry & 1023) * (if full { 64 } else { 32 })
+        // Backgrounds cannot reach the sprite half of video memory.
+        if tile >= VRAM + 0x10000 { continue }
         let index = texel(m, tile, tx, ty, full, entry >> 12)
         if index != 0 { overlay(mut row, x, load(m, 0x05000000 + index * 2, 2), 1 << bg, false) }
     }
@@ -36,36 +38,73 @@ priv fn matrix_term(m: Machine, addr: u64) -> i64 {
     if v >= 32768 { v - 65536 } else { v }
 }
 
-/// Inverse-map each visible dot through the signed 8.8 OAM matrix.
-/// Double-size changes the clipping rectangle, not the source tile dimensions.
-priv fn objects(m: Machine, control: u64, priority: u64, y: u64, mut row: Vec<u64>) {
-    let widths: [u64; 12] = [8,16,32,64, 16,32,32,64, 8,8,16,32]
-    let heights: [u64; 12] = [8,16,32,64, 8,8,16,32, 16,32,32,64]
+priv const OBJ_WIDTHS: [u64; 12] = [8,16,32,64, 16,32,32,64, 8,8,16,32]
+priv const OBJ_HEIGHTS: [u64; 12] = [8,16,32,64, 8,8,16,32, 16,32,32,64]
+
+/// Sprites are read in order until the line's time runs out. Returns how
+/// many are reached. Looking at one takes 2 clocks, drawing it far more.
+priv fn sprites_reached(m: Machine, control: u64, y: u64) -> u64 {
+    if (control & 4096) == 0 { return 0 }
+    let left: i64 = if (control & 32) != 0 { 954 } else { 1210 }
     for n in 0..128 {
-        let addr = 0x07000000 + (127 - n) * 8
+        if n > 0 { left -= 2 }
+        if left <= 0 { return n }
+        let addr = 0x07000000 + n * 8
         let a = load(m, addr, 2)
-        if (a & 0x300) == 512 || (a >> 14) == 3 || (a & 0xc00) == 0xc00 { continue }
-        if ((a & 0xc00) == 0x800) != (priority == 4) { continue }
+        if (a & 0x300) == 512 || (a >> 14) == 3 { continue }
         let b = load(m, addr + 2, 2)
         let shape = (a >> 14) * 4 + (b >> 14)
-        let height = heights[shape]
-        let width = widths[shape]
+        let scale: u64 = if (a & 512) != 0 { 2 } else { 1 }
+        if ((y + 256 - (a & 255)) & 255) >= OBJ_HEIGHTS[shape] * scale { continue }
+        let width = (OBJ_WIDTHS[shape] * scale).to_i64()
+        let x = (b & 511).to_i64()
+        if x >= 240 && x + width < 512 { continue }
+        let hidden = if x >= 256 { 512 - x } else { 0 }
+        left -= if (a & 256) != 0 { 8 + 2 * width - hidden } else { width - 2 - hidden / 2 }
+    }
+    128
+}
+
+/// Fill the sprite half of the row, 240 entries after the picture. Each
+/// holds color, priority << 16, translucent << 18 and used << 19.
+/// Dots go through the signed 8.8 OAM matrix. Double size changes the
+/// clipping rectangle, not the source tile dimensions.
+priv fn objects(m: Machine, control: u64, y: u64, mut row: Vec<u64>) {
+    for n in 0..sprites_reached(m, control, y) {
+        let addr = 0x07000000 + n * 8
+        let a = load(m, addr, 2)
+        if (a & 0x300) == 512 || (a >> 14) == 3 || (a & 0xc00) == 0xc00 { continue }
+        let window = (a & 0xc00) == 0x800
+        if window && (control & 0x8000) == 0 { continue }
+        let b = load(m, addr + 2, 2)
+        let shape = (a >> 14) * 4 + (b >> 14)
+        let height = OBJ_HEIGHTS[shape]
+        let width = OBJ_WIDTHS[shape]
         let scale: u64 = if (a & 512) != 0 { 2 } else { 1 }
         let mosaic = if (a & 4096) != 0 { read_byte(m, 0x0400004d) } else { 0 }
         let dy = (y + 256 - (a & 255)) & 255
         if dy >= height * scale { continue }
+        // Mosaic blocks line up with the screen, not with the sprite.
+        let rise = std.num.min(y % (1 + (mosaic >> 4)), dy)
         let c = load(m, addr + 4, 2)
-        if priority != 4 && ((c >> 10) & 3) != priority { continue }
+        let priority = (c >> 10) & 3
+        // A bitmap covers the first half of the sprite tiles.
+        if (control & 7) >= 3 && (c & 1023) < 512 { continue }
         let full = (a & 0x2000) != 0
+        let first = if full && (control & 64) == 0 { c & 1022 } else { c & 1023 }
         let stride: u64 = if full { 2 } else { 1 }
         let pitch: u64 = if (control & 64) != 0 { width / 8 * stride } else { 32 }
         let affine = (a & 256) != 0
         let matrix = 0x07000006 + ((b >> 9) & 31) * 32
-        for dx in 0..width * scale {
+        // The last mosaic block keeps its full width past the sprite's edge.
+        let block = 1 + (mosaic & 15)
+        let over = ((b & 511) + width * scale) & 511
+        let extra = if over < 240 { (block - over % block) % block } else { 0 }
+        for dx in 0..width * scale + extra {
             let x = (b + dx) & 511
             if x >= 240 { continue }
-            let sx = dx - dx % (1 + (mosaic & 15))
-            let sy = dy - dy % (1 + (mosaic >> 4))
+            let sx = dx - std.num.min(x % block, dx)
+            let sy = dy - rise
             if affine {
                 let u = sx.to_i64() - (width * scale / 2).to_i64()
                 let v = sy.to_i64() - (height * scale / 2).to_i64()
@@ -76,42 +115,89 @@ priv fn objects(m: Machine, control: u64, priority: u64, y: u64, mut row: Vec<u6
                 sy = ty.to_u64() >> 8
                 if sx >= width || sy >= height { continue }
             } else {
+                sx = std.num.min(sx, width - 1)
                 if (b & 4096) != 0 { sx = width - 1 - sx }
                 if (b & 8192) != 0 { sy = height - 1 - sy }
             }
-            let tile = (c & 1023) + (sy >> 3) * pitch
-            let base = VRAM + 0x10000 + ((tile + (sx >> 3) * stride) & 1023) * 32
+            let tile = first + (sy >> 3) * pitch
+            let across = (sx >> 3) * stride
+            // A two-dimensional layout wraps within its row of 32 tiles.
+            tile = if (control & 64) != 0 { tile + across } else { (tile & 0xffe0) | ((tile + across) & 31) }
+            tile = tile & 1023
+            let base = VRAM + 0x10000 + tile * 32
             let index = texel(m, base, sx & 7, sy & 7, full, c >> 12)
-            if index == 0 { continue }
-            if priority == 4 {
+            if window {
                 let mask = read_byte(m, 0x0400004b) & 63
-                row[x] = (row[x] & 0x3fffff) | (mask << 48)
-            } else {
-                overlay(mut row, x, load(m, 0x05000200 + index * 2, 2), 16, (a & 1024) != 0)
+                if index != 0 { row[x] = (row[x] & 0x3fffff) | (mask << 48) }
+                continue
+            }
+            let old = row[240 + x]
+            if old != 0 && ((old >> 16) & 3) <= priority { continue }
+            if index != 0 {
+                let color = load(m, 0x05000200 + index * 2, 2) & 32767
+                row[240 + x] = color | (priority << 16) | ((a & 1024) << 8) | 0x80000
+            } else if old != 0 {
+                // A clear dot of a nearer sprite still lifts the one below.
+                row[240 + x] = (old & 0xcffff) | (priority << 16)
             }
         }
     }
 }
 
-priv fn reference_point(m: Machine, addr: u64) -> i64 {
-    let value = (load(m, addr, 4) & 0xfffffff).to_i64()
+priv fn signed28(raw: u64) -> i64 {
+    let value = raw.to_i64()
     if value >= 0x8000000 { value - 0x10000000 } else { value }
 }
 
+/// The start point is copied when it is written and at the top of a frame,
+/// then moves by the matrix after each line. Games rewrite it between lines.
+priv fn load_origin(mut m: Machine, index: u64) {
+    let value = load(m, 0x04000028 + (index & 1) * 4 + (index / 2) * 16, 4)
+    m.origin[index] = value & 0xfffffff
+}
+
+priv fn step_origins(mut m: Machine) {
+    for i in 0..4 {
+        let step = load(m, 0x04000022 + (i & 1) * 4 + (i / 2) * 16, 2)
+        m.origin[i] = (m.origin[i] + extend(step, 16)) & 0xfffffff
+    }
+}
+
 /// BG2/BG3 affine maps use one byte per tile and signed 24.8 coordinates.
-priv fn affine_background(m: Machine, bg: u64, attr: u64, y: u64, mut row: Vec<u64>) {
+/// Modes 3 to 5 send a bitmap through the same matrix.
+priv fn affine_background(m: Machine, control: u64, bg: u64, attr: u64, y: u64, mut row: Vec<u64>) {
     let matrix = 0x04000020 + (bg - 2) * 16
     let dx = matrix_term(m, matrix)
     let dy = matrix_term(m, matrix + 4)
-    let start_x = reference_point(m, matrix + 8) + y.to_i64() * matrix_term(m, matrix + 2)
-    let start_y = reference_point(m, matrix + 12) + y.to_i64() * matrix_term(m, matrix + 6)
+    let mosaic = if (attr & 64) != 0 { read_byte(m, 0x0400004c) } else { 0 }
+    let back = (y % (1 + (mosaic >> 4))).to_i64()
+    let start_x = signed28(m.origin[bg * 2 - 4]) - back * matrix_term(m, matrix + 2)
+    let start_y = signed28(m.origin[bg * 2 - 3]) - back * matrix_term(m, matrix + 6)
+    let mode = control & 7
+    if mode >= 3 {
+        let right = (if mode == 5 { 160i64 } else { 240i64 }) * 256
+        let bottom = (if mode == 5 { 128i64 } else { 160i64 }) * 256
+        let page: u64 = if (control & 16) != 0 { 0xa000 } else { 0 }
+        for x in 0..240 {
+            let step = (x - x % (1 + (mosaic & 15))).to_i64()
+            let tx = start_x + step * dx
+            let ty = start_y + step * dy
+            if tx < 0 || ty < 0 || tx >= right || ty >= bottom { continue }
+            let sx = tx.to_u64() >> 8
+            let sy = ty.to_u64() >> 8
+            if mode == 4 && read_byte(m, VRAM + page + sy * 240 + sx) == 0 { continue }
+            overlay(mut row, x, pixel(m, control, sx, sy), 4, false)
+        }
+        return
+    }
     let size: u64 = 128 << (attr >> 14)
     let wrap = (attr & 8192) != 0
     let map_base = VRAM + ((attr >> 8) & 31) * 2048
     let tiles = VRAM + ((attr >> 2) & 3) * 16384
     for x in 0..240 {
-        let tx = start_x + x.to_i64() * dx
-        let ty = start_y + x.to_i64() * dy
+        let step = (x - x % (1 + (mosaic & 15))).to_i64()
+        let tx = start_x + step * dx
+        let ty = start_y + step * dy
         let limit = size.to_i64() * 256
         if !wrap && (tx < 0 || ty < 0 || tx >= limit || ty >= limit) { continue }
         let sx = ((tx + 0x10000000).to_u64() >> 8) & (size - 1)
@@ -126,6 +212,7 @@ priv fn tile_row(m: Machine, control: u64, y: u64, mut row: Vec<u64>) {
     let backdrop = load(m, 0x05000000, 2)
     row.clear()
     for _ in 0..240 { row.push((backdrop & 32767) | (32 << 16) | (63 << 48)) }
+    for _ in 0..240 { row.push(0) }
     windows(m, control, y, mut row)
     for p in 0..4 {
         let priority = 3 - p
@@ -133,16 +220,21 @@ priv fn tile_row(m: Machine, control: u64, y: u64, mut row: Vec<u64>) {
             let bg = 3 - i
             if (control & (256 << bg)) == 0 { continue }
             let mode = control & 7
-            if (mode == 1 && bg == 3) || (mode == 2 && bg < 2) { continue }
+            if (mode == 1 && bg == 3) || (mode == 2 && bg < 2) || (mode >= 3 && bg != 2) { continue }
             let attr = load(m, 0x04000008 + bg * 2, 2)
             if (attr & 3) != priority { continue }
             if mode != 0 && bg >= 2 {
-                affine_background(m, bg, attr, y, mut row)
+                affine_background(m, control, bg, attr, y, mut row)
             } else {
                 background(m, bg, attr, y, mut row)
             }
         }
-        if (control & 4096) != 0 { objects(m, control, priority, y, mut row) }
+        if (control & 4096) == 0 { continue }
+        for x in 0..240 {
+            let dot = row[240 + x]
+            if dot == 0 || ((dot >> 16) & 3) != priority { continue }
+            overlay(mut row, x, dot, 16, (dot & 0x40000) != 0)
+        }
     }
     let blend = load(m, 0x04000050, 2)
     let weights = load(m, 0x04000052, 2)
@@ -157,11 +249,15 @@ priv fn tile_row(m: Machine, control: u64, y: u64, mut row: Vec<u64>) {
 /// during VBlank affect the next frame, never a previously displayed row.
 priv fn scanline(mut m: Machine, y: u64) {
     let control = load(m, 0x04000000, 2)
-    let tiled = (control & 128) == 0 && (control & 7) <= 2
+    let blank = (control & 128) != 0 || (control & 7) > 5
     let row = std.mem.replace(mut m.row, Vec.new<u64>())
-    if tiled { tile_row(m, control, y, mut row) }
+    if y == 0 {
+        for i in 0..4 { load_origin(mut m, i) }
+    }
+    if !blank { tile_row(m, control, y, mut row) }
+    step_origins(mut m)
     for x in 0..240 {
-        let color = if tiled { row[x] } else { pixel(m, control, x, y) }
+        let color = if blank { 0x7fff } else { row[x] }
         let index = y * 240 + x
         m.drawing[index] = (color & 32767).to_u16()
     }

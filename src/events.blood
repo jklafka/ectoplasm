@@ -72,6 +72,7 @@ priv fn display_event(mut m: Machine, phase: u64) {
         if (status & 36) == 36 { requests = requests | 4 }
     } else {
         status = status | 2
+        step_windows(mut m, line)
         if line < 160 { scanline(mut m, line) }
         if (status & 16) != 0 { requests = requests | 2 }
     }

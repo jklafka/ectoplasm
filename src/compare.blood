@@ -42,6 +42,7 @@ priv fn session(mut m: Machine, args: Vec<str>, start: u64, compare: bool, mut e
     let number: u64 = 0
     let mismatches: u64 = 0
     let last: u64 = 0
+    let real: u64 = 0
     for i in start..args.len() {
         let pair = args[i].split(":")
         if pair.len() != 2 { return 2 }
@@ -64,9 +65,13 @@ priv fn session(mut m: Machine, args: Vec<str>, start: u64, compare: bool, mut e
                 }
                 last = differences(m.screen, expected, number, mismatches == 0)
                 if last > 0 {
-                    if mismatches == 0 {
-                        report(m)
-                        write_pair(m.screen, expected)?
+                    if beyond_rounding(m.screen, expected) {
+                        if real == 0 {
+                            std.sys.Stdio.eprintln("first beyond rounding frame=$number")
+                            report(m)
+                            write_pair(m.screen, expected)?
+                        }
+                        real += 1
                     }
                     mismatches += 1
                 }
@@ -74,12 +79,32 @@ priv fn session(mut m: Machine, args: Vec<str>, start: u64, compare: bool, mut e
         }
     }
     if compare {
-        std.sys.Stdio.eprintln("frames=$number differing_frames=$mismatches final_differing_pixels=$last")
+        std.sys.Stdio.eprintln("frames=$number differing_frames=$mismatches beyond_rounding=$real final_differing_pixels=$last")
         return if mismatches == 0 { 0 } else { 1 }
     }
     report(m)
     std.sys.Stdio.write_out(frame(m))?
     0
+}
+
+/// mGBA blends at eight bits per channel, the hardware at five. The results
+/// can be one step apart.
+priv fn beyond_rounding(ours: Vec<u16>, theirs: [u16]) -> bool {
+    for i in 0..ours.len() {
+        let a = ours[i].to_u64()
+        let b = theirs[i].to_u64()
+        for j in 0..3 {
+            let x = (a >> (j * 5)) & 31
+            let y = (b >> (j * 5)) & 31
+            if x > y + 1 || y > x + 1 { return true }
+        }
+    }
+    false
+}
+
+test "the comparison allows one step per color channel" {
+    let theirs: [u16; 2] = [0x0421, 0]
+    assert !beyond_rounding([0, 0x0421], theirs) && beyond_rounding([0, 2], theirs)
 }
 
 priv fn simple_session<C: Console>(cart: Vec<u8>, args: Vec<str>) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {

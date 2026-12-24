@@ -98,6 +98,8 @@ priv fn visit(mut m: Machine, mut c: Codec) {
     }
     word_list(mut c, mut m.irq_waits)
     word(mut c, mut m.bios_bus)
+    word_list(mut c, mut m.origin)
+    word(mut c, mut m.windows_open)
     word_list(mut c, mut m.dma_src)
     word_list(mut c, mut m.dma_dst)
     word_list(mut c, mut m.timers)
@@ -154,7 +156,7 @@ priv fn all_below(values: [u64], limit: u64) -> bool {
 /// Values that running code can never produce would stop the emulator later.
 priv fn plausible(m: Machine) -> bool {
     let limit = MASK + 1
-    let small = all_below(m.r, limit) && all_below(m.dma_src, limit) && all_below(m.dma_dst, limit)
+    let small = all_below(m.r, limit) && all_below(m.origin, 1 << 28) && all_below(m.dma_src, limit) && all_below(m.dma_dst, limit)
         && all_below(m.saved, limit) && all_below(m.fiq, limit) && all_below(m.sp, limit) && all_below(m.lr, limit)
         && all_below(m.timers, 65536) && all_below(m.reload, 65536) && all_below(m.elapsed, 1024)
         && all_below(m.sound.head, 32) && all_below(m.sound.count, 33)
@@ -163,7 +165,7 @@ priv fn plausible(m: Machine) -> bool {
     let tone_ok = all_below(t.length, 257) && all_below(t.volume, 16) && all_below(t.fade, 8)
         && all_below(t.clock, 1 << 32) && all_below(t.phase, 64) && t.phase[0] < 8 && t.phase[1] < 8
         && t.shift < 32768 && t.sweep_wait < 9 && (t.sweep_wait > 0 || !t.sweep_on) && t.sweep_pitch < 2048 && t.divider < 512
-    small && bank_ok && tone_ok && m.flash_step < 8 && m.eeprom_block <= 8184 && m.bios_bus < limit && m.control < limit
+    small && m.windows_open < 4 && bank_ok && tone_ok && m.flash_step < 8 && m.eeprom_block <= 8184 && m.bios_bus < limit && m.control < limit
         && m.ticks < (1 << 60) && m.busy < (1 << 40) && m.timer_clock <= m.ticks && m.timer_due > m.ticks
         && m.sound.frames < (1 << 60)
 }

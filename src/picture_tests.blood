@@ -1,0 +1,203 @@
+namespace ectoplasm
+
+priv fn half(mut m: Machine, addr: u64, value: u64) { store(mut m, addr, 2, value) }
+
+/// An 8 by 8 sprite using tile 513, whose every dot is color 1 of bank 0.
+priv fn sprite_scene() -> Machine {
+    let m = boot([])
+    for i in 0..128 { half(mut m, 0x07000000 + i * 8, 512) }
+    for i in 0..16 { half(mut m, VRAM + 0x10000 + 513 * 32 + i * 2, 0x1111) }
+    half(mut m, 0x05000202, 31)
+    half(mut m, 0x07000000, 0)
+    half(mut m, 0x07000002, 0)
+    half(mut m, 0x07000004, 513)
+    m
+}
+
+test "bitmaps scale, and sprites appear above them" {
+    let m = sprite_scene()
+    half(mut m, VRAM + 20, 992)
+    half(mut m, 0x04000000, 0x1403)
+    half(mut m, 0x04000020, 128)
+    half(mut m, 0x0400000c, 1)
+    scanline(mut m, 0)
+    assert m.drawing[7] == 31 && m.drawing[8] == 0
+    // At double width the dot at 10 covers 20 and 21.
+    assert m.drawing[20] == 992 && m.drawing[21] == 992 && m.drawing[22] == 0
+    // Tiles below 512 are part of the bitmap.
+    half(mut m, 0x07000004, 1)
+    scanline(mut m, 0)
+    assert m.drawing[0] == 0
+}
+
+test "an affine start point written between lines takes effect at once" {
+    let m = boot([])
+    half(mut m, 0x04000000, 0x403)
+    for y in 0..3 { half(mut m, VRAM + y * 480, 10 + y) }
+    scanline(mut m, 0)
+    scanline(mut m, 1)
+    assert m.drawing[0] == 10 && m.drawing[240] == 11
+    store(mut m, 0x0400002c, 4, 0)
+    scanline(mut m, 2)
+    assert m.drawing[480] == 10
+    scanline(mut m, 3)
+    assert m.drawing[720] == 11
+}
+
+test "sprites stop when the line's drawing time is used up" {
+    let m = boot([])
+    // Rotated 64-dot sprites at double size take 264 clocks each.
+    for i in 0..128 {
+        half(mut m, 0x07000000 + i * 8, 0x300)
+        half(mut m, 0x07000002 + i * 8, 0xc000)
+    }
+    assert sprites_reached(m, 4096, 0) == 5
+    assert sprites_reached(m, 4096 + 32, 0) == 4
+    assert sprites_reached(m, 4096, 128) == 128
+    assert sprites_reached(m, 0, 0) == 0
+}
+
+test "a clear dot of a nearer sprite lifts the sprite below it" {
+    let m = sprite_scene()
+    half(mut m, 0x04000000, 0x1100)
+    // A background at priority 1 covers everything with color 2.
+    half(mut m, 0x04000008, 1 | (1 << 8))
+    for i in 0..16 { half(mut m, VRAM + i * 2, 0x2222) }
+    half(mut m, 0x05000004, 992)
+    half(mut m, 0x07000004, 513 | (2 << 10))
+    scanline(mut m, 0)
+    assert m.drawing[0] == 992
+    half(mut m, 0x07000008, 0)
+    half(mut m, 0x0700000a, 0)
+    half(mut m, 0x0700000c, 600)
+    scanline(mut m, 0)
+    assert m.drawing[0] == 31
+}
+
+test "translucent sprites blend even where a window turns effects off" {
+    let m = sprite_scene()
+    half(mut m, 0x04000000, 0x3000)
+    half(mut m, 0x05000000, 992)
+    half(mut m, 0x07000000, 1024)
+    half(mut m, 0x04000050, 0x2000)
+    half(mut m, 0x04000052, 0x0808)
+    half(mut m, 0x0400004a, 0x1f)
+    scanline(mut m, 0)
+    assert m.drawing[0] == 15 + 15 * 32
+}
+
+test "background tiles cannot come from sprite memory" {
+    let m = boot([])
+    half(mut m, 0x04000000, 0x100)
+    half(mut m, 0x04000008, 12 | (1 << 8))
+    half(mut m, VRAM + 2048, 512)
+    half(mut m, VRAM + 0x10000, 0x1111)
+    half(mut m, 0x05000002, 31)
+    scanline(mut m, 0)
+    assert m.drawing[0] == 0
+}
+
+test "a window stays open until its last line" {
+    let m = boot([])
+    half(mut m, 0x04000044, 0x0a14)
+    step_windows(mut m, 9)
+    assert m.windows_open == 0
+    step_windows(mut m, 10)
+    half(mut m, 0x04000044, 0x3040)
+    step_windows(mut m, 11)
+    assert m.windows_open == 1
+    step_windows(mut m, 64)
+    assert m.windows_open == 0
+}
+
+test "code runs from video memory and empty cartridge space reads its address" {
+    let m = boot([1, 2, 3, 4])
+    store(mut m, VRAM, 4, 0xe3a0002a)
+    m.r[15] = VRAM
+    assert step(mut m) && m.r[0] == 42
+    assert load(m, ROM + 0x2468, 4) == 0x12351234
+}
+
+test "a button interrupt needs any or all of the chosen buttons" {
+    let m = boot([])
+    half(mut m, 0x04000132, 0x4003)
+    keypad(mut m, 2)
+    assert load(m, 0x04000202, 2) == 4096
+    half(mut m, 0x04000202, 0)
+    half(mut m, 0x04000132, 0xc003)
+    keypad(mut m, 1)
+    assert load(m, 0x04000202, 2) == 0
+    keypad(mut m, 3)
+    assert load(m, 0x04000202, 2) == 4096
+}
+
+test "BIOS angles, matrices and pitch" {
+    let m = boot([])
+    m.r[0] = 0x4000
+    assert bios(mut m, 9) && m.r[0] == 0x2000
+    let x: [u64; 4] = [100, 0, MASK - 99, 0]
+    for i in 0..4 {
+        m.r[0] = x[i]
+        m.r[1] = x[(i + 3) & 3]
+        assert bios(mut m, 10) && m.r[0] == [0u64, 0x4000, 0x8000, 0xc000][i]
+    }
+    let src: u64 = 0x02000000
+    // A quarter turn at double and normal scale.
+    half(mut m, src, 512)
+    half(mut m, src + 2, 256)
+    half(mut m, src + 4, 0x4000)
+    m.r[0] = src
+    m.r[1] = src + 0x100
+    m.r[2] = 1
+    m.r[3] = 8
+    assert bios(mut m, 15)
+    assert load(m, src + 0x100, 2) == 0 && load(m, src + 0x108, 2) == 0xfe00
+    assert load(m, src + 0x110, 2) == 256 && load(m, src + 0x118, 2) == 0
+    store(mut m, src + 4, 4, 0x1000000)
+    m.r[0] = src
+    m.r[1] = 168
+    m.r[2] = 0
+    assert bios(mut m, 31) && m.r[0] == 0x800000
+}
+
+test "BIOS unpacks bits, Huffman codes and differences" {
+    let m = boot([])
+    let src: u64 = 0x02000000
+    let dst: u64 = 0x02001000
+    // One bit to eight, adding 4 to ones only.
+    store(mut m, src, 4, 0x08010001)
+    store(mut m, src + 4, 4, 4)
+    store(mut m, src + 8, 1, 0x05)
+    m.r[0] = src + 8
+    m.r[1] = dst
+    m.r[2] = src
+    assert bios(mut m, 16) && load(m, dst, 4) == 0x00050005
+    // A one-level tree: 0 is A and 1 is B.
+    store(mut m, src, 4, 0x428)
+    store(mut m, src + 4, 4, 0x4241c001)
+    store(mut m, src + 8, 4, 0x60000000)
+    m.r[0] = src
+    m.r[1] = dst
+    assert bios(mut m, 19) && load(m, dst, 4) == 0x41424241
+    store(mut m, src, 4, 0x481)
+    store(mut m, src + 4, 4, 0xff010105)
+    m.r[0] = src
+    assert bios(mut m, 22) && load(m, dst, 4) == 0x06070605
+    store(mut m, src, 4, 0x481)
+    m.r[0] = src
+    m.r[1] = VRAM
+    assert bios(mut m, 23) && load(m, VRAM, 4) == 0x06070605
+    store(mut m, src, 4, 0x500)
+    m.r[0] = src
+    assert !bios(mut m, 19) && !bios(mut m, 22)
+}
+
+test "BIOS soft reset clears the stacks and restarts the program" {
+    let m = boot([1, 2, 3, 4])
+    store(mut m, 0x03007ffa, 1, 1)
+    m.r[4] = 9
+    m.thumb = true
+    assert bios(mut m, 0)
+    assert m.r[15] == 0x02000000 && m.r[4] == 0 && m.r[13] == 0x03007f00 && !m.thumb && m.sp[2] == 0x03007fa0
+    assert bios(mut m, 0) && m.r[15] == ROM
+}

@@ -105,6 +105,7 @@ test "affine background wraps negative coordinates at the map boundary" {
     store(mut m, 0x0400000c, 2, 0x2100)
     store(mut m, 0x04000020, 2, 256)
     store(mut m, 0x04000028, 4, 0xffffff00)
+    store(mut m, 0x0400002c, 4, 0)
     store(mut m, VRAM + 2048 + 14, 2, 0x0100)
     store(mut m, VRAM + 70, 2, 0x0200)
     store(mut m, 0x05000004, 2, 31)

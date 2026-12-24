@@ -11,6 +11,10 @@ priv fn bios(mut m: Machine, number: u64) -> bool {
     let a = m.r[0]
     let b = m.r[1]
     let c = m.r[2]
+    if number == 0 {
+        soft_reset(mut m)
+        return true
+    }
     if number == 1 {
         reset_memory(mut m, a)
         return true
@@ -18,6 +22,9 @@ priv fn bios(mut m: Machine, number: u64) -> bool {
     if number == 17 || number == 18 || number == 20 || number == 21 {
         return unpack(mut m, a, b, number < 19, number == 18 || number == 21)
     }
+    if number == 16 { return unpack_bits(mut m, a, b, c) }
+    if number == 19 { return unpack_huffman(mut m, a & 0xfffffffc, b) }
+    if number >= 22 && number <= 24 { return undo_differences(mut m, a & 0xfffffffc, b, number == 24, number == 23) }
     if number == 13 {
         m.r[0] = 0xbaae187f
         return true
@@ -31,6 +38,28 @@ priv fn bios(mut m: Machine, number: u64) -> bool {
         m.r[0] = if (x ^ y) >= 0x80000000 { (MASK + 1 - q) & MASK } else { q }
         m.r[1] = if x >= 0x80000000 { (MASK + 1 - rem) & MASK } else { rem }
         m.r[3] = q
+    } else if number == 9 {
+        let angle = arc_tangent(mut m, signed32(a))
+        m.r[0] = low32(angle)
+    } else if number == 10 {
+        let angle = arc_tangent2(mut m, signed32(a), signed32(b))
+        m.r[0] = angle
+    } else if number == 14 {
+        background_matrices(mut m, a, b, c)
+    } else if number == 15 {
+        let stride = m.r[3]
+        object_matrices(mut m, a, b, c, stride)
+    } else if number == 25 {
+        store(mut m, 0x04000088, 2, if a == 0 { 0 } else { 0x200 })
+    } else if number == 31 {
+        // The wave's rate, moved down from key 180 a twelfth octave at a time.
+        let below = 180.0 - b.to_f64() - c.to_f64() / 256.0
+        let rate = load(m, a + 4, 4).to_f64() / std.f64.exp2(below / 12.0)
+        m.r[0] = if rate < 4294967296.0 { rate.to_u64() } else { MASK }
+    } else if number == 3 {
+        // Stop ends with a button, the cartridge or the link cable.
+        m.halted = true
+        m.wait_mask = 0x3080
     } else if number == 8 {
         let root: u64 = 0
         for i in 0..16 {
@@ -117,6 +146,10 @@ priv fn reset_memory(mut m: Machine, flags: u64) {
             if j < 0x60 || (j >= 0xb0 && j < 0x120) || j >= 0x200 {
                 m.ram[0x48000 + j] = 0
             }
+        }
+        for i in 0..2 {
+            m.ram[0x48021 + i * 16] = 1
+            m.ram[0x48027 + i * 16] = 1
         }
     }
 }
