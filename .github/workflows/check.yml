@@ -12,23 +12,26 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  BLOOD_VERSION: 0.0.19
+
 jobs:
-  check:
-    runs-on: macos-15
+  # The emulation is plain Blood code, so its tests do not need a Mac.
+  emulator:
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
-    env:
-      BLOOD_VERSION: 0.0.19
-      BLOOD_SHA256: 7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
       - name: Install Blood
+        env:
+          BLOOD_SHA256: 1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8
         run: |
-          archive="blood-$BLOOD_VERSION-macos-arm64.tar.gz"
+          archive="blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" \
             "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/$archive"
-          echo "$BLOOD_SHA256  $RUNNER_TEMP/$archive" | shasum -a 256 -c -
+          echo "$BLOOD_SHA256  $RUNNER_TEMP/$archive" | sha256sum -c -
           mkdir "$RUNNER_TEMP/blood"
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/blood"
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
@@ -39,6 +42,27 @@ jobs:
         run: |
           blood lint | tee "$RUNNER_TEMP/lint"
           grep -q '^ok: 0 lint findings' "$RUNNER_TEMP/lint"
+
+  # Only a Mac can compile the window, input and sound code in mac/.
+  mac-app:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        env:
+          BLOOD_SHA256: 7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128
+        run: |
+          archive="blood-$BLOOD_VERSION-macos-arm64.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/$archive"
+          echo "$BLOOD_SHA256  $RUNNER_TEMP/$archive" | shasum -a 256 -c -
+          mkdir "$RUNNER_TEMP/blood"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: blood load .
       - name: Build and compare the demo frames
         run: |
           mkdir -p target
