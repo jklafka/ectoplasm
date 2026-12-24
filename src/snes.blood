@@ -1,0 +1,612 @@
+namespace ectoplasm
+
+// NTSC Super Nintendo. Time is counted in master clocks, of which a line has
+// 1,364. Every processor access advances the clock and runs whatever falls due.
+
+priv struct SnesBus {
+    priv rom: Vec<u8>
+    priv ram: Vec<u8>
+    priv save_data: Vec<u8>
+    priv has_battery: bool
+    priv dirty: bool
+    /// One entry per 8 KiB of address space. The low bits say what is there
+    /// and the rest is an offset into it.
+    priv pages: Vec<u64>
+    priv video: SnesVideo
+    priv spc: Spc700
+    priv sound: SnesSound
+
+    priv clock: u64
+    priv due: u64
+    priv line: u64
+    priv line_at: u64
+    priv part: u64
+    priv frame_done: bool
+    priv open: u64
+    priv fast: bool
+
+    priv control: u64
+    priv nmi_flag: bool
+    priv nmi_edge: bool
+    priv irq_flag: bool
+    priv irq_at: u64
+    priv irq_line: u64
+    priv goal_x: u64
+    priv goal_y: u64
+    priv ports: u64
+    priv factor: u64
+    priv dividend: u64
+    priv quotient: u64
+    priv product: u64
+    priv ram_at: u64
+
+    priv dma: Vec<u8>
+    priv line_dma: u64
+    priv line_on: u64
+    priv line_moves: u64
+
+    priv buttons: u64
+    priv shift: u64
+    priv strobe: bool
+    priv pad: u64
+}
+
+priv struct Snes {
+    priv cpu: Cpu816
+    priv bus: SnesBus
+}
+
+priv const PAGE_NONE: u64 = 0
+priv const PAGE_ROM: u64 = 1
+priv const PAGE_RAM: u64 = 2
+priv const PAGE_SAVE: u64 = 3
+priv const PAGE_IO: u64 = 4
+
+/// Copiers put 512 bytes in front of the cartridge.
+priv fn copier_bytes(cart: Vec<u8>) -> u64 { if cart.len() % 1024 == 512 { 512 } else { 0 } }
+
+/// The internal header is at the end of the bank mapped at $00:8000. Files
+/// carry no marker, so weigh what is found at the possible places.
+priv fn header_score(cart: Vec<u8>, at: u64) -> u64 {
+    if cart.len() < at + 64 { return 0 }
+    let start = copier_bytes(cart)
+    let word: [u64; 3] = [0, 0, 0]
+    let places: [u64; 3] = [0x1c, 0x1e, 0x3c]
+    for i in 0..3 { word[i] = cart[at + places[i]].to_u64() | (cart[at + places[i] + 1].to_u64() << 8) }
+    if word[2] < 0x8000 { return 0 }
+    let score: u64 = 1
+    if word[0] + word[1] == 0xffff { score += 4 }
+    let layout = cart[at + 0x15].to_u64() & 0xef
+    let place = at - start
+    if (place == 0x7fc0 && (layout == 0x20 || layout == 0x22 || layout == 0x23)) || (place == 0xffc0 && layout == 0x21)
+        || (place == 0x40ffc0 && layout == 0x25) { score += 2 }
+    let first = cart[at - 0x7fc0 + word[2] - 0x8000].to_u64()
+    for op in [0x78u64, 0x18, 0x38, 0x9c, 0x4c, 0x5c, 0xc2, 0xe2, 0xa2, 0xa9] { if op == first { score += 1 } }
+    let text = true
+    for i in 0..21 { if cart[at + i] < 32 || cart[at + i] > 126 { text = false } }
+    if text { score += 1 }
+    score
+}
+
+/// Where the header is, or 0 when this is not a Super Nintendo cartridge.
+priv fn snes_header(cart: Vec<u8>) -> u64 {
+    // GBA cartridges have a fixed byte here.
+    if cart.len() < 0x8000 || (cart[0xb2] == 0x96 && cart[3] == 0xea) { return 0 }
+    let best: u64 = 0
+    let found: u64 = 0
+    for place in [0x7fc0u64, 0xffc0, 0x40ffc0] {
+        let score = header_score(cart, place + copier_bytes(cart))
+        if score > best {
+            best = score
+            found = place + copier_bytes(cart)
+        }
+    }
+    if best >= 4 { found } else { 0 }
+}
+
+priv fn is_snes(cart: Vec<u8>) -> bool { snes_header(cart) != 0 }
+
+/// An empty result means the cartridge can be played.
+priv fn snes_problem(cart: Vec<u8>) -> str {
+    let at = snes_header(cart)
+    let chip = cart[at + 0x16].to_u64()
+    if (chip & 15) < 3 { return "" }
+    let name = match chip >> 4 {
+        0 => "DSP",
+        1 => "Super FX",
+        2 => "OBC1",
+        3 => "SA-1",
+        4 => "S-DD1",
+        5 => "S-RTC",
+        15 => "CX4 or similar",
+        _ => "extra",
+    }
+    "This cartridge uses the $name chip, which is not supported yet."
+}
+
+/// Sizes that are not a power of two repeat their last part.
+priv fn rom_place(at: u64, size: u64) -> u64 {
+    let base: u64 = 0
+    let left = size
+    let place = at
+    let bit: u64 = 1 << 23
+    while place >= left {
+        while (place & bit) == 0 { bit = bit >> 1 }
+        place -= bit
+        if left > bit {
+            left -= bit
+            base += bit
+        }
+        bit = bit >> 1
+    }
+    base + place
+}
+
+priv fn map_pages(size: u64, save: u64, layout: u64) -> Vec<u64> {
+    let pages = Vec.with_capacity<u64>(2048)
+    let high = layout != 0x7fc0
+    for i in 0..2048 {
+        let bank = i >> 3
+        let slot = i & 7
+        let half = bank & 0x7f
+        let entry = PAGE_NONE
+        if bank == 0x7e || bank == 0x7f {
+            entry = PAGE_RAM | (i - 0x7e * 8) << 13
+        } else if half < 0x40 && slot < 4 {
+            if slot == 0 {
+                entry = PAGE_RAM
+            } else if slot < 3 {
+                entry = PAGE_IO
+            } else if high && save > 0 && half >= 0x20 {
+                entry = PAGE_SAVE | (half & 31) << 13
+            }
+        } else if high {
+            let extra: u64 = if layout == 0x40ffc0 && bank < 0x80 { 0x400000 } else { 0 }
+            entry = PAGE_ROM | rom_place(extra | ((half & 63) << 16) | (slot << 13), size)
+        } else if slot < 4 && half >= 0x70 && save > 0 {
+            entry = PAGE_SAVE | (((half & 15) << 15) | (slot << 13))
+        } else {
+            entry = PAGE_ROM | rom_place((half << 15) | ((slot & 3) << 13), size)
+        }
+        pages.push(entry)
+    }
+    pages
+}
+
+/// Call only for a cartridge that is_snes accepts.
+priv fn snes_boot(cart: Vec<u8>) -> Snes {
+    let at = snes_header(cart)
+    let start = copier_bytes(cart)
+    let rom = cart.slice(start, cart.len())
+    // Pages are 8 KiB, so round odd homebrew sizes up.
+    while rom.len() % 8192 != 0 { rom.push(0) }
+    let kind = cart[at + 0x16].to_u64() & 15
+    let shift = std.num.min(cart[at + 0x18].to_u64(), 7)
+    let save: u64 = if shift == 0 || kind == 0 { 0 } else { 1024 << shift }
+    let ram = zeros(0x20000)
+    for byte in mut ram { byte = 0x55 }
+    let bus = SnesBus {
+        pages: map_pages(rom.len(), save, at - start), rom: rom, ram: ram, save_data: zeros(save),
+        has_battery: save > 0 && (kind == 2 || kind == 5 || kind == 6), dirty: false,
+        video: new_snes_video(), spc: new_spc(), sound: new_snes_sound(),
+        clock: 0, due: 0, line: 0, line_at: 0, part: 0, frame_done: false, open: 0, fast: false,
+        control: 0, nmi_flag: false, nmi_edge: false, irq_flag: false, irq_at: std.u64.MAX, irq_line: 999,
+        goal_x: 511, goal_y: 511, ports: 255, factor: 255, dividend: 0xffff, quotient: 0, product: 0, ram_at: 0,
+        dma: zeros(128), line_dma: 0, line_on: 0, line_moves: 0,
+        buttons: 0, shift: 0, strobe: false, pad: 0,
+    }
+    for i in 0..128 { bus.dma[i] = 255 }
+    let cpu = new_cpu816()
+    reset816(mut cpu, mut bus)
+    Snes { cpu: cpu, bus: bus }
+}
+
+/// Reads and writes without the time they take.
+priv fn snes_peek(mut b: SnesBus, addr: u64) -> u64 {
+    let page = b.pages[addr >> 13]
+    let at = (page & 0xffffe000) | (addr & 0x1fff)
+    let value = match page & 7 {
+        1 => b.rom[at].to_u64(),
+        2 => b.ram[at].to_u64(),
+        3 => b.save_data[at & (b.save_data.len() - 1)].to_u64(),
+        4 => io_read(mut b, addr & 0xffff),
+        _ => b.open,
+    }
+    b.open = value
+    value
+}
+
+priv fn snes_poke(mut b: SnesBus, addr: u64, value: u64) {
+    b.open = value
+    let page = b.pages[addr >> 13]
+    let at = (page & 0xffffe000) | (addr & 0x1fff)
+    match page & 7 {
+        2 => b.ram[at] = value.to_u8(),
+        3 => {
+            let place = at & (b.save_data.len() - 1)
+            if b.has_battery && b.save_data[place].to_u64() != value { b.dirty = true }
+            b.save_data[place] = value.to_u8()
+        },
+        4 => io_write(mut b, addr & 0xffff, value),
+        _ => {},
+    }
+}
+
+/// Clocks for one access. The upper half of the address space can be fast.
+@inline
+priv fn access_clocks(b: SnesBus, addr: u64) -> u64 {
+    if (addr & 0x408000) != 0 { return if addr >= 0x800000 && b.fast { 6 } else { 8 } }
+    let low = addr & 0xffff
+    if low < 0x2000 || low >= 0x6000 { return 8 }
+    if low >= 0x4000 && low < 0x4200 { 12 } else { 6 }
+}
+
+@inline
+priv fn spend_clocks(mut b: SnesBus, count: u64) {
+    b.clock += count
+    if b.clock >= b.due { snes_events(mut b) }
+}
+
+impl CpuBus for SnesBus {
+    fn load8(mut b: SnesBus, addr: u64) -> u64 {
+        spend_clocks(mut b, access_clocks(b, addr))
+        snes_peek(mut b, addr)
+    }
+    fn store8(mut b: SnesBus, addr: u64, value: u64) {
+        spend_clocks(mut b, access_clocks(b, addr))
+        snes_poke(mut b, addr, value)
+    }
+    fn spend(mut b: SnesBus) { spend_clocks(mut b, 6) }
+}
+
+/// Clock offsets within a line: start, memory refresh, drawing, and DMA
+/// during horizontal blank.
+priv const LINE_PARTS: [u64; 5] = [0, 538, 1096, 1104, 1364]
+
+priv fn last_line(b: SnesBus) -> u64 { if (b.video.r[0x33] & 4) != 0 { 239 } else { 224 } }
+
+priv fn snes_events(mut b: SnesBus) {
+    while b.clock >= b.due {
+        let part_at = b.line_at + LINE_PARTS[b.part]
+        if b.irq_at < part_at {
+            b.irq_flag = true
+            b.irq_line = b.line
+            b.irq_at = std.u64.MAX
+        } else {
+            let part = b.part
+            b.part = (part + 1) & 3
+            if part == 3 { b.line_at += 1364 }
+            // Set the next deadline first, since drawing and DMA take time too.
+            set_due(mut b)
+            match part {
+                0 => start_line(mut b),
+                1 => b.clock += 40,
+                2 => {
+                    sound_sync(mut b)
+                    if b.line > 0 && b.line <= last_line(b) { draw_line(mut b.video, b.line) }
+                },
+                _ => {
+                    if b.line <= last_line(b) && b.line_on != 0 { line_dma_run(mut b) }
+                    b.line = if b.line == 261 { 0 } else { b.line + 1 }
+                },
+            }
+        }
+        set_due(mut b)
+    }
+}
+
+priv fn set_due(mut b: SnesBus) { b.due = std.num.min(b.line_at + LINE_PARTS[b.part], b.irq_at) }
+
+priv fn start_line(mut b: SnesBus) {
+    if b.line == 0 {
+        b.nmi_flag = false
+        b.video.over = 0
+        b.video.field = !b.video.field
+        line_dma_start(mut b)
+    } else if b.line == last_line(b) + 1 {
+        std.mem.swap(mut b.video.screen, mut b.video.drawing)
+        b.frame_done = true
+        b.nmi_flag = true
+        if (b.control & 128) != 0 { b.nmi_edge = true }
+        if (b.control & 1) != 0 { b.pad = b.buttons }
+        if (b.video.r[0] & 128) == 0 { oam_reset(mut b.video) }
+    }
+    b.irq_line = 999
+    arm_irq(mut b, false)
+}
+
+/// Work out when this line's timer interrupt comes, if it has one.
+priv fn arm_irq(mut b: SnesBus, late: bool) {
+    b.irq_at = std.u64.MAX
+    let mode = (b.control >> 4) & 3
+    if mode != 0 && b.irq_line != b.line && (mode == 1 || b.line == b.goal_y) {
+        let at = b.line_at + (if mode == 2 { 10 } else { b.goal_x * 4 + 14 })
+        // A line match that is set up late still counts, a dot match does not.
+        if at > b.clock || !late { b.irq_at = at } else if mode == 2 { b.irq_at = b.clock }
+    }
+    set_due(mut b)
+}
+
+/// The sound unit runs from its own crystal at 1.024 MHz.
+priv fn sound_sync(mut b: SnesBus) {
+    let until = b.clock * 128000 / 2684659
+    sound_run(mut b.spc, mut b.sound, until)
+}
+
+priv fn beam_dot(b: SnesBus) -> u64 {
+    // The last event of a line has already moved line_at on.
+    let from = if b.part == 0 && b.clock < b.line_at { b.line_at - 1364 } else { b.line_at }
+    std.num.min((b.clock - from) / 4, 340)
+}
+
+priv fn beam_line(b: SnesBus) -> u64 {
+    if b.part == 0 && b.clock < b.line_at { if b.line == 0 { 261 } else { b.line - 1 } } else { b.line }
+}
+
+priv fn io_read(mut b: SnesBus, addr: u64) -> u64 {
+    if addr >= 0x2100 && addr < 0x2140 {
+        if addr < 0x2134 { return b.open }
+        let dot = beam_dot(b)
+        let line = beam_line(b)
+        return video_read(mut b.video, addr - 0x2100, dot, line)
+    }
+    if addr >= 0x2140 && addr < 0x2180 {
+        sound_sync(mut b)
+        return b.sound.to_cpu[addr & 3]
+    }
+    if addr >= 0x4300 && addr < 0x4380 { return b.dma[addr - 0x4300].to_u64() }
+    match addr {
+        0x2180 => {
+            let value = b.ram[b.ram_at].to_u64()
+            b.ram_at = (b.ram_at + 1) & 0x1ffff
+            value
+        },
+        0x4016 => {
+            if b.strobe { return (b.open & 0xfc) | ((b.buttons >> 15) & 1) }
+            let bit = (b.shift >> 15) & 1
+            b.shift = ((b.shift << 1) & 0xffff) | 1
+            (b.open & 0xfc) | bit
+        },
+        0x4017 => (b.open & 0xe0) | 0x1c,
+        0x4210 => {
+            let value = (b.open & 0x70) | 2 | (if b.nmi_flag { 128 } else { 0 })
+            b.nmi_flag = false
+            value
+        },
+        0x4211 => {
+            let value = (b.open & 127) | (if b.irq_flag { 128 } else { 0 })
+            b.irq_flag = false
+            value
+        },
+        0x4212 => {
+            let dot = beam_dot(b)
+            let line = beam_line(b)
+            let last = last_line(b)
+            let busy = (b.control & 1) != 0 && line > last && line <= last + 3
+            (b.open & 0x3e) | (if line > last { 128 } else { 0 }) | (if dot < 1 || dot >= 274 { 64 } else { 0 }) | (if busy { 1 } else { 0 })
+        },
+        0x4213 => b.ports,
+        0x4214 => b.quotient & 255,
+        0x4215 => b.quotient >> 8,
+        0x4216 => b.product & 255,
+        0x4217 => b.product >> 8,
+        0x4218 => b.pad & 255,
+        0x4219 => b.pad >> 8,
+        0x421a | 0x421b | 0x421c | 0x421d | 0x421e | 0x421f => 0,
+        _ => b.open,
+    }
+}
+
+priv fn io_write(mut b: SnesBus, addr: u64, value: u64) {
+    if addr >= 0x2100 && addr < 0x2134 {
+        video_write(mut b.video, addr - 0x2100, value)
+        return
+    }
+    if addr >= 0x2140 && addr < 0x2180 {
+        sound_sync(mut b)
+        b.sound.from_cpu[addr & 3] = value
+        return
+    }
+    if addr >= 0x4300 && addr < 0x4380 {
+        b.dma[addr - 0x4300] = value.to_u8()
+        return
+    }
+    match addr {
+        0x2180 => {
+            b.ram[b.ram_at] = value.to_u8()
+            b.ram_at = (b.ram_at + 1) & 0x1ffff
+        },
+        0x2181 => b.ram_at = (b.ram_at & 0x1ff00) | value,
+        0x2182 => b.ram_at = (b.ram_at & 0x100ff) | (value << 8),
+        0x2183 => b.ram_at = (b.ram_at & 0xffff) | ((value & 1) << 16),
+        0x4016 => {
+            b.strobe = (value & 1) != 0
+            if b.strobe { b.shift = b.buttons }
+        },
+        0x4200 => {
+            if (b.control & 128) == 0 && (value & 128) != 0 && b.nmi_flag { b.nmi_edge = true }
+            b.control = value
+            if (value & 0x30) == 0 { b.irq_flag = false }
+            arm_irq(mut b, true)
+        },
+        0x4201 => {
+            if (b.ports & 128) != 0 && (value & 128) == 0 {
+                let dot = beam_dot(b)
+                let line = beam_line(b)
+                latch_beam(mut b.video, dot, line)
+            }
+            b.ports = value
+        },
+        0x4202 => b.factor = value,
+        0x4203 => {
+            b.product = b.factor * value
+            b.quotient = value
+        },
+        0x4204 => b.dividend = (b.dividend & 0xff00) | value,
+        0x4205 => b.dividend = (b.dividend & 255) | (value << 8),
+        0x4206 => {
+            b.quotient = if value == 0 { 0xffff } else { b.dividend / value }
+            b.product = if value == 0 { b.dividend } else { b.dividend % value }
+        },
+        0x4207 | 0x4208 | 0x4209 | 0x420a => {
+            if addr == 0x4207 { b.goal_x = (b.goal_x & 256) | value }
+            if addr == 0x4208 { b.goal_x = (b.goal_x & 255) | ((value & 1) << 8) }
+            if addr == 0x4209 { b.goal_y = (b.goal_y & 256) | value }
+            if addr == 0x420a { b.goal_y = (b.goal_y & 255) | ((value & 1) << 8) }
+            arm_irq(mut b, true)
+        },
+        0x420b => dma_run(mut b, value),
+        0x420c => b.line_dma = value,
+        0x420d => b.fast = (value & 1) != 0,
+        _ => {},
+    }
+}
+
+/// Register offsets for each byte of the eight transfer patterns.
+priv const DMA_PATTERN: [u64; 8] = [0x0000, 0x1010, 0x0000, 0x1100, 0x3210, 0x1010, 0x0000, 0x1100]
+priv const DMA_BYTES: [u64; 8] = [1, 2, 2, 4, 4, 4, 2, 4]
+
+priv fn dma_word(b: SnesBus, at: u64) -> u64 { b.dma[at].to_u64() | (b.dma[at + 1].to_u64() << 8) }
+
+priv fn set_dma_word(mut b: SnesBus, at: u64, value: u64) {
+    b.dma[at] = (value & 255).to_u8()
+    b.dma[at + 1] = ((value >> 8) & 255).to_u8()
+}
+
+/// Move one byte between a full address and a $21xx register.
+priv fn dma_byte(mut b: SnesBus, addr: u64, reg: u64, back: bool) {
+    spend_clocks(mut b, 8)
+    // The transfer cannot reach the registers through its full address.
+    let low = addr & 0xffff
+    let closed = (addr & 0x400000) == 0 && ((low >= 0x2100 && low < 0x2200) || (low >= 0x4300 && low < 0x4380) || low == 0x420b || low == 0x420c)
+    if back {
+        let value = snes_peek(mut b, 0x2100 | reg)
+        if !closed { snes_poke(mut b, addr, value) }
+    } else {
+        let value = if closed { b.open } else { snes_peek(mut b, addr) }
+        snes_poke(mut b, 0x2100 | reg, value)
+    }
+}
+
+priv fn dma_run(mut b: SnesBus, channels: u64) {
+    if channels == 0 { return }
+    spend_clocks(mut b, 8)
+    for i in 0..8 {
+        if (channels & (1 << i)) == 0 { continue }
+        spend_clocks(mut b, 8)
+        let at = i * 16
+        let mode = b.dma[at].to_u64()
+        let pattern = DMA_PATTERN[mode & 7]
+        let bank = b.dma[at + 4].to_u64() << 16
+        let low = dma_word(b, at + 2)
+        let left = dma_word(b, at + 5)
+        if left == 0 { left = 0x10000 }
+        let step: u64 = if (mode & 8) != 0 { 0 } else if (mode & 16) != 0 { 0xffff } else { 1 }
+        for n in 0..left {
+            let reg = (b.dma[at + 1].to_u64() + ((pattern >> (4 * (n & 3))) & 15)) & 255
+            dma_byte(mut b, bank | low, reg, (mode & 128) != 0)
+            low = (low + step) & 0xffff
+        }
+        set_dma_word(mut b, at + 2, low)
+        set_dma_word(mut b, at + 5, 0)
+    }
+}
+
+/// Channels that change registers between lines read a table of commands.
+priv fn line_dma_start(mut b: SnesBus) {
+    b.line_on = b.line_dma
+    b.line_moves = b.line_dma
+    if b.line_dma == 0 { return }
+    b.clock += 18
+    for i in 0..8 {
+        if (b.line_dma & (1 << i)) == 0 { continue }
+        let start = dma_word(b, i * 16 + 2)
+        set_dma_word(mut b, i * 16 + 8, start)
+        line_dma_next(mut b, i)
+    }
+}
+
+/// Read the next table entry: a line count, then an address if indirect.
+priv fn line_dma_next(mut b: SnesBus, i: u64) {
+    let at = i * 16
+    let bank = b.dma[at + 4].to_u64() << 16
+    let table = dma_word(b, at + 8)
+    let count = snes_peek(mut b, bank | table)
+    b.dma[at + 10] = count.to_u8()
+    table = (table + 1) & 0xffff
+    b.clock += 8
+    if (b.dma[at] & 64) != 0 {
+        let low = snes_peek(mut b, bank | table)
+        let high = snes_peek(mut b, bank | ((table + 1) & 0xffff))
+        set_dma_word(mut b, at + 5, low | (high << 8))
+        table = (table + 2) & 0xffff
+        b.clock += 16
+    }
+    set_dma_word(mut b, at + 8, table)
+    if count == 0 { b.line_on = b.line_on & (255 ^ (1 << i)) }
+    b.line_moves = b.line_moves | (1 << i)
+}
+
+priv fn line_dma_run(mut b: SnesBus) {
+    b.clock += 18
+    // Channels switched on in the middle of a frame wait for the next one.
+    let active = b.line_on & b.line_dma
+    for i in 0..8 {
+        if (active & (1 << i)) == 0 || (b.line_moves & (1 << i)) == 0 { continue }
+        let at = i * 16
+        let mode = b.dma[at].to_u64()
+        let indirect = (mode & 64) != 0
+        let from = at + (if indirect { 5 } else { 8 })
+        let bank = b.dma[at + (if indirect { 7 } else { 4 })].to_u64() << 16
+        for n in 0..DMA_BYTES[mode & 7] {
+            let low = dma_word(b, from)
+            let reg = (b.dma[at + 1].to_u64() + ((DMA_PATTERN[mode & 7] >> (4 * n)) & 15)) & 255
+            b.clock += 8
+            if (mode & 128) != 0 {
+                let value = snes_peek(mut b, 0x2100 | reg)
+                snes_poke(mut b, bank | low, value)
+            } else {
+                let value = snes_peek(mut b, bank | low)
+                snes_poke(mut b, 0x2100 | reg, value)
+            }
+            set_dma_word(mut b, from, (low + 1) & 0xffff)
+        }
+    }
+    for i in 0..8 {
+        if (active & (1 << i)) == 0 { continue }
+        let count = b.dma[i * 16 + 10].to_u64()
+        let next = (count + 255) & 255
+        b.dma[i * 16 + 10] = next.to_u8()
+        b.line_moves = b.line_moves & (255 ^ (1 << i))
+        b.clock += 8
+        if (next & 127) == 0 {
+            line_dma_next(mut b, i)
+        } else if (next & 128) != 0 {
+            b.line_moves = b.line_moves | (1 << i)
+        }
+    }
+}
+
+/// The controller reports B, Y, Select, Start, the pad, A, X, L and R.
+priv fn snes_buttons(pad: u64) -> u64 {
+    let order: [u64; 12] = [7, 15, 13, 12, 8, 9, 11, 10, 4, 5, 6, 14]
+    let out: u64 = 0
+    for i in 0..12 { if (pad & (1 << i)) != 0 { out = out | (1 << order[i]) } }
+    out
+}
+
+priv fn snes_frame(mut s: Snes, pad: u64) -> bool {
+    s.bus.sound.pcm.clear()
+    s.bus.buttons = snes_buttons(pad)
+    s.bus.frame_done = false
+    while !s.bus.frame_done && !s.cpu.stopped {
+        step816(mut s.cpu, mut s.bus)
+        if s.bus.nmi_edge {
+            s.bus.nmi_edge = false
+            s.cpu.nmi = true
+        }
+        s.cpu.irq = s.bus.irq_flag
+    }
+    sound_sync(mut s.bus)
+    !s.cpu.stopped
+}

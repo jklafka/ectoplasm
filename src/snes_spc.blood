@@ -1,0 +1,570 @@
+namespace ectoplasm
+
+// SPC700, the sound processor. Status bits in psw, from bit 0: carry, zero,
+// interrupt, half carry, break, direct page one, overflow, negative.
+
+@derive(Copy)
+priv struct Spc700 {
+    priv a: u64
+    priv x: u64
+    priv y: u64
+    priv sp: u64
+    priv psw: u64
+    priv pc: u64
+    priv stopped: bool
+}
+
+priv fn new_spc() -> Spc700 { Spc700 { a: 0, x: 0, y: 0, sp: 0xef, psw: 2, pc: 0xffc0, stopped: false } }
+
+@inline
+priv fn spc_fetch<B: CpuBus>(mut c: Spc700, mut b: B) -> u64 {
+    let value = b.load8(c.pc)
+    c.pc = (c.pc + 1) & 0xffff
+    value
+}
+
+priv fn spc_word<B: CpuBus>(mut c: Spc700, mut b: B) -> u64 {
+    let low = spc_fetch(mut c, mut b)
+    low | (spc_fetch(mut c, mut b) << 8)
+}
+
+@inline
+priv fn spc_page(c: Spc700, offset: u64) -> u64 { (offset & 255) | ((c.psw & 32) << 3) }
+
+@inline
+priv fn spc_nz(mut c: Spc700, value: u64) {
+    c.psw = (c.psw & 0x7d) | (value & 128) | (if (value & 255) == 0 { 2 } else { 0 })
+}
+
+priv fn spc_carry(mut c: Spc700, on: bool) { c.psw = (c.psw & 0xfe) | (if on { 1 } else { 0 }) }
+
+priv fn spc_push<B: CpuBus>(mut c: Spc700, mut b: B, value: u64) {
+    b.store8(256 + c.sp, value & 255)
+    c.sp = (c.sp + 255) & 255
+}
+
+priv fn spc_pull<B: CpuBus>(mut c: Spc700, mut b: B) -> u64 {
+    c.sp = (c.sp + 1) & 255
+    b.load8(256 + c.sp)
+}
+
+/// Address for the low five bits of the accumulator opcodes.
+priv fn spc_operand<B: CpuBus>(mut c: Spc700, mut b: B, mode: u64) -> u64 {
+    match mode {
+        0x04 => spc_page(c, spc_fetch(mut c, mut b)),
+        0x05 => spc_word(mut c, mut b),
+        0x06 => {
+            b.load8(c.pc)
+            spc_page(c, c.x)
+        },
+        0x07 => {
+            let at = spc_fetch(mut c, mut b) + c.x
+            b.spend()
+            let low = b.load8(spc_page(c, at))
+            low | (b.load8(spc_page(c, at + 1)) << 8)
+        },
+        0x14 => {
+            let at = spc_fetch(mut c, mut b) + c.x
+            b.spend()
+            spc_page(c, at)
+        },
+        0x15 | 0x16 => {
+            let base = spc_word(mut c, mut b)
+            b.spend()
+            (base + (if mode == 0x15 { c.x } else { c.y })) & 0xffff
+        },
+        _ => {
+            let at = spc_fetch(mut c, mut b)
+            let low = b.load8(spc_page(c, at))
+            let base = low | (b.load8(spc_page(c, at + 1)) << 8)
+            b.spend()
+            (base + c.y) & 0xffff
+        },
+    }
+}
+
+priv fn spc_add(mut c: Spc700, left: u64, right: u64) -> u64 {
+    let sum = left + right + (c.psw & 1)
+    let half = ((left ^ right ^ sum) & 16) >> 1
+    let overflow = ((left ^ sum) & (right ^ sum) & 128) >> 1
+    c.psw = (c.psw & 0xb6) | half | overflow | (sum >> 8)
+    spc_nz(mut c, sum)
+    sum & 255
+}
+
+priv fn spc_compare(mut c: Spc700, left: u64, right: u64) {
+    spc_carry(mut c, left >= right)
+    spc_nz(mut c, left + 256 - right)
+}
+
+/// OR, AND, EOR, CMP, ADC and SBC in opcode order.
+priv fn spc_alu(mut c: Spc700, kind: u64, left: u64, right: u64) -> u64 {
+    if kind == 3 {
+        spc_compare(mut c, left, right)
+        return left
+    }
+    if kind == 4 { return spc_add(mut c, left, right) }
+    if kind == 5 { return spc_add(mut c, left, right ^ 255) }
+    let result = if kind == 0 { left | right } else if kind == 1 { left & right } else { left ^ right }
+    spc_nz(mut c, result)
+    result
+}
+
+/// ASL, ROL, LSR, ROR, DEC and INC in opcode order.
+priv fn spc_modify(mut c: Spc700, kind: u64, value: u64) -> u64 {
+    let carry = c.psw & 1
+    let result = match kind {
+        0 => (value << 1) & 255,
+        1 => ((value << 1) & 255) | carry,
+        2 => value >> 1,
+        3 => (value >> 1) | (carry << 7),
+        4 => (value + 255) & 255,
+        _ => (value + 1) & 255,
+    }
+    if kind < 2 { spc_carry(mut c, value > 127) }
+    if kind == 2 || kind == 3 { spc_carry(mut c, (value & 1) != 0) }
+    spc_nz(mut c, result)
+    result
+}
+
+priv fn spc_branch<B: CpuBus>(mut c: Spc700, mut b: B, taken: bool) {
+    let offset = spc_fetch(mut c, mut b)
+    if !taken { return }
+    b.spend()
+    b.spend()
+    c.pc = (c.pc + offset + (if offset > 127 { 0xff00 } else { 0 })) & 0xffff
+}
+
+priv fn spc_step<B: CpuBus>(mut c: Spc700, mut b: B) {
+    if c.stopped {
+        b.spend()
+        return
+    }
+    let op = spc_fetch(mut c, mut b)
+    let mode = op & 0x1f
+    let kind = op >> 5
+    let column = op & 15
+    if column >= 4 && column < 8 {
+        let addr = spc_operand(mut c, mut b, mode)
+        let value = b.load8(addr)
+        if kind == 6 {
+            b.store8(addr, c.a)
+        } else if kind == 7 {
+            c.a = value
+            spc_nz(mut c, value)
+        } else {
+            c.a = spc_alu(mut c, kind, c.a, value)
+        }
+        return
+    }
+    if (column == 8 || column == 9) && kind < 6 {
+        spc_memory_alu(mut c, mut b, mode, kind)
+        return
+    }
+    if (column == 11 || column == 12) && kind < 6 {
+        if mode == 0x1c {
+            b.load8(c.pc)
+            c.a = spc_modify(mut c, kind, c.a)
+            return
+        }
+        let addr = if mode == 0x0c { spc_word(mut c, mut b) } else { spc_operand(mut c, mut b, mode - 7) }
+        let value = b.load8(addr)
+        let result = spc_modify(mut c, kind, value)
+        b.store8(addr, result)
+        return
+    }
+    if mode == 0x10 {
+        let bits: [u64; 4] = [128, 64, 1, 2]
+        let set = (c.psw & bits[op >> 6]) != 0
+        spc_branch(mut c, mut b, set == ((op & 32) != 0))
+        return
+    }
+    match column {
+        0 => spc_flags(mut c, mut b, op),
+        1 => {
+            b.load8(c.pc)
+            b.spend()
+            spc_push(mut c, mut b, c.pc >> 8)
+            spc_push(mut c, mut b, c.pc)
+            b.spend()
+            let vector = 0xffde - (op >> 4) * 2
+            let low = b.load8(vector)
+            c.pc = low | (b.load8(vector + 1) << 8)
+        },
+        2 => {
+            let addr = spc_page(c, spc_fetch(mut c, mut b))
+            let value = b.load8(addr)
+            let bit: u64 = 1 << kind
+            b.store8(addr, if mode == 2 { value | bit } else { value & (255 ^ bit) })
+        },
+        3 => {
+            let addr = spc_page(c, spc_fetch(mut c, mut b))
+            let set = (b.load8(addr) & (1 << kind)) != 0
+            b.spend()
+            spc_branch(mut c, mut b, set == (mode == 3))
+        },
+        10 => spc_word_or_bit(mut c, mut b, op),
+        _ => spc_other(mut c, mut b, op),
+    }
+}
+
+/// Immediate operands and operations between two memory bytes.
+priv fn spc_memory_alu<B: CpuBus>(mut c: Spc700, mut b: B, mode: u64, kind: u64) {
+    if mode == 0x08 {
+        let value = spc_fetch(mut c, mut b)
+        c.a = spc_alu(mut c, kind, c.a, value)
+        return
+    }
+    let right: u64 = 0
+    let addr: u64 = 0
+    if mode == 0x19 {
+        b.load8(c.pc)
+        right = b.load8(spc_page(c, c.y))
+        addr = spc_page(c, c.x)
+    } else {
+        right = spc_fetch(mut c, mut b)
+        if mode == 0x09 { right = b.load8(spc_page(c, right)) }
+        addr = spc_page(c, spc_fetch(mut c, mut b))
+    }
+    let left = b.load8(addr)
+    let result = spc_alu(mut c, kind, left, right)
+    if kind == 3 { b.spend() } else { b.store8(addr, result) }
+}
+
+priv fn spc_flags<B: CpuBus>(mut c: Spc700, mut b: B, op: u64) {
+    b.load8(c.pc)
+    c.psw = match op {
+        0x20 => c.psw & 0xdf,
+        0x40 => c.psw | 32,
+        0x60 => c.psw & 0xfe,
+        0x80 => c.psw | 1,
+        0xa0 => c.psw | 4,
+        0xc0 => c.psw & 0xfb,
+        0xe0 => c.psw & 0xb7,
+        _ => c.psw,
+    }
+    if op == 0xa0 || op == 0xc0 { b.spend() }
+}
+
+/// Column 10: 16-bit operations on a direct page pair, and single bits
+/// anywhere in the first 8 KiB.
+priv fn spc_word_or_bit<B: CpuBus>(mut c: Spc700, mut b: B, op: u64) {
+    if (op & 16) == 0 {
+        let operand = spc_word(mut c, mut b)
+        let addr = operand & 0x1fff
+        let bit: u64 = 1 << (operand >> 13)
+        let value = b.load8(addr)
+        let set = (value & bit) != 0
+        let carry = (c.psw & 1) != 0
+        if op == 0xca {
+            b.spend()
+            b.store8(addr, if carry { value | bit } else { value & (255 ^ bit) })
+            return
+        }
+        if op == 0xea {
+            b.store8(addr, value ^ bit)
+            return
+        }
+        if op == 0x0a || op == 0x2a || op == 0x8a { b.spend() }
+        spc_carry(mut c, match op {
+            0x0a => carry || set,
+            0x2a => carry || !set,
+            0x4a => carry && set,
+            0x6a => carry && !set,
+            0x8a => carry != set,
+            _ => set,
+        })
+        return
+    }
+    let offset = spc_fetch(mut c, mut b)
+    let addr = spc_page(c, offset)
+    if op == 0xfa {
+        let value = b.load8(addr)
+        let to = spc_page(c, spc_fetch(mut c, mut b))
+        b.store8(to, value)
+        return
+    }
+    let next = spc_page(c, offset + 1)
+    let low = b.load8(addr)
+    if op == 0x1a || op == 0x3a {
+        let change: u64 = if op == 0x1a { 0xffff } else { 1 }
+        let first = low + (change & 255)
+        b.store8(addr, first & 255)
+        let result = (low + (b.load8(next) << 8) + change) & 0xffff
+        b.store8(next, result >> 8)
+        spc_nz16(mut c, result)
+        return
+    }
+    if op == 0xda {
+        b.store8(addr, c.a)
+        b.store8(next, c.y)
+        return
+    }
+    if op != 0x5a { b.spend() }
+    let high = b.load8(next)
+    let value = low | (high << 8)
+    let ya = c.a | (c.y << 8)
+    if op == 0x5a {
+        spc_carry(mut c, ya >= value)
+        spc_nz16(mut c, ya + 0x10000 - value)
+        return
+    }
+    if op == 0xba {
+        ya = value
+    } else {
+        let flip: u64 = if op == 0x9a { 255 } else { 0 }
+        spc_carry(mut c, op == 0x9a)
+        let first = spc_add(mut c, c.a, low ^ flip)
+        ya = first | (spc_add(mut c, c.y, high ^ flip) << 8)
+    }
+    c.a = ya & 255
+    c.y = ya >> 8
+    spc_nz16(mut c, ya)
+}
+
+priv fn spc_nz16(mut c: Spc700, value: u64) {
+    c.psw = (c.psw & 0x7d) | ((value >> 8) & 128) | (if (value & 0xffff) == 0 { 2 } else { 0 })
+}
+
+/// Everything that follows no regular pattern.
+priv fn spc_other<B: CpuBus>(mut c: Spc700, mut b: B, op: u64) {
+    match op {
+        0xc8 | 0xad => {
+            let value = spc_fetch(mut c, mut b)
+            spc_compare(mut c, if op == 0xc8 { c.x } else { c.y }, value)
+        },
+        0x1e | 0x3e | 0x5e | 0x7e => {
+            let addr = spc_operand(mut c, mut b, if (op & 32) != 0 { 4 } else { 5 })
+            let value = b.load8(addr)
+            spc_compare(mut c, if op < 0x40 { c.x } else { c.y }, value)
+        },
+        0xcd | 0xe9 | 0xf8 | 0xf9 | 0x8d | 0xeb | 0xec | 0xfb => {
+            let value = if op == 0xcd || op == 0x8d {
+                spc_fetch(mut c, mut b)
+            } else {
+                let addr = spc_index_operand(mut c, mut b, op)
+                b.load8(addr)
+            }
+            if op == 0xcd || op == 0xe9 || op == 0xf8 || op == 0xf9 { c.x = value } else { c.y = value }
+            spc_nz(mut c, value)
+        },
+        0xc9 | 0xd8 | 0xd9 | 0xcb | 0xcc | 0xdb => {
+            let addr = spc_index_operand(mut c, mut b, op)
+            b.load8(addr)
+            b.store8(addr, if op == 0xc9 || op == 0xd8 || op == 0xd9 { c.x } else { c.y })
+        },
+        0xe8 => {
+            c.a = spc_fetch(mut c, mut b)
+            spc_nz(mut c, c.a)
+        },
+        0x8f => {
+            let value = spc_fetch(mut c, mut b)
+            let addr = spc_page(c, spc_fetch(mut c, mut b))
+            b.load8(addr)
+            b.store8(addr, value)
+        },
+        0x0d | 0x2d | 0x4d | 0x6d => {
+            b.load8(c.pc)
+            spc_push(mut c, mut b, match op {
+                0x0d => c.psw,
+                0x2d => c.a,
+                0x4d => c.x,
+                _ => c.y,
+            })
+            b.spend()
+        },
+        0x8e | 0xae | 0xce | 0xee => {
+            b.load8(c.pc)
+            b.spend()
+            let value = spc_pull(mut c, mut b)
+            match op {
+                0x8e => c.psw = value,
+                0xae => c.a = value,
+                0xce => c.x = value,
+                _ => c.y = value,
+            }
+        },
+        0x0e | 0x4e => {
+            let addr = spc_word(mut c, mut b)
+            let value = b.load8(addr)
+            b.load8(addr)
+            spc_nz(mut c, c.a + 256 - value)
+            b.store8(addr, if op == 0x0e { value | c.a } else { value & (255 ^ c.a) })
+        },
+        0xaf => {
+            b.load8(c.pc)
+            b.spend()
+            b.store8(spc_page(c, c.x), c.a)
+            c.x = (c.x + 1) & 255
+        },
+        0xbf => {
+            b.load8(c.pc)
+            c.a = b.load8(spc_page(c, c.x))
+            b.spend()
+            c.x = (c.x + 1) & 255
+            spc_nz(mut c, c.a)
+        },
+        0x2e | 0xde | 0x6e | 0xfe | 0x2f => spc_loops(mut c, mut b, op),
+        0x0f | 0x1f | 0x3f | 0x4f | 0x5f | 0x6f | 0x7f => spc_jump(mut c, mut b, op),
+        0x9e | 0xcf => spc_divide(mut c, mut b, op),
+        _ => spc_register(mut c, mut b, op),
+    }
+}
+
+/// Addresses for loads and stores of X and Y.
+priv fn spc_index_operand<B: CpuBus>(mut c: Spc700, mut b: B, op: u64) -> u64 {
+    if op == 0xe9 || op == 0xc9 || op == 0xec || op == 0xcc { return spc_word(mut c, mut b) }
+    let offset = spc_fetch(mut c, mut b)
+    if op == 0xf9 || op == 0xd9 || op == 0xfb || op == 0xdb {
+        b.spend()
+        offset += if op == 0xf9 || op == 0xd9 { c.y } else { c.x }
+    }
+    spc_page(c, offset)
+}
+
+priv fn spc_loops<B: CpuBus>(mut c: Spc700, mut b: B, op: u64) {
+    if op == 0x2f {
+        spc_branch(mut c, mut b, true)
+        return
+    }
+    if op == 0xfe {
+        b.load8(c.pc)
+        b.spend()
+        c.y = (c.y + 255) & 255
+        spc_branch(mut c, mut b, c.y != 0)
+        return
+    }
+    let addr = spc_operand(mut c, mut b, if op == 0xde { 0x14 } else { 4 })
+    let value = b.load8(addr)
+    if op == 0x6e {
+        value = (value + 255) & 255
+        b.store8(addr, value)
+        spc_branch(mut c, mut b, value != 0)
+    } else {
+        b.spend()
+        spc_branch(mut c, mut b, value != c.a)
+    }
+}
+
+priv fn spc_jump<B: CpuBus>(mut c: Spc700, mut b: B, op: u64) {
+    match op {
+        0x5f => c.pc = spc_word(mut c, mut b),
+        0x1f => {
+            let at = spc_word(mut c, mut b) + c.x
+            b.spend()
+            let low = b.load8(at & 0xffff)
+            c.pc = low | (b.load8((at + 1) & 0xffff) << 8)
+        },
+        0x3f => {
+            let target = spc_word(mut c, mut b)
+            b.spend()
+            spc_push(mut c, mut b, c.pc >> 8)
+            spc_push(mut c, mut b, c.pc)
+            b.spend()
+            b.spend()
+            c.pc = target
+        },
+        0x4f => {
+            let target = 0xff00 | spc_fetch(mut c, mut b)
+            b.spend()
+            spc_push(mut c, mut b, c.pc >> 8)
+            spc_push(mut c, mut b, c.pc)
+            b.spend()
+            c.pc = target
+        },
+        0x0f => {
+            b.load8(c.pc)
+            spc_push(mut c, mut b, c.pc >> 8)
+            spc_push(mut c, mut b, c.pc)
+            spc_push(mut c, mut b, c.psw)
+            b.spend()
+            c.psw = (c.psw & 0xfb) | 16
+            let low = b.load8(0xffde)
+            c.pc = low | (b.load8(0xffdf) << 8)
+        },
+        _ => {
+            b.load8(c.pc)
+            b.spend()
+            if op == 0x7f { c.psw = spc_pull(mut c, mut b) }
+            let low = spc_pull(mut c, mut b)
+            c.pc = low | (spc_pull(mut c, mut b) << 8)
+        },
+    }
+}
+
+priv fn spc_divide<B: CpuBus>(mut c: Spc700, mut b: B, op: u64) {
+    b.load8(c.pc)
+    let ya = c.a | (c.y << 8)
+    if op == 0xcf {
+        for _ in 0..7 { b.spend() }
+        ya = c.a * c.y
+        c.a = ya & 255
+        c.y = ya >> 8
+        spc_nz(mut c, c.y)
+        return
+    }
+    for _ in 0..10 { b.spend() }
+    let half: u64 = if (c.y & 15) >= (c.x & 15) { 8 } else { 0 }
+    let overflow: u64 = if c.y >= c.x { 64 } else { 0 }
+    c.psw = (c.psw & 0xb7) | half | overflow
+    if c.y < c.x * 2 {
+        c.a = (ya / c.x) & 255
+        c.y = ya % c.x
+    } else {
+        // Quotients that do not fit come out of the shifter like this.
+        let rest = ya - c.x * 512
+        c.a = 255 - rest / (256 - c.x)
+        c.y = c.x + rest % (256 - c.x)
+    }
+    spc_nz(mut c, c.a)
+}
+
+priv fn spc_register<B: CpuBus>(mut c: Spc700, mut b: B, op: u64) {
+    b.load8(c.pc)
+    match op {
+        0x1d => c.x = (c.x + 255) & 255,
+        0x3d => c.x = (c.x + 1) & 255,
+        0xdc => c.y = (c.y + 255) & 255,
+        0xfc => c.y = (c.y + 1) & 255,
+        0x5d => c.x = c.a,
+        0x7d => c.a = c.x,
+        0x9d => c.x = c.sp,
+        0xbd => c.sp = c.x,
+        0xdd => c.a = c.y,
+        0xfd => c.y = c.a,
+        0xed => {
+            b.spend()
+            c.psw = c.psw ^ 1
+        },
+        0x9f => {
+            for _ in 0..3 { b.spend() }
+            c.a = (c.a >> 4) | ((c.a & 15) << 4)
+        },
+        0xdf => {
+            b.spend()
+            if (c.psw & 1) != 0 || c.a > 0x99 {
+                c.a = (c.a + 0x60) & 255
+                c.psw = c.psw | 1
+            }
+            if (c.psw & 8) != 0 || (c.a & 15) > 9 { c.a = (c.a + 6) & 255 }
+        },
+        0xbe => {
+            b.spend()
+            if (c.psw & 1) == 0 || c.a > 0x99 {
+                c.a = (c.a + 0xa0) & 255
+                c.psw = c.psw & 0xfe
+            }
+            if (c.psw & 8) == 0 || (c.a & 15) > 9 { c.a = (c.a + 250) & 255 }
+        },
+        _ => {
+            b.spend()
+            c.stopped = true
+        },
+    }
+    match op {
+        0x1d | 0x3d | 0x5d | 0x9d => spc_nz(mut c, c.x),
+        0xdc | 0xfc | 0xfd => spc_nz(mut c, c.y),
+        0x7d | 0xdd | 0x9f | 0xdf | 0xbe => spc_nz(mut c, c.a),
+        _ => {},
+    }
+}

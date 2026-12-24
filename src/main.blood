@@ -37,6 +37,14 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std
             }
             provide { Window } { return player<Nes>(cart, args[1], config, history << 20)? }
         }
+        if is_snes(cart) {
+            let problem = snes_problem(cart)
+            if !problem.is_empty() {
+                std.sys.Stdio.eprintln(problem)
+                return 2
+            }
+            provide { Window } { return player<Snes>(cart, args[1], config, history << 20)? }
+        }
         provide { Window } { return player<Machine>(cart, if args.len() == 2 { args[1] } else { "" }, config, history << 20)? }
     }
     if args.len() == 2 && args[0] == "--state-image" {
@@ -47,6 +55,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std
             picture = state_picture<Nes>(file) ?? []
             width = Nes.width()
         }
+        if picture.is_empty() { picture = state_picture<Snes>(file) ?? [] }
         if picture.is_empty() {
             std.sys.Stdio.eprintln("Expected a save state from this version of Ectoplasm.")
             return 2
@@ -74,8 +83,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std
         std.sys.Stdio.eprintln("Expected a 4-byte to 32 MiB ROM and a positive tick count.")
         return 2
     }
-    if is_nes(cart) {
-        std.sys.Stdio.eprintln("Use --replay ROM FRAMES:KEYS... for a NES cartridge.")
+    if is_nes(cart) || is_snes(cart) {
+        std.sys.Stdio.eprintln("Use --replay ROM FRAMES:KEYS... for a NES or SNES cartridge.")
         return 2
     }
     let m = boot(move cart)
