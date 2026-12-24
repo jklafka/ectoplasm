@@ -15,20 +15,14 @@ priv fn replay(args: Vec<str>) -> u8 needs { Reference, std.sys.Fs, std.sys.Stdi
     }
     let cart = std.sys.Fs.read(args[pos])?
     if cart.len() < 4 || cart.len() > 0x2000000 { return 2 }
-    if is_nes(cart) && !compare {
-        let problem = nes_problem(cart)
+    if !compare && (is_nes(cart) || is_gb(cart) || is_snes(cart)) {
+        let problem = cart_problem(cart)
         if !problem.is_empty() {
             std.sys.Stdio.eprintln(problem)
             return 2
         }
-        return simple_session<Nes>(cart, args)?
-    }
-    if is_snes(cart) && !compare {
-        let problem = snes_problem(cart)
-        if !problem.is_empty() {
-            std.sys.Stdio.eprintln(problem)
-            return 2
-        }
+        if is_nes(cart) { return simple_session<Nes>(cart, args)? }
+        if is_gb(cart) { return simple_session<Gb>(cart, args)? }
         return simple_session<Snes>(cart, args)?
     }
     let m = boot(move cart)

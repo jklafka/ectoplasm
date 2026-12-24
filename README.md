@@ -5,7 +5,7 @@
 >
 > — H. P. Lovecraft, [*The Nameless City*](https://www.hplovecraft.com/writings/texts/fiction/nc.aspx)
 
-A Game Boy Advance, NES and Super Nintendo emulator for macOS written in [Blood](https://github.com/anomalyco/blood).
+A Game Boy, Game Boy Advance, NES and Super Nintendo emulator for macOS written in [Blood](https://github.com/anomalyco/blood).
 Play the built-in paddle game or load an external `.gba`, `.nes` or `.sfc` file. No external ROMs or BIOS files are included.
 
 The [cartridge](src/paddle.blood) contains
@@ -142,6 +142,19 @@ rejects an unexpected save length. Reset preserves battery memory.
 SDK markers select Flash (64 or 128 KiB) or serial EEPROM (8 KiB backing
 file for both sizes). The fallback is 32 KiB SRAM. Detection and protocol
 support are incomplete. Keep other emulators' saves separate.
+
+## Game Boy cartridges
+
+```sh
+./target/ectoplasm --play "$HOME/Downloads/game.gb"
+./target/ectoplasm --replay game.gbc 600:- 4:t 120:- > title.ppm
+```
+
+Game Boy and Game Boy Color games are recognized by their header. Games made
+for either console run as on a Color, and older ones appear in shades of gray.
+Boards without a mapper and MBC1, 2, 3 and 5 are supported. A cartridge clock
+counts only while the game is running here and is stored in the last five bytes
+of the save. There is no link cable, rumble or tilt sensor.
 
 ## NES cartridges
 

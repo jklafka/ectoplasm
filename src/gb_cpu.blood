@@ -1,0 +1,376 @@
+namespace ectoplasm
+
+// The Game Boy's processor, a relative of the Z80. Flags sit in the high
+// half of F: zero 128, subtract 64, half carry 32 and carry 16.
+
+priv struct GbCpu {
+    /// B, C, D, E, H, L, F and A, in the order opcodes number them. Opcodes
+    /// use number 6 for memory at HL, which leaves room for F.
+    priv r: [u64; 8]
+    priv sp: u64
+    priv pc: u64
+    priv enabled: bool
+    /// EI takes effect after the instruction that follows it.
+    priv enabling: bool
+    priv halted: bool
+    /// HALT with interrupts off can make the next opcode run twice.
+    priv repeat: bool
+    priv stopping: bool
+    priv jammed: bool
+}
+
+priv fn gb_pair(c: GbCpu, i: u64) -> u64 { (c.r[i * 2] << 8) | c.r[i * 2 + 1] }
+
+priv fn set_gb_pair(mut c: GbCpu, i: u64, value: u64) {
+    c.r[i * 2] = (value >> 8) & 255
+    c.r[i * 2 + 1] = value & 255
+}
+
+@inline
+priv fn gb_fetch<B: CpuBus>(mut c: GbCpu, mut b: B) -> u64 {
+    let value = b.load8(c.pc)
+    if c.repeat { c.repeat = false } else { c.pc = (c.pc + 1) & 0xffff }
+    value
+}
+
+priv fn gb_fetch16<B: CpuBus>(mut c: GbCpu, mut b: B) -> u64 {
+    let low = gb_fetch(mut c, mut b)
+    low | (gb_fetch(mut c, mut b) << 8)
+}
+
+priv fn gb_push<B: CpuBus>(mut c: GbCpu, mut b: B, value: u64) {
+    b.spend()
+    c.sp = (c.sp + 0xffff) & 0xffff
+    b.store8(c.sp, (value >> 8) & 255)
+    c.sp = (c.sp + 0xffff) & 0xffff
+    b.store8(c.sp, value & 255)
+}
+
+priv fn gb_pop<B: CpuBus>(mut c: GbCpu, mut b: B) -> u64 {
+    let low = b.load8(c.sp)
+    let high = b.load8((c.sp + 1) & 0xffff)
+    c.sp = (c.sp + 2) & 0xffff
+    low | (high << 8)
+}
+
+@inline
+priv fn gb_get<B: CpuBus>(mut c: GbCpu, mut b: B, i: u64) -> u64 { if i == 6 { b.load8(gb_pair(c, 2)) } else { c.r[i] } }
+
+@inline
+priv fn gb_set<B: CpuBus>(mut c: GbCpu, mut b: B, i: u64, value: u64) {
+    if i == 6 { b.store8(gb_pair(c, 2), value) } else { c.r[i] = value }
+}
+
+@inline
+priv fn gb_zero(value: u64) -> u64 { if (value & 255) == 0 { 128 } else { 0 } }
+
+/// ADD, ADC, SUB, SBC, AND, XOR, OR and CP in opcode order.
+priv fn gb_alu(mut c: GbCpu, kind: u64, value: u64) {
+    let a = c.r[7]
+    let carry: u64 = if kind == 1 || kind == 3 { (c.r[6] >> 4) & 1 } else { 0 }
+    if kind < 2 {
+        let sum = a + value + carry
+        c.r[6] = gb_zero(sum) | (if (a & 15) + (value & 15) + carry > 15 { 32 } else { 0 }) | (if sum > 255 { 16 } else { 0 })
+        c.r[7] = sum & 255
+    } else if kind == 2 || kind == 3 || kind == 7 {
+        let rest = a + 256 - value - carry
+        c.r[6] = gb_zero(rest) | 64 | (if (a & 15) < (value & 15) + carry { 32 } else { 0 }) | (if rest < 256 { 16 } else { 0 })
+        if kind != 7 { c.r[7] = rest & 255 }
+    } else {
+        let result = if kind == 4 { a & value } else if kind == 5 { a ^ value } else { a | value }
+        c.r[7] = result
+        c.r[6] = gb_zero(result) | (if kind == 4 { 32 } else { 0 })
+    }
+}
+
+/// RLC, RRC, RL, RR, SLA, SRA, SWAP and SRL in opcode order.
+priv fn gb_shift(mut c: GbCpu, kind: u64, value: u64) -> u64 {
+    let carry = (c.r[6] >> 4) & 1
+    let result = match kind {
+        0 => (value << 1) | (value >> 7),
+        1 => (value >> 1) | (value << 7),
+        2 => (value << 1) | carry,
+        3 => (value >> 1) | (carry << 7),
+        4 => value << 1,
+        5 => (value >> 1) | (value & 128),
+        6 => (value >> 4) | (value << 4),
+        _ => value >> 1,
+    } & 255
+    let out = if kind == 6 { 0 } else if kind == 0 || kind == 2 || kind == 4 { value >> 7 } else { value & 1 }
+    c.r[6] = gb_zero(result) | (out << 4)
+    result
+}
+
+/// NZ, Z, NC and C.
+priv fn gb_condition(c: GbCpu, i: u64) -> bool {
+    let set = (c.r[6] & (if i < 2 { 128 } else { 16 })) != 0
+    set == ((i & 1) != 0)
+}
+
+/// SP plus a signed byte. The flags come from the low byte alone.
+priv fn gb_sp_offset(mut c: GbCpu, offset: u64) -> u64 {
+    c.r[6] = (if (c.sp & 15) + (offset & 15) > 15 { 32 } else { 0 }) | (if (c.sp & 255) + offset > 255 { 16 } else { 0 })
+    (c.sp + offset + (if offset > 127 { 0xff00 } else { 0 })) & 0xffff
+}
+
+/// Run one instruction or enter an interrupt. `pending` holds the requested
+/// and enabled interrupts. Returns the request that was answered.
+priv fn gb_step<B: CpuBus>(mut c: GbCpu, mut b: B, pending: u64) -> u64 {
+    if c.halted {
+        if pending == 0 {
+            b.spend()
+            return 0
+        }
+        c.halted = false
+    }
+    if c.enabled && pending != 0 {
+        c.enabled = false
+        b.spend()
+        let back = c.pc
+        gb_push(mut c, mut b, back)
+        b.spend()
+        let i: u64 = 0
+        while (pending & (1 << i)) == 0 { i += 1 }
+        c.pc = 0x40 + i * 8
+        return 1 << i
+    }
+    let enable = c.enabling
+    let op = gb_fetch(mut c, mut b)
+    let y = (op >> 3) & 7
+    let z = op & 7
+    match op >> 6 {
+        0 => gb_first_quarter(mut c, mut b, op),
+        1 => {
+            if op == 0x76 {
+                if !c.enabled && pending != 0 { c.repeat = true } else { c.halted = true }
+            } else {
+                let value = gb_get(mut c, mut b, z)
+                gb_set(mut c, mut b, y, value)
+            }
+        },
+        2 => {
+            let value = gb_get(mut c, mut b, z)
+            gb_alu(mut c, y, value)
+        },
+        _ => gb_last_quarter(mut c, mut b, op),
+    }
+    if enable && c.enabling {
+        c.enabling = false
+        c.enabled = true
+    }
+    0
+}
+
+priv fn gb_relative<B: CpuBus>(mut c: GbCpu, mut b: B, taken: bool) {
+    let offset = gb_fetch(mut c, mut b)
+    if !taken { return }
+    b.spend()
+    c.pc = (c.pc + offset + (if offset > 127 { 0xff00 } else { 0 })) & 0xffff
+}
+
+priv fn gb_first_quarter<B: CpuBus>(mut c: GbCpu, mut b: B, op: u64) {
+    let y = (op >> 3) & 7
+    let pair = y >> 1
+    match op & 7 {
+        0 => {
+            if y == 1 {
+                let at = gb_fetch16(mut c, mut b)
+                b.store8(at, c.sp & 255)
+                b.store8((at + 1) & 0xffff, c.sp >> 8)
+            } else if y == 2 {
+                c.stopping = true
+            } else if y > 2 {
+                gb_relative(mut c, mut b, y == 3 || gb_condition(c, y - 4))
+            }
+        },
+        1 => {
+            if (y & 1) == 0 {
+                let value = gb_fetch16(mut c, mut b)
+                if pair == 3 { c.sp = value } else { set_gb_pair(mut c, pair, value) }
+            } else {
+                b.spend()
+                let left = gb_pair(c, 2)
+                let right = if pair == 3 { c.sp } else { gb_pair(c, pair) }
+                c.r[6] = (c.r[6] & 128) | (if (left & 0xfff) + (right & 0xfff) > 0xfff { 32 } else { 0 })
+                    | (if left + right > 0xffff { 16 } else { 0 })
+                set_gb_pair(mut c, 2, left + right)
+            }
+        },
+        2 => {
+            let at = gb_pair(c, std.num.min(pair, 2))
+            if (y & 1) == 0 { b.store8(at, c.r[7]) } else { c.r[7] = b.load8(at) }
+            // (HL+) and (HL-) move the pointer.
+            if pair == 2 { set_gb_pair(mut c, 2, at + 1) }
+            if pair == 3 { set_gb_pair(mut c, 2, at + 0xffff) }
+        },
+        3 => {
+            b.spend()
+            let change: u64 = if (y & 1) == 0 { 1 } else { 0xffff }
+            if pair == 3 { c.sp = (c.sp + change) & 0xffff } else { set_gb_pair(mut c, pair, gb_pair(c, pair) + change) }
+        },
+        4 => {
+            let value = (gb_get(mut c, mut b, y) + 1) & 255
+            c.r[6] = (c.r[6] & 16) | gb_zero(value) | (if (value & 15) == 0 { 32 } else { 0 })
+            gb_set(mut c, mut b, y, value)
+        },
+        5 => {
+            let value = (gb_get(mut c, mut b, y) + 255) & 255
+            c.r[6] = (c.r[6] & 16) | gb_zero(value) | 64 | (if (value & 15) == 15 { 32 } else { 0 })
+            gb_set(mut c, mut b, y, value)
+        },
+        6 => {
+            let value = gb_fetch(mut c, mut b)
+            gb_set(mut c, mut b, y, value)
+        },
+        _ => {
+            let a = c.r[7]
+            let f = c.r[6]
+            if y < 4 {
+                c.r[7] = gb_shift(mut c, y, a)
+                c.r[6] = c.r[6] & 16
+            } else if y == 4 {
+                let fix: u64 = 0
+                let carry = f & 16
+                if (f & 32) != 0 || ((f & 64) == 0 && (a & 15) > 9) { fix = 6 }
+                if carry != 0 || ((f & 64) == 0 && a > 0x99) {
+                    fix += 0x60
+                    carry = 16
+                }
+                c.r[7] = (if (f & 64) != 0 { a + 256 - fix } else { a + fix }) & 255
+                c.r[6] = gb_zero(c.r[7]) | (f & 64) | carry
+            } else if y == 5 {
+                c.r[7] = a ^ 255
+                c.r[6] = f | 96
+            } else {
+                c.r[6] = (f & 128) | (if y == 6 { 16 } else { (f ^ 16) & 16 })
+            }
+        },
+    }
+}
+
+priv fn gb_call<B: CpuBus>(mut c: GbCpu, mut b: B, taken: bool) {
+    let target = gb_fetch16(mut c, mut b)
+    if !taken { return }
+    let back = c.pc
+    gb_push(mut c, mut b, back)
+    c.pc = target
+}
+
+priv fn gb_last_quarter<B: CpuBus>(mut c: GbCpu, mut b: B, op: u64) {
+    let y = (op >> 3) & 7
+    match op & 7 {
+        0 => {
+            if y < 4 {
+                b.spend()
+                if gb_condition(c, y) {
+                    c.pc = gb_pop(mut c, mut b)
+                    b.spend()
+                }
+                return
+            }
+            let value = gb_fetch(mut c, mut b)
+            if y == 4 {
+                b.store8(0xff00 | value, c.r[7])
+            } else if y == 6 {
+                c.r[7] = b.load8(0xff00 | value)
+            } else {
+                b.spend()
+                let result = gb_sp_offset(mut c, value)
+                if y == 5 {
+                    b.spend()
+                    c.sp = result
+                } else {
+                    set_gb_pair(mut c, 2, result)
+                }
+            }
+        },
+        1 => {
+            if (y & 1) == 0 {
+                let value = gb_pop(mut c, mut b)
+                if y == 6 {
+                    c.r[7] = value >> 8
+                    c.r[6] = value & 0xf0
+                } else {
+                    set_gb_pair(mut c, y >> 1, value)
+                }
+            } else if y < 4 {
+                c.pc = gb_pop(mut c, mut b)
+                b.spend()
+                if y == 3 { c.enabled = true }
+            } else if y == 5 {
+                c.pc = gb_pair(c, 2)
+            } else {
+                b.spend()
+                c.sp = gb_pair(c, 2)
+            }
+        },
+        2 => {
+            if y == 4 || y == 6 {
+                let at = 0xff00 | c.r[1]
+                if y == 4 { b.store8(at, c.r[7]) } else { c.r[7] = b.load8(at) }
+                return
+            }
+            let target = gb_fetch16(mut c, mut b)
+            if y == 5 {
+                b.store8(target, c.r[7])
+            } else if y == 7 {
+                c.r[7] = b.load8(target)
+            } else if gb_condition(c, y) {
+                b.spend()
+                c.pc = target
+            }
+        },
+        3 => {
+            if y == 0 {
+                let target = gb_fetch16(mut c, mut b)
+                b.spend()
+                c.pc = target
+            } else if y == 1 {
+                gb_bits(mut c, mut b)
+            } else if y == 6 {
+                c.enabled = false
+                c.enabling = false
+            } else if y == 7 {
+                c.enabling = !c.enabled
+            } else {
+                c.jammed = true
+            }
+        },
+        4 => { if y < 4 { gb_call(mut c, mut b, gb_condition(c, y)) } else { c.jammed = true } },
+        5 => {
+            if (y & 1) == 0 {
+                let value = if y == 6 { (c.r[7] << 8) | c.r[6] } else { gb_pair(c, y >> 1) }
+                gb_push(mut c, mut b, value)
+            } else if y == 1 {
+                gb_call(mut c, mut b, true)
+            } else {
+                c.jammed = true
+            }
+        },
+        6 => {
+            let value = gb_fetch(mut c, mut b)
+            gb_alu(mut c, y, value)
+        },
+        _ => {
+            let back = c.pc
+            gb_push(mut c, mut b, back)
+            c.pc = y * 8
+        },
+    }
+}
+
+/// The second opcode page shifts, tests, clears and sets bits.
+priv fn gb_bits<B: CpuBus>(mut c: GbCpu, mut b: B) {
+    let op = gb_fetch(mut c, mut b)
+    let y = (op >> 3) & 7
+    let z = op & 7
+    let value = gb_get(mut c, mut b, z)
+    if op < 0x40 {
+        let result = gb_shift(mut c, y, value)
+        gb_set(mut c, mut b, z, result)
+    } else if op < 0x80 {
+        c.r[6] = (c.r[6] & 16) | 32 | gb_zero(value & (1 << y))
+    } else {
+        gb_set(mut c, mut b, z, if op < 0xc0 { value & (255 ^ (1 << y)) } else { value | (1 << y) })
+    }
+}

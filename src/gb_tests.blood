@@ -1,0 +1,122 @@
+namespace ectoplasm
+
+/// A battery cartridge with eight banks, each marked with its number at $4000.
+/// The program draws color 1 over the whole screen, then the vertical blank
+/// handler counts frames in $C000 and saves the direction keys.
+priv fn gb_cart(kind: u64, color: bool) -> Vec<u8> {
+    let cart = zeros(0x20000)
+    for i in 0..8 { cart[i * 0x4000] = i.to_u8() }
+    let main: Vec<u64> = [
+        0x31, 0xfe, 0xff, 0xaf, 0xe0, 0x40, 0x21, 0x00, 0x80, 0x06, 0x08, 0x3e, 0xff, 0x22, 0xaf, 0x22, 0x05, 0x20, 0xf8,
+        // Color 1 is green on a Color and dark gray on a Game Boy.
+        0x3e, 0x82, 0xe0, 0x68, 0x3e, 0xe0, 0xe0, 0x69, 0x3e, 0x03, 0xe0, 0x69, 0x3e, 0x08, 0xe0, 0x47,
+        // Allow cartridge memory and select bank 5.
+        0x3e, 0x0a, 0xea, 0x00, 0x00, 0x3e, 0x05, 0xea, 0x00, 0x21, 0xfa, 0x00, 0x40, 0xea, 0x01, 0xc0,
+        0x3e, 0x20, 0xe0, 0x00, 0x3e, 0x01, 0xe0, 0xff, 0x3e, 0x91, 0xe0, 0x40, 0xfb, 0x76, 0x00, 0x18, 0xfc,
+    ]
+    let blank: Vec<u64> = [0xf5, 0xfa, 0x00, 0xc0, 0x3c, 0xea, 0x00, 0xc0, 0xf0, 0x00, 0xea, 0x02, 0xa0, 0xf1, 0xd9]
+    for i in 0..main.len() { cart[0x150 + i] = main[i].to_u8() }
+    for i in 0..blank.len() { cart[0x200 + i] = blank[i].to_u8() }
+    let jumps: [u64; 6] = [0xc3, 0x00, 0x02, 0xc3, 0x50, 0x01]
+    for i in 0..3 {
+        cart[0x40 + i] = jumps[i].to_u8()
+        cart[0x100 + i] = jumps[3 + i].to_u8()
+    }
+    cart[0x104] = 0xce
+    cart[0x105] = 0xed
+    cart[0x143] = if color { 0x80 } else { 0 }
+    cart[0x147] = kind.to_u8()
+    cart[0x148] = 2
+    cart[0x149] = 3
+    let sum: u64 = 0
+    for i in 0x134..0x14d { sum = (sum + 511 - cart[i].to_u64()) & 255 }
+    cart[0x14d] = sum.to_u8()
+    cart
+}
+
+test "Game Boy cartridges are recognized by their header" {
+    let cart = gb_cart(3, false)
+    assert is_gb(cart) && gb_problem(cart) == "" && !is_nes(cart) && !is_snes(cart)
+    assert !is_gb(paddle()) && !is_gb(demo()) && !is_gb(nes_cart(0, 2)) && !is_gb(snes_cart())
+    assert gb_problem(gb_cart(0x22, false)) == "Cartridge board type 34 is not supported yet."
+    assert !gb_problem(cart.slice(0, 0x8000)).is_empty()
+}
+
+test "Game Boy program draws, switches banks and saves the controller" {
+    for color in [false, true] {
+        let g = gb_boot(gb_cart(3, color))
+        for _ in 0..10 { assert gb_frame(mut g, 0) }
+        let before = g.bus.ram[0].to_u64()
+        // Right and Up.
+        for _ in 0..10 { assert gb_frame(mut g, 16 | 64) }
+        assert g.bus.ram[0].to_u64() == before + 10 && g.bus.ram[1] == 5
+        assert g.bus.save_data[2] == 0xea && g.bus.dirty
+        let shade: u16 = if color { 0x3e0 } else { 0x294a }
+        for pixel in g.bus.screen { assert pixel == shade }
+        assert g.bus.sound.pcm.len() / 2 > 540 && g.bus.sound.pcm.len() / 2 < 555
+    }
+}
+
+test "Game Boy states resume identically" {
+    let cart = gb_cart(3, true)
+    let g = gb_boot(cart)
+    for i in 0..20 { assert gb_frame(mut g, i % 7) }
+    let file = save_state(mut g, TEST_ROM)
+    let other = gb_boot(cart)
+    assert load_state(mut other, TEST_ROM, file) == ""
+    for i in 0..30 {
+        assert gb_frame(mut g, i % 11)
+        assert gb_frame(mut other, i % 11)
+    }
+    let a = freeze(mut g)
+    let b = freeze(mut other)
+    assert a == b
+}
+
+test "Game Boy boards select their banks" {
+    let g = gb_boot(gb_cart(1, false))
+    gb_poke(mut g.bus, 0x2000, 0)
+    assert gb_peek(mut g.bus, 0x4000) == 1
+    gb_poke(mut g.bus, 0x2000, 7)
+    assert gb_peek(mut g.bus, 0x4000) == 7
+    // Board 5 can select bank zero.
+    let five = gb_boot(gb_cart(0x19, false))
+    gb_poke(mut five.bus, 0x2000, 0)
+    assert gb_peek(mut five.bus, 0x4000) == 0
+    // Board 2 keeps four bits in each of 512 places.
+    let two = gb_boot(gb_cart(6, false))
+    gb_poke(mut two.bus, 0, 10)
+    gb_poke(mut two.bus, 0xa001, 0x35)
+    assert gb_peek(mut two.bus, 0xa201) == 0xf5
+}
+
+test "Game Boy cartridge clock counts and is saved with the battery" {
+    let g = gb_boot(gb_cart(0x10, false))
+    gb_poke(mut g.bus, 0, 10)
+    let start: [u64; 5] = [59, 59, 23, 255, 1]
+    for i in 0..5 {
+        gb_poke(mut g.bus, 0x4000, 8 + i)
+        gb_poke(mut g.bus, 0xa000, start[i])
+    }
+    for _ in 0..60 { gb_time_pass(mut g.bus) }
+    gb_poke(mut g.bus, 0x6000, 0)
+    gb_poke(mut g.bus, 0x6000, 1)
+    // The day count overflowed, which sets the top bit.
+    let end: [u64; 5] = [0, 0, 0, 0, 128]
+    for i in 0..5 {
+        gb_poke(mut g.bus, 0x4000, 8 + i)
+        assert gb_peek(mut g.bus, 0xa000) == end[i]
+    }
+    assert g.bus.save_data.len() == 32773 && g.bus.save_data[32772] == 128
+}
+
+test "Game Boy sound plays a square and follows the length counter" {
+    let g = gb_boot(gb_cart(3, false))
+    assert gb_frame(mut g, 0)
+    let writes: [u64; 10] = [0x24, 0x77, 0x25, 0xff, 0x16, 0xbf, 0x17, 0xf0, 0x18, 0]
+    for i in 0..5 { gb_io_write(mut g.bus, writes[i * 2], writes[i * 2 + 1]) }
+    gb_io_write(mut g.bus, 0x19, 0xc4)
+    assert (gb_io_read(mut g.bus, 0x26) & 2) != 0
+    assert gb_frame(mut g, 0)
+    assert g.bus.sound.heard && (gb_io_read(mut g.bus, 0x26) & 2) == 0
+}

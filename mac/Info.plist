@@ -17,7 +17,7 @@
             <key>CFBundleTypeRole</key><string>Viewer</string>
             <key>LSHandlerRank</key><string>Alternate</string>
             <key>CFBundleTypeExtensions</key>
-            <array><string>gba</string><string>nes</string><string>sfc</string><string>smc</string></array>
+            <array><string>gba</string><string>gb</string><string>gbc</string><string>nes</string><string>sfc</string><string>smc</string></array>
         </dict>
     </array>
 </dict>

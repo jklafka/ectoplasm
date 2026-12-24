@@ -1,0 +1,566 @@
+namespace ectoplasm
+
+// Game Boy and Game Boy Color. Time is counted in clocks of 4,194,304 Hz.
+// Each bus access takes four, or two in the Color's double-speed mode.
+
+priv struct GbBus {
+    priv rom: Vec<u8>
+    priv ram: Vec<u8>
+    priv vram: Vec<u8>
+    priv oam: Vec<u8>
+    /// I/O registers and the memory after them, from $FF00.
+    priv io: Vec<u8>
+    /// Background palettes, then sprite palettes.
+    priv palettes: Vec<u8>
+    priv save_data: Vec<u8>
+    priv save_size: u64
+    priv has_battery: bool
+    priv dirty: bool
+    priv color: bool
+    priv fast: bool
+
+    priv board: u64
+    priv rom_low: u64
+    priv rom_bank: u64
+    priv ram_bank: u64
+    priv ram_on: bool
+    priv banking: u64
+    /// Banks as byte offsets into the cartridge.
+    priv first: u64
+    priv second: u64
+    /// Seconds, minutes, hours and two bytes of days, then a latched copy.
+    priv time: [u64; 10]
+    priv time_part: u64
+
+    priv clock: u64
+    priv divider: u64
+    priv reload: bool
+    priv serial: u64
+    priv copying: u64
+    priv block_dma: bool
+    priv block_from: u64
+    priv block_to: u64
+    priv held: u64
+
+    priv line: u64
+    priv shown_line: u64
+    priv dot: u64
+    priv next_dot: u64
+    priv mode: u64
+    priv stat_line: bool
+    priv window_line: u64
+    priv window_seen: bool
+    priv frame_done: bool
+    priv idle: u64
+    priv under: Vec<u64>
+    priv over: Vec<u64>
+    priv screen: Vec<u16>
+    priv drawing: Vec<u16>
+
+    priv buttons: u64
+    priv sound: GbSound
+}
+
+priv struct Gb {
+    priv cpu: GbCpu
+    priv bus: GbBus
+}
+
+priv const GB_FRAME: u64 = 70224
+
+/// Every cartridge carries a checksum of its header at $014D.
+priv fn is_gb(cart: Vec<u8>) -> bool {
+    if cart.len() < 0x8000 || cart[0x104] != 0xce || cart[0x105] != 0xed { return false }
+    let sum: u64 = 0
+    for i in 0x134..0x14d { sum = (sum + 511 - cart[i].to_u64()) & 255 }
+    sum == cart[0x14d].to_u64()
+}
+
+/// The board family, or 99 for one that is not supported.
+priv fn gb_board(kind: u64) -> u64 {
+    match kind {
+        0 | 8 | 9 => 0,
+        1 | 2 | 3 | 0xff => 1,
+        5 | 6 => 2,
+        0x0f | 0x10 | 0x11 | 0x12 | 0x13 => 3,
+        0x19 | 0x1a | 0x1b | 0x1c | 0x1d | 0x1e => 5,
+        _ => 99,
+    }
+}
+
+/// An empty result means the cartridge can be played.
+priv fn gb_problem(cart: Vec<u8>) -> str {
+    let kind = cart[0x147].to_u64()
+    if gb_board(kind) == 99 { return "Cartridge board type $kind is not supported yet." }
+    if cart[0x148] > 8 || cart.len() < (0x8000 << cart[0x148].to_u64()) { return "The cartridge file is shorter than its header says." }
+    ""
+}
+
+/// Call only after gb_problem finds nothing wrong.
+priv fn gb_boot(cart: Vec<u8>) -> Gb {
+    let kind = cart[0x147].to_u64()
+    let board = gb_board(kind)
+    let sizes: [u64; 6] = [0, 2048, 8192, 32768, 131072, 65536]
+    let size = if board == 2 { 512 } else if cart[0x149] > 5 { 0 } else { sizes[cart[0x149].to_u64()] }
+    let clocked = kind == 0x0f || kind == 0x10
+    let color = cart[0x143] > 127
+    let line: Vec<u64> = []
+    for _ in 0..160 { line.push(0) }
+    let palettes = zeros(128)
+    for byte in mut palettes { byte = 255 }
+    let bus = GbBus {
+        rom: cart.slice(0, 0x8000 << cart[0x148].to_u64()), ram: zeros(0x8000), vram: zeros(0x4000), oam: zeros(160), io: zeros(256),
+        palettes: palettes, save_data: zeros(size + (if clocked { 5 } else { 0 })), save_size: size,
+        has_battery: kind == 3 || kind == 6 || kind == 9 || clocked || kind == 0x13 || kind == 0x1b || kind == 0x1e || kind == 0xff,
+        dirty: false, color: color, fast: false,
+        board: board, rom_low: 1, rom_bank: 1, ram_bank: 0, ram_on: board == 0, banking: 0, first: 0, second: 0x4000,
+        time: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], time_part: 0,
+        clock: 0, divider: if color { 0x1ea0 } else { 0xabcc }, reload: false, serial: 0, copying: 0,
+        block_dma: false, block_from: 0, block_to: 0, held: 0,
+        line: 0, shown_line: 0, dot: 0, next_dot: 80, mode: 2, stat_line: false, window_line: 0, window_seen: false,
+        frame_done: false, idle: 0, under: line.clone(), over: line, screen: blank(23040), drawing: blank(23040),
+        buttons: 0, sound: new_gb_sound(),
+    }
+    // The state the console's own start-up program leaves behind.
+    let setup: [u64; 24] = [0x00, 0xcf, 0x07, 0xf8, 0x0f, 0xe1, 0x10, 0x80, 0x11, 0xbf, 0x12, 0xf3, 0x24, 0x77, 0x25, 0xf3,
+        0x26, 0x80, 0x40, 0x91, 0x47, 0xfc, 0x70, 0xf8]
+    for i in 0..12 { bus.io[setup[i * 2]] = setup[i * 2 + 1].to_u8() }
+    let r: [u64; 8] = if color { [0, 0, 0xff, 0x56, 0, 0x0d, 0x80, 0x11] } else { [0, 0x13, 0, 0xd8, 1, 0x4d, 0xb0, 1] }
+    gb_stat(mut bus)
+    Gb { cpu: GbCpu { r: r, sp: 0xfffe, pc: 0x100, enabled: false, enabling: false, halted: false, repeat: false, stopping: false, jammed: false }, bus: bus }
+}
+
+/// One access. The timer follows the processor's speed, the rest does not.
+priv fn gb_tick(mut b: GbBus) {
+    let step: u64 = if b.fast { 2 } else { 4 }
+    b.clock += step
+    if b.reload {
+        b.reload = false
+        b.io[5] = b.io[6]
+        b.io[0x0f] = (gb_reg(b, 0x0f) | 4).to_u8()
+    }
+    gb_divide(mut b, (b.divider + 4) & 0xffff)
+    if b.copying > 0 { b.copying -= 1 }
+    if b.serial > 0 {
+        b.serial -= 1
+        if b.serial == 0 {
+            // With nothing plugged in, only ones arrive.
+            b.io[1] = 255
+            b.io[2] = (gb_reg(b, 2) & 127).to_u8()
+            b.io[0x0f] = (gb_reg(b, 0x0f) | 8).to_u8()
+        }
+    }
+    if gb_reg(b, 0x40) > 127 {
+        b.dot += step
+        while b.dot >= b.next_dot { gb_video_event(mut b) }
+        b.idle = 0
+    } else {
+        b.idle += step
+        if b.idle >= GB_FRAME {
+            b.idle = 0
+            b.frame_done = true
+        }
+    }
+}
+
+/// Timers and sound step when a chosen bit of the divider falls.
+priv fn gb_divide(mut b: GbBus, next: u64) {
+    let fallen = b.divider & (0xffff ^ next)
+    b.divider = next
+    if fallen == 0 { return }
+    let control = gb_reg(b, 7)
+    let bits: [u64; 4] = [512, 8, 32, 128]
+    if (control & 4) != 0 && (fallen & bits[control & 3]) != 0 { gb_timer_step(mut b) }
+    if (fallen & (if b.fast { 0x2000 } else { 0x1000 })) != 0 { gb_sound_turn(mut b) }
+}
+
+priv fn gb_timer_step(mut b: GbBus) {
+    let value = (gb_reg(b, 5) + 1) & 255
+    b.io[5] = value.to_u8()
+    if value == 0 { b.reload = true }
+}
+
+impl CpuBus for GbBus {
+    fn load8(mut b: GbBus, addr: u64) -> u64 {
+        gb_tick(mut b)
+        gb_peek(mut b, addr)
+    }
+    fn store8(mut b: GbBus, addr: u64, value: u64) {
+        gb_tick(mut b)
+        gb_poke(mut b, addr, value)
+    }
+    fn spend(mut b: GbBus) { gb_tick(mut b) }
+}
+
+priv fn gb_ram_at(b: GbBus, addr: u64) -> u64 {
+    let at = addr & 0x1fff
+    if at < 0x1000 { return at }
+    let bank: u64 = if b.color { gb_reg(b, 0x70) & 7 } else { 1 }
+    (at & 0xfff) + (if bank == 0 { 1 } else { bank }) * 0x1000
+}
+
+priv fn gb_vram_at(b: GbBus, addr: u64) -> u64 { (addr & 0x1fff) + (if b.color { (gb_reg(b, 0x4f) & 1) * 0x2000 } else { 0 }) }
+
+priv fn gb_peek(mut b: GbBus, addr: u64) -> u64 {
+    if addr < 0x4000 { return b.rom[b.first + addr].to_u64() }
+    if addr < 0x8000 { return b.rom[b.second + addr - 0x4000].to_u64() }
+    if addr < 0xa000 { return b.vram[gb_vram_at(b, addr)].to_u64() }
+    if addr < 0xc000 { return gb_save_read(b, addr) }
+    if addr < 0xfe00 { return b.ram[gb_ram_at(b, addr)].to_u64() }
+    if addr < 0xff00 { return if addr < 0xfea0 && b.copying == 0 { b.oam[addr - 0xfe00].to_u64() } else { 255 } }
+    gb_io_read(mut b, addr & 255)
+}
+
+priv fn gb_poke(mut b: GbBus, addr: u64, value: u64) {
+    if addr < 0x8000 {
+        gb_board_write(mut b, addr, value)
+    } else if addr < 0xa000 {
+        let at = gb_vram_at(b, addr)
+        b.vram[at] = value.to_u8()
+    } else if addr < 0xc000 {
+        gb_save_write(mut b, addr, value)
+    } else if addr < 0xfe00 {
+        let at = gb_ram_at(b, addr)
+        b.ram[at] = value.to_u8()
+    } else if addr < 0xff00 {
+        if addr < 0xfea0 && b.copying == 0 { b.oam[addr - 0xfe00] = value.to_u8() }
+    } else {
+        gb_io_write(mut b, addr & 255, value)
+    }
+}
+
+priv fn gb_board_write(mut b: GbBus, addr: u64, value: u64) {
+    let area = addr >> 13
+    if b.board == 2 {
+        if addr < 0x4000 {
+            if (addr & 256) == 0 { b.ram_on = (value & 15) == 10 } else { b.rom_bank = std.num.max(value & 15, 1) }
+        }
+    } else if area == 0 {
+        b.ram_on = (value & 15) == 10 || b.board == 0
+    } else if b.board == 1 {
+        if area == 1 { b.rom_low = std.num.max(value & 31, 1) } else if area == 2 { b.ram_bank = value & 3 } else { b.banking = value & 1 }
+        b.rom_bank = b.rom_low | (b.ram_bank << 5)
+    } else if b.board == 3 {
+        if area == 1 { b.rom_bank = std.num.max(value, 1) } else if area == 2 { b.ram_bank = value & 15 } else {
+            if value == 1 && b.banking == 0 { for i in 0..5 { b.time[5 + i] = b.time[i] } }
+            b.banking = value
+        }
+    } else if b.board == 5 {
+        if addr < 0x3000 { b.rom_bank = (b.rom_bank & 256) | value } else if area == 1 { b.rom_bank = (b.rom_bank & 255) | ((value & 1) << 8) }
+        else if area == 2 { b.ram_bank = value & 15 }
+    }
+    let size = b.rom.len()
+    b.first = if b.board == 1 && b.banking == 1 { (b.ram_bank << 19) % size } else { 0 }
+    b.second = (b.rom_bank * 0x4000) % size
+}
+
+priv fn gb_save_at(b: GbBus, addr: u64) -> u64 {
+    let bank = if b.board == 1 && b.banking == 0 { 0 } else { b.ram_bank }
+    ((addr & 0x1fff) + bank * 0x2000) % b.save_size
+}
+
+priv fn gb_save_read(b: GbBus, addr: u64) -> u64 {
+    if !b.ram_on { return 255 }
+    if b.board == 3 && b.ram_bank > 7 { return if b.ram_bank < 13 { b.time[b.ram_bank - 3] } else { 255 } }
+    if b.save_size == 0 { return 255 }
+    let value = b.save_data[gb_save_at(b, addr)].to_u64()
+    if b.board == 2 { value | 0xf0 } else { value }
+}
+
+priv fn gb_save_write(mut b: GbBus, addr: u64, value: u64) {
+    if !b.ram_on { return }
+    if b.board == 3 && b.ram_bank > 7 {
+        if b.ram_bank < 13 { gb_set_time(mut b, b.ram_bank - 8, value) }
+        return
+    }
+    if b.save_size == 0 { return }
+    let at = gb_save_at(b, addr)
+    if b.has_battery && b.save_data[at].to_u64() != value { b.dirty = true }
+    b.save_data[at] = value.to_u8()
+}
+
+priv fn gb_set_time(mut b: GbBus, i: u64, value: u64) {
+    let masks: [u64; 5] = [63, 63, 31, 255, 0xc1]
+    b.time[i] = value & masks[i]
+    if b.save_data.len() > b.save_size { b.save_data[b.save_size + i] = b.time[i].to_u8() }
+    if i == 0 { b.time_part = 0 }
+}
+
+/// The cartridge clock counts emulated time, so that replays repeat exactly.
+/// It stands still while the player is closed.
+priv fn gb_time_pass(mut b: GbBus) {
+    if b.save_data.len() == b.save_size { return }
+    for i in 0..5 { b.time[i] = b.save_data[b.save_size + i].to_u64() }
+    if (b.time[4] & 64) != 0 { return }
+    b.time_part += GB_FRAME
+    if b.time_part < 4194304 { return }
+    let part = b.time_part - 4194304
+    let limits: [u64; 3] = [60, 60, 24]
+    for i in 0..3 {
+        let next = b.time[i] + 1
+        gb_set_time(mut b, i, if next == limits[i] { 0 } else { next })
+        if next != limits[i] {
+            b.time_part = part
+            return
+        }
+    }
+    b.time_part = part
+    let days = (b.time[3] | ((b.time[4] & 1) << 8)) + 1
+    gb_set_time(mut b, 3, days & 255)
+    gb_set_time(mut b, 4, (b.time[4] & 0xc0) | ((days >> 8) & 1) | (if days == 512 { 128 } else { 0 }))
+}
+
+priv fn gb_pad(b: GbBus) -> u64 {
+    let choice = gb_reg(b, 0) & 0x30
+    // A, B, Select and Start, then Right, Left, Up and Down.
+    let down: u64 = 0
+    if (choice & 32) == 0 { down = down | (b.buttons & 15) }
+    if (choice & 16) == 0 { down = down | ((b.buttons >> 4) & 15) }
+    0xc0 | choice | (15 ^ down)
+}
+
+priv fn gb_io_read(mut b: GbBus, at: u64) -> u64 {
+    if at >= 0x80 { return gb_reg(b, at) }
+    if at >= 0x10 && at < 0x40 { return gb_sound_read(mut b, at) }
+    match at {
+        0x00 => gb_pad(b),
+        0x01 | 0x05 | 0x06 | 0x40 | 0x42 | 0x43 | 0x45 | 0x46 | 0x47 | 0x48 | 0x49 | 0x4a | 0x4b => gb_reg(b, at),
+        0x02 => gb_reg(b, 2) | 0x7e,
+        0x04 => b.divider >> 8,
+        0x07 => gb_reg(b, 7) | 0xf8,
+        0x0f => gb_reg(b, 0x0f) | 0xe0,
+        0x41 => gb_reg(b, 0x41) | 128,
+        0x44 => b.shown_line,
+        _ => {
+            if !b.color { return 255 }
+            match at {
+                0x4d => (if b.fast { 128 } else { 0 }) | 0x7e | (gb_reg(b, 0x4d) & 1),
+                0x4f => gb_reg(b, 0x4f) | 254,
+                0x55 => (if b.block_dma { 0 } else { 128 }) | (gb_reg(b, 0x55) & 127),
+                0x68 | 0x6a => gb_reg(b, at) | 64,
+                0x69 => b.palettes[gb_reg(b, 0x68) & 63].to_u64(),
+                0x6b => b.palettes[64 + (gb_reg(b, 0x6a) & 63)].to_u64(),
+                0x70 => gb_reg(b, 0x70) | 0xf8,
+                _ => 255,
+            }
+        },
+    }
+}
+
+priv fn gb_io_write(mut b: GbBus, at: u64, value: u64) {
+    if at >= 0x10 && at < 0x40 {
+        gb_sound_write(mut b, at, value)
+        return
+    }
+    let before = gb_reg(b, at)
+    if at == 7 {
+        // Changing the rate can itself make the watched bit fall.
+        let bits: [u64; 4] = [512, 8, 32, 128]
+        let was = (before & 4) != 0 && (b.divider & bits[before & 3]) != 0
+        let now = (value & 4) != 0 && (b.divider & bits[value & 3]) != 0
+        b.io[7] = value.to_u8()
+        if was && !now { gb_timer_step(mut b) }
+        return
+    }
+    if at == 0x41 {
+        b.io[0x41] = ((value & 0x78) | (before & 7)).to_u8()
+        gb_stat(mut b)
+        return
+    }
+    if at != 0x44 { b.io[at] = value.to_u8() }
+    match at {
+        0x02 => { if (value & 0x81) == 0x81 { b.serial = 1024 } },
+        0x04 => gb_divide(mut b, 0),
+        0x05 => b.reload = false,
+        0x40 => { if (before ^ value) > 127 { gb_display_switch(mut b, value > 127) } },
+        0x45 => gb_stat(mut b),
+        0x46 => {
+            for i in 0..160 {
+                let from = (value << 8) + i
+                let byte = gb_peek(mut b, if from >= 0xe000 { from - 0x2000 } else { from })
+                b.oam[i] = byte.to_u8()
+            }
+            b.copying = 161
+        },
+        0x55 => { if b.color { gb_block_start(mut b, value) } },
+        0x69 | 0x6b => {
+            let index = gb_reg(b, at - 1)
+            let base: u64 = if at == 0x69 { 0 } else { 64 }
+            b.palettes[base + (index & 63)] = value.to_u8()
+            if index > 127 { b.io[at - 1] = (128 | ((index + 1) & 63)).to_u8() }
+        },
+        _ => {},
+    }
+}
+
+/// The Color can copy to video memory in blocks of 16 bytes, all at once or
+/// one block in each line's blank part.
+priv fn gb_block_start(mut b: GbBus, value: u64) {
+    if b.block_dma && value < 128 {
+        b.block_dma = false
+        return
+    }
+    b.block_from = ((gb_reg(b, 0x51) << 8) | gb_reg(b, 0x52)) & 0xfff0
+    b.block_to = ((gb_reg(b, 0x53) << 8) | gb_reg(b, 0x54)) & 0x1ff0
+    b.io[0x55] = (value & 127).to_u8()
+    b.block_dma = true
+    if value > 127 {
+        if b.mode == 0 && gb_reg(b, 0x40) > 127 { gb_block(mut b) }
+        return
+    }
+    while b.block_dma { gb_block(mut b) }
+}
+
+priv fn gb_block(mut b: GbBus) {
+    for i in 0..16 {
+        let byte = gb_peek(mut b, (b.block_from + i) & 0xffff)
+        let at = gb_vram_at(b, b.block_to + i)
+        b.vram[at] = byte.to_u8()
+    }
+    b.block_from = (b.block_from + 16) & 0xffff
+    b.block_to = (b.block_to + 16) & 0x1fff
+    // The processor waits for the copy, which does not speed up.
+    b.held += if b.fast { 16 } else { 8 }
+    let left = gb_reg(b, 0x55) & 127
+    if left == 0 { b.block_dma = false }
+    b.io[0x55] = ((left + 127) & 127).to_u8()
+}
+
+priv fn gb_frame(mut g: Gb, pad: u64) -> bool {
+    g.bus.sound.pcm.clear()
+    let pressed = pad & 255 & (255 ^ g.bus.buttons)
+    g.bus.buttons = pad & 255
+    if pressed != 0 { g.bus.io[0x0f] = (gb_reg(g.bus, 0x0f) | 16).to_u8() }
+    gb_time_pass(mut g.bus)
+    g.bus.frame_done = false
+    while !g.bus.frame_done && !g.cpu.jammed {
+        while g.bus.held > 0 {
+            g.bus.held -= 1
+            gb_tick(mut g.bus)
+        }
+        let pending = gb_reg(g.bus, 0x0f) & gb_reg(g.bus, 0xff) & 31
+        let answered = gb_step(mut g.cpu, mut g.bus, pending)
+        if answered != 0 { g.bus.io[0x0f] = (gb_reg(g.bus, 0x0f) & (255 ^ answered)).to_u8() }
+        if g.cpu.stopping {
+            // STOP changes speed when the Color was asked to prepare for it.
+            g.cpu.stopping = false
+            g.cpu.pc = (g.cpu.pc + 1) & 0xffff
+            gb_divide(mut g.bus, 0)
+            if g.bus.color && (g.bus.io[0x4d] & 1) != 0 {
+                g.bus.fast = !g.bus.fast
+                g.bus.io[0x4d] = 0
+            }
+        }
+    }
+    gb_sound_catch(mut g.bus)
+    !g.cpu.jammed
+}
+
+priv fn visit_gb(mut g: Gb, mut c: Codec) {
+    pixels(mut c, mut g.bus.screen)
+    pixels(mut c, mut g.bus.drawing)
+    word_list(mut c, mut g.cpu.r)
+    word(mut c, mut g.cpu.sp)
+    word(mut c, mut g.cpu.pc)
+    flag(mut c, mut g.cpu.enabled)
+    flag(mut c, mut g.cpu.enabling)
+    flag(mut c, mut g.cpu.halted)
+    flag(mut c, mut g.cpu.repeat)
+    bytes(mut c, mut g.bus.ram)
+    bytes(mut c, mut g.bus.vram)
+    bytes(mut c, mut g.bus.oam)
+    bytes(mut c, mut g.bus.io)
+    bytes(mut c, mut g.bus.palettes)
+    bytes(mut c, mut g.bus.save_data)
+    flag(mut c, mut g.bus.fast)
+    word(mut c, mut g.bus.rom_low)
+    word(mut c, mut g.bus.rom_bank)
+    word(mut c, mut g.bus.ram_bank)
+    flag(mut c, mut g.bus.ram_on)
+    word(mut c, mut g.bus.banking)
+    word(mut c, mut g.bus.first)
+    word(mut c, mut g.bus.second)
+    word_list(mut c, mut g.bus.time)
+    word(mut c, mut g.bus.time_part)
+    word(mut c, mut g.bus.clock)
+    word(mut c, mut g.bus.divider)
+    flag(mut c, mut g.bus.reload)
+    word(mut c, mut g.bus.serial)
+    word(mut c, mut g.bus.copying)
+    flag(mut c, mut g.bus.block_dma)
+    word(mut c, mut g.bus.block_from)
+    word(mut c, mut g.bus.block_to)
+    word(mut c, mut g.bus.held)
+    word(mut c, mut g.bus.line)
+    word(mut c, mut g.bus.shown_line)
+    word(mut c, mut g.bus.dot)
+    word(mut c, mut g.bus.next_dot)
+    word(mut c, mut g.bus.mode)
+    flag(mut c, mut g.bus.stat_line)
+    word(mut c, mut g.bus.window_line)
+    flag(mut c, mut g.bus.window_seen)
+    word(mut c, mut g.bus.idle)
+    word(mut c, mut g.bus.buttons)
+    for i in 0..4 { flag(mut c, mut g.bus.sound.on[i]) }
+    word_list(mut c, mut g.bus.sound.length)
+    word_list(mut c, mut g.bus.sound.level)
+    word_list(mut c, mut g.bus.sound.fade)
+    word_list(mut c, mut g.bus.sound.wait)
+    word_list(mut c, mut g.bus.sound.phase)
+    word(mut c, mut g.bus.sound.noise)
+    flag(mut c, mut g.bus.sound.sweep_on)
+    flag(mut c, mut g.bus.sound.sweep_down)
+    word(mut c, mut g.bus.sound.sweep_wait)
+    word(mut c, mut g.bus.sound.sweep_pitch)
+    word(mut c, mut g.bus.sound.turn)
+    word(mut c, mut g.bus.sound.caught)
+    word_list(mut c, mut g.bus.sound.area)
+    for i in 0..2 { signed_word(mut c, mut g.bus.sound.center[i]) }
+    flag(mut c, mut g.bus.sound.heard)
+}
+
+/// Values that running code can never produce would stop the emulator later.
+priv fn gb_plausible(g: Gb) -> bool {
+    let b = g.bus
+    let s = b.sound
+    let wide: [u64; 7] = [g.cpu.sp, g.cpu.pc, b.divider, b.block_from, b.block_to, b.serial, s.noise]
+    let events = b.next_dot == 80 || b.next_dot == 4 || b.next_dot == 456 || (b.next_dot >= 252 && b.next_dot < 260)
+    let bus_ok = b.rom_low < 32 && b.rom_bank < 512 && b.ram_bank < 16 && b.banking < 256 && all_below(b.time, 256)
+        && b.first + 0x4000 <= b.rom.len() && b.second + 0x4000 <= b.rom.len() && b.time_part < 4194304 + GB_FRAME && b.block_to < 0x2000
+    let time_ok = b.clock < (1 << 50) && b.copying < 200 && b.held < 5000 && b.idle < GB_FRAME && b.line < 154 && b.shown_line < 154
+        && b.dot < b.next_dot && events && b.mode < 4 && b.window_line < 160 && b.buttons < 256
+    let sound_ok = all_below(s.length, 257) && all_below(s.level, 16) && all_below(s.fade, 9) && all_below(s.wait, 1 << 24) && all_below(s.phase, 32)
+        && s.phase[0] < 8 && s.phase[1] < 8 && s.wait[0] > 0 && s.wait[1] > 0 && s.wait[2] > 0 && s.wait[3] > 0
+        && s.sweep_wait < 9 && (s.sweep_wait > 0 || !s.sweep_on) && s.sweep_pitch < 2048 && s.turn < 8 && s.caught <= b.clock
+        && b.clock - s.caught < 1000000 && all_below(s.area, 1 << 20)
+    all_below(g.cpu.r, 256) && all_below(wide, 65536) && bus_ok && time_ok && sound_ok
+}
+
+impl Console for Gb {
+    fn power_on(move cart: Vec<u8>) -> Gb { gb_boot(cart) }
+    fn play(mut c: Gb, buttons: u64) -> bool { gb_frame(mut c, buttons) }
+    fn release_buttons(mut c: Gb) { c.bus.buttons = 0 }
+    fn visit_state(mut c: Gb, mut codec: Codec) { visit_gb(mut c, mut codec) }
+    fn is_plausible(c: Gb) -> bool { gb_plausible(c) }
+    fn state_version() -> u64 { 0x301 }
+    fn clock(c: Gb) -> u64 { c.bus.clock }
+    fn frame_clocks() -> u64 { GB_FRAME }
+    fn clock_rate() -> u64 { 4194304 }
+    fn width() -> u64 { 160 }
+    fn height() -> u64 { 144 }
+    fn television() -> bool { false }
+    fn picture(c: Gb) -> view Vec<u16> { c.bus.screen }
+    fn sound(c: Gb) -> view Vec<i16> { c.bus.sound.pcm }
+    fn heard(c: Gb) -> bool { c.bus.sound.heard }
+    fn battery(c: Gb) -> view Vec<u8> { c.bus.save_data }
+    fn set_battery(mut c: Gb, move data: Vec<u8>) { c.bus.save_data = data }
+    fn is_dirty(c: Gb) -> bool { c.bus.dirty }
+    fn set_dirty(mut c: Gb, dirty: bool) { c.bus.dirty = dirty && c.bus.has_battery }
+    fn explain(c: Gb) -> str {
+        let r = c.cpu.r
+        let out = "clock=${c.bus.clock} pc=${hex(c.cpu.pc)} sp=${hex(c.cpu.sp)} af=${hex((r[7] << 8) | r[6])} bc=${hex(gb_pair(c.cpu, 0))} de=${hex(gb_pair(c.cpu, 1))} hl=${hex(gb_pair(c.cpu, 2))}\n"
+        out.push("line=${c.bus.line} display=${c.bus.io[0x40]} color=${c.bus.color} fast=${c.bus.fast} board=${c.bus.board} rom_bank=${c.bus.rom_bank} halted=${c.cpu.halted} heard=${c.bus.sound.heard}")
+        if c.cpu.jammed { out.push("\nThe game ran an instruction that stops the processor.") }
+        out
+    }
+}
