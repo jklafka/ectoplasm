@@ -79,7 +79,8 @@ The `arrows` preset uses the arrow keys, X/Z for A/B, A/S for L/R, Return for
 Start and Backspace for Select. The default preset is `wasd`. A preset replaces
 the choices above it, so put it first.
 
-- **Actions:** `up down left right a b l r start select mute pause step reset quit`.
+- **Actions:** `up down left right a b l r start select mute pause step reset quit
+  save_state load_state undo_load previous_slot next_slot`.
 - **Keys:** any unshifted character, or `up down left right return tab space
   backspace escape shift control option` and `f1` to `f12`.
 - **Gamepad:** `pad.a b x y l1 r1 l2 r2 l3 r3 menu options up down left right`,
@@ -129,6 +130,33 @@ rejects an unexpected save length. Reset preserves battery memory.
 SDK markers select Flash (64 or 128 KiB) or serial EEPROM (8 KiB backing
 file for both sizes). The fallback is 32 KiB SRAM. Detection and protocol
 support are incomplete. Keep other emulators' saves separate.
+
+## Save states
+
+| Action | Default key |
+|---|---|
+| Save / load the current slot | T / G |
+| Undo the last load, or redo it | B |
+| Previous / next slot | [ / ] |
+
+A state stores the whole machine, so it resumes exactly where you left off.
+Slots 1 to 9 are yours. Slot 0 is written when you quit, and the one before it
+is kept with `.bak` added. States sit next to the ROM as
+`2048.gba.blood.state1` and so on. The built-in game has no file, so it has
+no states. The window title shows the slot and the result.
+
+Loading a state also restores the battery save from that moment. If the game
+has saved since then, the player first copies its newer save to
+`2048.gba.blood.sav.bak`. Undo is kept only until you quit.
+
+A state works only with the same ROM and state format version. The player
+rejects anything else, or a damaged file, and leaves the game running. Use the
+game's own saves for progress you want to keep across Ectoplasm updates.
+Each state includes its picture.
+
+```sh
+./target/ectoplasm --state-image 2048.gba.blood.state1 > target/state.ppm
+```
 
 ## Reproduce a game session
 

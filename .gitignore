@@ -14,3 +14,5 @@ target/
 *.log
 roms/
 saves/
+*.blood.state*
+*.blood.sav.bak

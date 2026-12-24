@@ -72,6 +72,13 @@ agree. They are reproducible checkpoints, not compatibility scores.
 | Skyland | 16 | 280 | 27,155 |
 | Goodboy Galaxy demo | 17 | 440 | 256 |
 
+## Save states
+
+Six Skyland checkpoints between frames 37 and 700 were saved and loaded into a
+fresh machine. The next 60 frames matched the original in sound, and the whole
+hardware state matched at the end. Flash and EEPROM games have only synthetic
+coverage.
+
 ## Known input gaps
 
 Controls have synthetic tests for keyboard and gamepad mappings. No physical

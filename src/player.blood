@@ -42,13 +42,15 @@ priv fn update(mut m: Machine, mut controls: Controls, keys: u64, cart: Vec<u8>)
     next_frame(mut m, keys & 1023)
 }
 
-priv fn player(cart: Vec<u8>, save_path: str, config: str) -> u8 needs { Window, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+priv fn player(cart: Vec<u8>, rom_path: str, config: str) -> u8 needs { Window, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
     if Window.open() == 0 { return 1 }
     defer Window.close()
     defer Window.stop_audio()
     let muted = false
     let available = true
     let m = boot(cart.clone())
+    let save_path = if rom_path.is_empty() { "" } else { "$rom_path.blood.sav" }
+    let slots = new_slots(rom_path, cart)
     if !restore_save_data(mut m, save_path)? {
         std.sys.Stdio.eprintln("Expected exactly ${m.save_data.len()} bytes in $save_path. File left unchanged.")
         return 2
@@ -61,7 +63,7 @@ priv fn player(cart: Vec<u8>, save_path: str, config: str) -> u8 needs { Window,
     let shown = ""
     while true {
         let status = Window.poll()
-        if (status & 1) != 0 { return 0 }
+        if (status & 1) != 0 { break }
         let connected = controller_name()
         if connected != gamepad {
             gamepad = connected
@@ -69,14 +71,18 @@ priv fn player(cart: Vec<u8>, save_path: str, config: str) -> u8 needs { Window,
         }
         let inputs: [u64; 4] = [Window.inputs(0), Window.inputs(1), Window.inputs(2), Window.inputs(3)]
         let keys = if (status & 2) != 0 { UNFOCUSED } else { actions(map, inputs) }
-        if (keys & QUIT) != 0 { return 0 }
+        if (keys & QUIT) != 0 { break }
         let edge = keys & (keys ^ controls.previous)
         if (edge & MUTE) != 0 { muted = !muted }
+        // Write a loaded battery save before the game can change it again.
+        state_command(mut m, mut slots, edge)
+        flush_save_data(mut m, save_path)?
         if !update(mut m, mut controls, keys, cart) {
             report(m)
             std.sys.Stdio.eprintln("Invalid fetch or unsupported instruction at PC ${m.r[15]}")
             return 1
         }
+        if m.dirty { slots.played = true }
         flush_save_data(mut m, save_path)?
         rgba(m, mut out)
         let paused = controls.paused || (keys & UNFOCUSED) != 0
@@ -88,13 +94,14 @@ priv fn player(cart: Vec<u8>, save_path: str, config: str) -> u8 needs { Window,
                 available = false
             }
         }
-        let caption = title(map, paused)
+        let caption = title(map, paused, slots.notice)
         if caption != shown {
             Window.title(std.bytes.of_str(caption).view_of())
             shown = caption
         }
         Window.present(out.view_of())
     }
+    if !auto_save(mut m, slots) { std.sys.Stdio.eprintln("Could not write the automatic save state.") }
     0
 }
 
