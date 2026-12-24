@@ -1,0 +1,144 @@
+namespace ectoplasm
+
+/// The console starts the chip, then counts its interrupts in $20. The chip
+/// multiplies, leaves the product in its own memory and calls the console.
+priv fn sa1_cart() -> Vec<u8> {
+    let cart = snes_cart()
+    let console: Vec<u64> = [
+        0x78, 0x18, 0xfb, 0xa9, 0x00, 0x8d, 0x03, 0x22, 0xa9, 0x90, 0x8d, 0x04, 0x22, // start at $9000
+        0xa9, 0x80, 0x8d, 0x01, 0x22, 0x9c, 0x00, 0x22, 0x58, 0x80, 0xfe,
+    ]
+    let answer: Vec<u64> = [0xe6, 0x20, 0xa9, 0x80, 0x8d, 0x02, 0x22, 0x40]
+    let chip: Vec<u64> = [
+        0x18, 0xfb, 0xa9, 0xff, 0x8d, 0x2a, 0x22, 0x9c, 0x50, 0x22, 0xc2, 0x20,
+        0xa9, 0xfe, 0xff, 0x8d, 0x51, 0x22, 0xa9, 0x2c, 0x01, 0x8d, 0x53, 0x22, 0xea, 0xea,
+        0xad, 0x06, 0x23, 0x85, 0x10, 0xad, 0x08, 0x23, 0x85, 0x12, 0xe2, 0x20,
+        0xa9, 0x85, 0x8d, 0x09, 0x22, 0xdb,
+    ]
+    for i in 0..console.len() { cart[i] = console[i].to_u8() }
+    for i in 0..answer.len() { cart[0x800 + i] = answer[i].to_u8() }
+    for i in 0..chip.len() { cart[0x1000 + i] = chip[i].to_u8() }
+    cart[0x7fd5] = 0x23
+    cart[0x7fd6] = 0x35
+    cart[0x7fee] = 0
+    cart[0x7fef] = 0x88
+    cart
+}
+
+priv fn sa1_ready() -> Sa1 {
+    let s = new_sa1(false)
+    s.rom = zeros(0x100000)
+    s.ram = zeros(0x8000)
+    s.r[0x27] = 128
+    s.r[0x2a] = 255
+    s
+}
+
+priv fn sa1_set(mut s: Sa1, at: u64, value: u64) {
+    sa1_write(mut s, at, value & 255, true)
+    sa1_write(mut s, at + 1, value >> 8, true)
+}
+
+priv fn sa1_dots(s: Sa1, at: u64) -> u64 { s.iram[at].to_u64() | (s.iram[at + 1].to_u64() << 8) }
+
+test "the SA-1 runs beside the console and calls it" {
+    let cart = sa1_cart()
+    assert snes_problem(cart) == ""
+    let s = snes_boot(cart)
+    assert snes_frame(mut s, 0)
+    assert s.bus.sa1_cpu.stopped
+    // -2 * 300 is -600.
+    assert sa1_dots(s.bus.sa1, 0x10) == 0xfda8 && sa1_dots(s.bus.sa1, 0x12) == 0xffff
+    // Memory starts as 0x55, so this is one interrupt.
+    assert s.bus.ram[0x20] == 0x56 && s.bus.sa1.outgoing == 0
+    assert snes_peek(mut s.bus, 0x2300) == 5 && snes_peek(mut s.bus, 0x3010) == 0xa8
+    let kept = snes_boot(cart)
+    let saved = save_state(mut s, TEST_ROM)
+    assert load_state(mut kept, TEST_ROM, saved) == ""
+    assert snes_frame(mut s, 0) && snes_frame(mut kept, 0)
+    assert save_state(mut kept, TEST_ROM) == save_state(mut s, TEST_ROM)
+}
+
+test "SA-1 arithmetic is signed and sums to 40 bits" {
+    let s = sa1_ready()
+    sa1_write(mut s, 0x50, 1, true)
+    sa1_set(mut s, 0x51, 0xfff9)
+    sa1_set(mut s, 0x53, 3)
+    // -7 / 3 is -3 with 2 left.
+    assert s.result == 0x2fffd
+    sa1_set(mut s, 0x53, 0)
+    assert s.result == 0
+    sa1_write(mut s, 0x50, 2, true)
+    sa1_set(mut s, 0x51, 0x8000)
+    for _ in 0..2 { sa1_set(mut s, 0x53, 0x7fff) }
+    assert s.result == 0xff80010000 && !s.over
+    for _ in 0..600 { sa1_set(mut s, 0x53, 0x8000) }
+    assert s.over || s.result < 0x9600000000
+}
+
+test "SA-1 memory protection, pixel view and ROM banks" {
+    let s = sa1_ready()
+    s.r[0x3f] = 128
+    s.store8(0x600005, 7)
+    assert s.ram[1] == 12 && s.load8(0x600005) == 3
+    s.r[0x27] = 0
+    s.r[0x28] = 0
+    s.store8(0x400010, 9)
+    s.store8(0x400100, 9)
+    assert s.ram[0x10] == 0 && s.ram[0x100] == 9
+    s.r[0x2a] = 2
+    s.store8(0x0010, 9)
+    s.store8(0x3110, 9)
+    assert s.iram[0x10] == 0 && s.iram[0x110] == 9
+    assert sa1_rom_place(s.r, 0x808000, 0x800000) == 0x200000 && sa1_rom_place(s.r, 0xd12345, 0x800000) == 0x112345
+    s.r[0x22] = 0x86
+    assert sa1_rom_place(s.r, 0x818000, 0x800000) == 0x608000 && sa1_rom_place(s.r, 0xe00000, 0x800000) == 0x600000
+}
+
+test "SA-1 copies, bit reader and timer" {
+    let s = sa1_ready()
+    for i in 0..16 { s.rom[0x100 + i] = (i * 17).to_u8() }
+    s.r[0x30] = 0x80
+    s.r[0x33] = 1
+    s.r[0x34] = 0xc0
+    sa1_set(mut s, 0x38, 16)
+    sa1_set(mut s, 0x35, 0x40)
+    assert s.iram[0x4f] == 255 && s.pending == 32 && s.clock == 32
+    sa1_write(mut s, 0x58, 0x84, true)
+    for i in 0..3 { sa1_write(mut s, 0x59 + i, s.r[0x32 + i], true) }
+    let seen: [u64; 3] = [0, 0, 0]
+    for i in 0..3 {
+        seen[i] = sa1_read(mut s, 0x10c) & 15
+        let _ = sa1_read(mut s, 0x10d)
+    }
+    assert seen == [0, 0, 1]
+    s.clock = 5000
+    sa1_write(mut s, 0x11, 0, true)
+    sa1_set(mut s, 0x12, 10)
+    sa1_set(mut s, 0x14, 2)
+    sa1_write(mut s, 0x10, 3, true)
+    assert s.timer_due == 5000 + 2 * 1364 + 40
+    s.clock = s.timer_due
+    sa1_arm(mut s)
+    assert s.timer_due == s.clock + 262 * 1364
+    assert sa1_read(mut s, 0x102) == 10 && sa1_read(mut s, 0x104) == 2
+}
+
+test "SA-1 turns pixels and bitmaps into tiles" {
+    let s = sa1_ready()
+    s.r[0x31] = 1
+    s.r[0x30] = 0xa0
+    sa1_set(mut s, 0x35, 0x100)
+    for i in 0..8 { sa1_write(mut s, 0x40 + i, i + 8, true) }
+    // Planes of 8 to 15: 01010101, 00110011, 00001111, 11111111.
+    assert sa1_dots(s, 0x100) == 0x3355 && sa1_dots(s, 0x110) == 0xff0f && s.row == 1
+    // The second tile of a bitmap two tiles wide starts four bytes in.
+    s.r[0x30] = 0xb0
+    s.r[0x31] = 5
+    for i in 0..4 { s.ram[8 + 4 + i] = 0x21 }
+    sa1_write(mut s, 0x36, 1, true)
+    assert s.converting && s.outgoing == 32
+    assert sa1_convert(mut s, 32) == 0 && sa1_convert(mut s, 34) == 0xaa && sa1_convert(mut s, 35) == 0x55
+    sa1_write(mut s, 0x31, 0x80, true)
+    assert !s.converting
+}

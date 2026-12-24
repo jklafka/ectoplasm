@@ -1,0 +1,534 @@
+namespace ectoplasm
+
+// SA-1, a second 65C816 at 10.7 MHz on the cartridge. It shares the ROM and
+// the battery memory with the console and has 2 KiB of its own. Registers are
+// kept as written, by their offset from $2200.
+
+priv struct Sa1 {
+    /// The cartridge memories are here only while the chip runs.
+    priv rom: Vec<u8>
+    priv ram: Vec<u8>
+    priv iram: Vec<u8>
+    priv r: Vec<u64>
+    priv clock: u64
+    /// Console accesses to ROM, shared and internal memory still to wait for.
+    priv taken: [u64; 3]
+    /// Interrupts waiting for the chip and for the console, as register bits.
+    priv pending: u64
+    priv outgoing: u64
+    priv nmi: bool
+    priv wrote: bool
+    priv pal: bool
+
+    priv timer_from: u64
+    priv timer_due: u64
+    priv seen_x: u64
+    priv seen_y: u64
+
+    priv result: u64
+    priv over: bool
+    /// Position of the bit reader in the ROM.
+    priv bit: u64
+    /// The console's DMA is reading a bitmap as tiles.
+    priv converting: bool
+    /// Next row of the tile made from single pixels.
+    priv row: u64
+}
+
+priv const SUM_MASK: u64 = 0xffffffffff
+
+priv fn new_sa1(pal: bool) -> Sa1 {
+    let r = Vec.with_capacity<u64>(256)
+    for _ in 0..256 { r.push(0) }
+    r[0] = 0x20
+    r[0x21] = 1
+    r[0x22] = 2
+    r[0x23] = 3
+    r[0x28] = 255
+    Sa1 { rom: [], ram: [], iram: zeros(2048), r: r, clock: 0, taken: [0, 0, 0], pending: 0, outgoing: 0,
+        nmi: false, wrote: false, pal: pal, timer_from: 0, timer_due: std.u64.MAX, seen_x: 0, seen_y: 0,
+        result: 0, over: false, bit: 0, converting: false, row: 0 }
+}
+
+priv fn sa1_word(s: Sa1, at: u64) -> u64 { s.r[at] | (s.r[at + 1] << 8) }
+
+priv fn sa1_long(s: Sa1, at: u64) -> u64 { sa1_word(s, at) | (s.r[at + 2] << 16) }
+
+/// Four registers choose which megabyte of ROM each area shows.
+priv fn sa1_rom_place(r: Vec<u64>, addr: u64, size: u64) -> u64 {
+    let bank = addr >> 16
+    if bank >= 0xc0 { return rom_place(((r[0x20 + ((bank >> 4) & 3)] & 7) << 20) | (addr & 0xfffff), size) }
+    let area = ((bank >> 5) & 1) | ((bank >> 7) << 1)
+    let choice = r[0x20 + area]
+    let block = if (choice & 128) != 0 { choice & 7 } else { area }
+    rom_place((block << 20) | ((bank & 31) << 15) | (addr & 0x7fff), size)
+}
+
+/// The console's view.
+priv fn map_sa1(r: Vec<u64>, size: u64) -> Vec<u64> {
+    let pages = Vec.with_capacity<u64>(2048)
+    for i in 0..2048 {
+        let bank = i >> 3
+        let slot = i & 7
+        let half = bank & 0x7f
+        pages.push(if bank == 0x7e || bank == 0x7f { PAGE_RAM | (i - 0x7e * 8) << 13 }
+            else if bank >= 0xc0 { PAGE_ROM | sa1_rom_place(r, i << 13, size) }
+            else if half < 0x40 {
+                if slot == 0 { PAGE_RAM } else if slot < 3 { PAGE_IO } else if slot == 3 { PAGE_SAVE | (r[0x24] & 31) << 13 }
+                else { PAGE_ROM | sa1_rom_place(r, i << 13, size) }
+            }
+            else if bank < 0x50 { PAGE_SAVE | ((bank & 3) << 16) | (slot << 13) }
+            else { PAGE_NONE })
+    }
+    pages
+}
+
+/// Lend the cartridge memories to the chip, or take them back.
+priv fn sa1_lend(mut b: SnesBus) {
+    std.mem.swap(mut b.rom, mut b.sa1.rom)
+    std.mem.swap(mut b.save_data, mut b.sa1.ram)
+}
+
+/// Catch up with the console.
+priv fn sa1_run(mut b: SnesBus) {
+    let until = b.clock
+    if b.sa1.clock >= until { return }
+    sa1_lend(mut b)
+    while b.sa1.clock < until {
+        if b.sa1.clock >= b.sa1.timer_due {
+            b.sa1.pending = b.sa1.pending | 64
+            sa1_arm(mut b.sa1)
+        }
+        b.sa1_cpu.irq = (b.sa1.pending & b.sa1.r[0x0a] & 0xe0) != 0
+        if b.sa1.nmi {
+            b.sa1.nmi = false
+            b.sa1_cpu.nmi = true
+        }
+        let idle = b.sa1_cpu.waiting && !b.sa1_cpu.nmi && !b.sa1_cpu.irq
+        if (b.sa1.r[0] & 0x60) != 0 || b.sa1_cpu.stopped || idle {
+            b.sa1.clock = std.num.min(until, b.sa1.timer_due)
+            continue
+        }
+        let from = b.sa1_cpu.pc
+        step816(mut b.sa1_cpu, mut b.sa1)
+        // ROM arrives in pairs of bytes, which a jump cannot use.
+        let to = b.sa1_cpu.pc
+        if (to < from || to > from + 4) && (to >= 0x8000 || b.sa1_cpu.pb >= 0xc0) { b.sa1.clock += 2 }
+    }
+    b.sa1.taken = [0, 0, 0]
+    sa1_lend(mut b)
+    if b.sa1.wrote {
+        b.sa1.wrote = false
+        if b.has_battery { b.dirty = true }
+    }
+}
+
+/// Wait for the memory, longer if the console has just used it too.
+priv fn sa1_wait(mut s: Sa1, memory: u64) {
+    s.clock += if memory == 1 { 4 } else { 2 }
+    if s.taken[memory] > 0 {
+        s.taken[memory] -= 1
+        s.clock += 4
+    }
+}
+
+priv fn sa1_ram(s: Sa1, at: u64) -> u64 { s.ram[at & (s.ram.len() - 1)].to_u64() }
+
+/// The first bytes of the shared memory can be closed to writing.
+priv fn sa1_ram_open(r: Vec<u64>, side: u64, at: u64) -> bool { (r[0x26 + side] & 128) != 0 || at >= (256 << (r[0x28] & 15)) }
+
+priv fn sa1_ram_set(mut s: Sa1, at: u64, value: u64) {
+    let place = at & (s.ram.len() - 1)
+    s.ram[place] = value.to_u8()
+    s.wrote = true
+}
+
+/// Shared memory seen as one pixel per byte: the byte, the shift, the mask.
+priv fn sa1_pixel(s: Sa1, at: u64) -> [u64; 3] {
+    if (s.r[0x3f] & 128) != 0 { [at >> 2, (at & 3) * 2, 3] } else { [at >> 1, (at & 1) * 4, 15] }
+}
+
+/// Which memory the chip finds at an address: 0 ROM, 1 shared, 2 internal,
+/// 3 pixels, 4 registers, 5 nothing. The second number is the place in it.
+priv fn sa1_decode(s: Sa1, addr: u64) -> [u64; 2] {
+    let bank = addr >> 16
+    let low = addr & 0xffff
+    if bank >= 0xc0 { return [0, sa1_rom_place(s.r, addr, s.rom.len())] }
+    if (bank & 0x40) == 0 {
+        if low >= 0x8000 { return [0, sa1_rom_place(s.r, addr, s.rom.len())] }
+        if low < 0x800 || (low >= 0x3000 && low < 0x3800) { return [2, low & 0x7ff] }
+        if low >= 0x6000 {
+            let choice = s.r[0x25]
+            return if (choice & 128) != 0 { [3, ((choice & 127) << 13) | (low & 0x1fff)] } else { [1, ((choice & 31) << 13) | (low & 0x1fff)] }
+        }
+        return if low >= 0x2200 && low < 0x2400 { [4, low - 0x2200] } else { [5, 0] }
+    }
+    if bank < 0x50 { return [1, addr & 0x3ffff] }
+    if bank >= 0x60 && bank < 0x70 { [3, addr & 0xfffff] } else { [5, 0] }
+}
+
+impl CpuBus for Sa1 {
+    fn load8(mut b: Sa1, addr: u64) -> u64 {
+        let place = sa1_decode(b, addr)
+        let at = place[1]
+        match place[0] {
+            0 => {
+                sa1_wait(mut b, 0)
+                // Registers replace the reset and interrupt vectors.
+                if addr >= 0xffea && addr < 0x10000 {
+                    match addr & 0xfffe {
+                        0xfffc => return b.r[3 + (addr & 1)],
+                        0xffea | 0xfffa => return b.r[5 + (addr & 1)],
+                        0xffee | 0xfffe => return b.r[7 + (addr & 1)],
+                        _ => {},
+                    }
+                }
+                b.rom[at].to_u64()
+            },
+            1 => {
+                sa1_wait(mut b, 1)
+                sa1_ram(b, at)
+            },
+            2 => {
+                sa1_wait(mut b, 2)
+                b.iram[at].to_u64()
+            },
+            3 => {
+                sa1_wait(mut b, 1)
+                let dot = sa1_pixel(b, at)
+                (sa1_ram(b, dot[0]) >> dot[1]) & dot[2]
+            },
+            4 => {
+                b.clock += 2
+                sa1_read(mut b, at)
+            },
+            _ => {
+                b.clock += 2
+                0
+            },
+        }
+    }
+    fn store8(mut b: Sa1, addr: u64, value: u64) {
+        let place = sa1_decode(b, addr)
+        let at = place[1]
+        match place[0] {
+            1 => {
+                sa1_wait(mut b, 1)
+                if sa1_ram_open(b.r, 1, at) { sa1_ram_set(mut b, at, value & 255) }
+            },
+            2 => {
+                sa1_wait(mut b, 2)
+                if ((b.r[0x2a] >> (at >> 8)) & 1) != 0 { b.iram[at] = (value & 255).to_u8() }
+            },
+            3 => {
+                sa1_wait(mut b, 1)
+                let dot = sa1_pixel(b, at)
+                let old = sa1_ram(b, dot[0])
+                let clear = 255 ^ (dot[2] << dot[1])
+                if sa1_ram_open(b.r, 1, dot[0]) { sa1_ram_set(mut b, dot[0], (old & clear) | ((value & dot[2]) << dot[1])) }
+            },
+            4 => {
+                b.clock += 2
+                sa1_write(mut b, at, value & 255, true)
+            },
+            _ => b.clock += 2,
+        }
+    }
+    fn spend(mut b: Sa1) { b.clock += 2 }
+}
+
+/// The timer counts dots and lines like the picture, or 512 by 512.
+priv fn sa1_line(s: Sa1) -> u64 { if (s.r[0x10] & 128) != 0 { 2048 } else { 1364 } }
+
+priv fn sa1_lines(s: Sa1) -> u64 { if (s.r[0x10] & 128) != 0 { 512 } else if s.pal { 312 } else { 262 } }
+
+/// Work out when the timer interrupt comes next, if it is on.
+priv fn sa1_arm(mut s: Sa1) {
+    s.timer_due = std.u64.MAX
+    let on = s.r[0x10] & 3
+    let x = (sa1_word(s, 0x12) & 511) * 4
+    let y = sa1_word(s, 0x14) & 511
+    let line = sa1_line(s)
+    if on == 0 || ((on & 1) != 0 && x >= line) || ((on & 2) != 0 && y >= sa1_lines(s)) { return }
+    let goal = (if (on & 1) != 0 { x } else { 0 }) + (if (on & 2) != 0 { y * line } else { 0 })
+    let period = if on == 1 { line } else { line * sa1_lines(s) }
+    let now = (s.clock - s.timer_from) % period
+    s.timer_due = s.clock + (if goal > now { goal - now } else { goal + period - now })
+}
+
+/// Registers at $2300, for the chip.
+priv fn sa1_read(mut s: Sa1, at: u64) -> u64 {
+    match at {
+        0x101 => (s.r[0] & 15) | s.pending,
+        0x102 => {
+            let passed = s.clock - s.timer_from
+            s.seen_x = (passed % sa1_line(s)) / 4
+            s.seen_y = (passed / sa1_line(s)) % sa1_lines(s)
+            s.seen_x & 255
+        },
+        0x103 => s.seen_x >> 8,
+        0x104 => s.seen_y & 255,
+        0x105 => s.seen_y >> 8,
+        0x106 | 0x107 | 0x108 | 0x109 | 0x10a => (s.result >> ((at - 0x106) * 8)) & 255,
+        0x10b => if s.over { 128 } else { 0 },
+        0x10c => sa1_bits(s) & 255,
+        0x10d => {
+            let value = sa1_bits(s) >> 8
+            if (s.r[0x58] & 128) != 0 { sa1_skip_bits(mut s) }
+            value
+        },
+        _ => 0,
+    }
+}
+
+priv fn sa1_bits(s: Sa1) -> u64 {
+    let word: u64 = 0
+    for i in 0..3 { word = word | (s.rom[sa1_source(s, ((s.bit >> 3) + i) & 0xffffff)].to_u64() << (i * 8)) }
+    (word >> (s.bit & 7)) & 0xffff
+}
+
+priv fn sa1_skip_bits(mut s: Sa1) {
+    let count = s.r[0x58] & 15
+    s.bit = (s.bit + (if count == 0 { 16 } else { count })) & 0x7ffffff
+}
+
+priv fn sa1_source(s: Sa1, addr: u64) -> u64 { sa1_rom_place(s.r, addr, s.rom.len()) }
+
+/// Registers the console may write. The DMA addresses belong to both.
+priv fn sa1_side(at: u64, chip: bool) -> bool {
+    if at >= 0x31 && at <= 0x37 { return true }
+    let console = at < 0x09 || (at >= 0x20 && at <= 0x24) || at == 0x26 || at == 0x28 || at == 0x29
+    console != chip
+}
+
+priv fn sa1_write(mut s: Sa1, at: u64, value: u64, chip: bool) {
+    if at > 255 || !sa1_side(at, chip) { return }
+    let old = s.r[at]
+    s.r[at] = value
+    match at {
+        0x00 => {
+            s.pending = s.pending | (value & 0x90)
+            if (value & s.r[0x0a] & 16) != 0 { s.nmi = true }
+        },
+        0x02 => s.outgoing = s.outgoing & (255 ^ (value & 0xa0)),
+        0x09 => s.outgoing = s.outgoing | (value & 128),
+        0x0a => if (value & (255 ^ old) & s.pending & 16) != 0 { s.nmi = true },
+        0x0b => s.pending = s.pending & (255 ^ (value & 0xf0)),
+        0x10 | 0x12 | 0x13 | 0x14 | 0x15 => sa1_arm(mut s),
+        0x11 => {
+            s.timer_from = s.clock
+            sa1_arm(mut s)
+        },
+        0x30 => if (value & 128) == 0 { s.row = 0 },
+        0x31 => if (value & 128) != 0 { s.converting = false },
+        0x36 => {
+            if (s.r[0x30] & 0xa4) == 0x80 { sa1_copy(mut s) }
+            if (s.r[0x30] & 0xb0) == 0xb0 {
+                s.converting = true
+                s.outgoing = s.outgoing | 32
+            }
+        },
+        0x37 => if (s.r[0x30] & 0xa4) == 0x84 { sa1_copy(mut s) },
+        0x47 | 0x4f => if (s.r[0x30] & 0xb0) == 0xa0 { sa1_pixel_row(mut s) },
+        0x50 => if (value & 2) != 0 { s.result = 0 },
+        0x54 => sa1_math(mut s),
+        0x58 => if (value & 128) == 0 { sa1_skip_bits(mut s) },
+        0x5b => s.bit = sa1_long(s, 0x59) * 8,
+        _ => {},
+    }
+}
+
+priv fn sa1_signed(word: u64) -> i64 { if word > 0x7fff { word.to_i64() - 0x10000 } else { word.to_i64() } }
+
+/// Two's complement in 40 bits.
+priv fn sa1_wrap(value: i64) -> u64 { (value + (1 << 45)).to_u64() & SUM_MASK }
+
+priv fn sa1_math(mut s: Sa1) {
+    let a = sa1_signed(sa1_word(s, 0x51))
+    let raw = sa1_word(s, 0x53)
+    if (s.r[0x50] & 2) != 0 {
+        let sum = if s.result >= (1 << 39) { s.result.to_i64() - (1 << 40) } else { s.result.to_i64() }
+        sum += a * sa1_signed(raw)
+        s.over = sum >= (1 << 39) || sum < 0 - (1 << 39)
+        s.result = sa1_wrap(sum)
+    } else if (s.r[0x50] & 1) != 0 {
+        // The remainder is never negative.
+        let by = raw.to_i64()
+        s.result = 0
+        if by != 0 {
+            let rest = ((a % by) + by) % by
+            let times = (a - rest) / by
+            s.result = (sa1_wrap(times) & 0xffff) | (rest.to_u64() << 16)
+        }
+        s.r[0x51] = 0
+        s.r[0x52] = 0
+    } else {
+        s.result = sa1_wrap(a * sa1_signed(raw)) & 0xffffffff
+    }
+    s.r[0x53] = 0
+    s.r[0x54] = 0
+}
+
+/// Copy between the cartridge memories. The program waits for it here, though
+/// the hardware lets it go on.
+priv fn sa1_copy(mut s: Sa1) {
+    let from = sa1_long(s, 0x32)
+    let to = sa1_long(s, 0x35)
+    let kind = s.r[0x30] & 3
+    let shared = (s.r[0x30] & 4) != 0
+    let count = sa1_word(s, 0x38)
+    for i in 0..count {
+        let value = match kind {
+            0 => s.rom[sa1_source(s, (from + i) & 0xffffff)].to_u64(),
+            1 => sa1_ram(s, (from + i) & 0x3ffff),
+            2 => s.iram[(from + i) & 0x7ff].to_u64(),
+            _ => 0,
+        }
+        if shared { sa1_ram_set(mut s, (to + i) & 0x3ffff, value) } else { s.iram[(to + i) & 0x7ff] = value.to_u8() }
+    }
+    s.clock += count * (if kind == 0 && !shared { 2 } else { 4 })
+    s.pending = s.pending | 32
+}
+
+/// Bits per pixel of the tiles being made.
+priv fn sa1_depth(s: Sa1) -> u64 {
+    match s.r[0x31] & 3 {
+        0 => 8,
+        1 => 4,
+        _ => 2,
+    }
+}
+
+/// Store one row of eight pixels as bit planes, two planes to a pair.
+priv fn sa1_planes(mut s: Sa1, at: u64, dots: [u64; 8], depth: u64) {
+    for plane in 0..depth {
+        let out: u64 = 0
+        for i in 0..8 { out = out | (((dots[i] >> plane) & 1) << (7 - i)) }
+        s.iram[(at + (plane >> 1) * 16 + (plane & 1)) & 0x7ff] = out.to_u8()
+    }
+}
+
+/// Eight pixels written one by one become a row of a tile. Two tiles take turns.
+priv fn sa1_pixel_row(mut s: Sa1) {
+    let depth = sa1_depth(s)
+    let base = sa1_word(s, 0x35) & 0x7ff & (0xffff ^ (depth * 16 - 1))
+    let dots: [u64; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    for i in 0..8 { dots[i] = s.r[0x40 + (s.row & 1) * 8 + i] }
+    sa1_planes(mut s, base + (s.row >> 3) * depth * 8 + (s.row & 7) * 2, dots, depth)
+    s.row = (s.row + 1) & 15
+}
+
+/// The console's DMA reads tiles where the shared memory holds a bitmap.
+priv fn sa1_convert(mut s: Sa1, at: u64) -> u64 {
+    let depth = sa1_depth(s)
+    let size = depth * 8
+    let buffer = sa1_word(s, 0x35)
+    if at % size == 0 {
+        let wide = std.num.min((s.r[0x31] >> 2) & 7, 5)
+        let start = sa1_long(s, 0x32) & 0x3ffff
+        let tile = ((at + 0x40000 - start) & 0x3ffff & (s.ram.len() - 1)) / size
+        let line = depth << wide
+        let from = start + (tile >> wide) * 8 * line + (tile & ((1 << wide) - 1)) * depth
+        for y in 0..8 {
+            let dots: [u64; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+            for i in 0..8 {
+                let bit = i * depth
+                dots[i] = (sa1_ram(s, from + y * line + bit / 8) >> (bit & 7)) & ((1 << depth) - 1)
+            }
+            sa1_planes(mut s, buffer + y * 2, dots, depth)
+        }
+    }
+    s.iram[(buffer + at % size) & 0x7ff].to_u64()
+}
+
+/// A console read on a cartridge with this chip.
+priv fn sa1_peek(mut b: SnesBus, kind: u64, at: u64, addr: u64) -> u64 {
+    if kind == 1 {
+        b.sa1.taken[0] += 1
+        // The chip can replace the console's interrupt vectors.
+        if addr >= 0xffea && addr < 0xfff0 {
+            let how = b.sa1.r[9]
+            if addr < 0xffec && (how & 16) != 0 { return b.sa1.r[0x0c + (addr & 1)] }
+            if addr >= 0xffee && (how & 64) != 0 { return b.sa1.r[0x0e + (addr & 1)] }
+        }
+        return b.rom[at].to_u64()
+    }
+    if kind == 3 {
+        sa1_run(mut b)
+        b.sa1.taken[1] += 1
+        if b.sa1.converting && (addr >> 16) >= 0x40 && (addr >> 16) < 0x50 {
+            sa1_lend(mut b)
+            let value = sa1_convert(mut b.sa1, addr & 0x3ffff)
+            sa1_lend(mut b)
+            return value
+        }
+        return b.save_data[at & (b.save_data.len() - 1)].to_u64()
+    }
+    if kind == 2 { return b.ram[at].to_u64() }
+    if kind != 4 { return b.open }
+    let low = addr & 0xffff
+    if low >= 0x3000 && low < 0x3800 {
+        sa1_run(mut b)
+        b.sa1.taken[2] += 1
+        return b.sa1.iram[low & 0x7ff].to_u64()
+    }
+    if low < 0x2200 || low >= 0x2400 { return io_read(mut b, low) }
+    sa1_run(mut b)
+    match low {
+        0x2300 => (b.sa1.r[9] & 0x5f) | b.sa1.outgoing,
+        0x230e => 1,
+        _ => b.open,
+    }
+}
+
+/// A console write to the registers or internal memory. False means neither.
+priv fn sa1_poke(mut b: SnesBus, low: u64, value: u64) -> bool {
+    if low >= 0x3000 && low < 0x3800 {
+        sa1_run(mut b)
+        b.sa1.taken[2] += 1
+        if ((b.sa1.r[0x29] >> ((low >> 8) & 7)) & 1) != 0 { b.sa1.iram[low & 0x7ff] = value.to_u8() }
+        return true
+    }
+    if low < 0x2200 || low >= 0x2400 { return false }
+    sa1_run(mut b)
+    let held = (b.sa1.r[0] & 32) != 0
+    sa1_lend(mut b)
+    sa1_write(mut b.sa1, low - 0x2200, value, false)
+    sa1_lend(mut b)
+    if low == 0x2200 && held && (value & 32) == 0 {
+        b.sa1_cpu = new_cpu816()
+        b.sa1_cpu.pc = sa1_word(b.sa1, 3)
+    }
+    if low >= 0x2220 && low < 0x2225 { b.pages = map_sa1(b.sa1.r, b.rom.len()) }
+    true
+}
+
+/// The interrupt line from the chip to the console.
+priv fn sa1_calls(s: Sa1) -> bool { (s.outgoing & s.r[1] & 0xa0) != 0 }
+
+priv fn visit_sa1(mut s: Sa1, mut c: Codec) {
+    bytes(mut c, mut s.iram)
+    word_list(mut c, mut s.r)
+    word(mut c, mut s.clock)
+    word_list(mut c, mut s.taken)
+    word(mut c, mut s.pending)
+    word(mut c, mut s.outgoing)
+    flag(mut c, mut s.nmi)
+    word(mut c, mut s.timer_from)
+    word(mut c, mut s.timer_due)
+    word(mut c, mut s.seen_x)
+    word(mut c, mut s.seen_y)
+    word(mut c, mut s.result)
+    flag(mut c, mut s.over)
+    word(mut c, mut s.bit)
+    flag(mut c, mut s.converting)
+    word(mut c, mut s.row)
+}
+
+priv fn sa1_plausible(s: Sa1, p: Cpu816, clock: u64) -> bool {
+    let wide: [u64; 6] = [p.a, p.x, p.y, p.s, p.d, p.pc]
+    let narrow: [u64; 5] = [p.db, p.pb, p.p, s.pending, s.outgoing]
+    all_below(wide, 65536) && all_below(narrow, 256) && (!p.e || (p.p & 0x30) == 0x30) && all_below(s.r, 256)
+        && all_below(s.taken, 1 << 20) && s.clock < clock + 1000000 && s.timer_from <= s.clock && s.seen_x < 512 && s.seen_y < 512
+        && s.result <= SUM_MASK && s.bit < 0x8000000 && s.row < 16
+}
