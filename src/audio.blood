@@ -1,6 +1,6 @@
 namespace ectoplasm
 
-/// Two independent signed 8-bit Direct Sound queues feed a stereo mixer.
+/// Two signed 8-bit Direct Sound queues and four tone channels feed a stereo mixer.
 priv struct Sound {
     priv fifo: Vec<u8>
     priv head: [u64; 2]
@@ -9,13 +9,14 @@ priv struct Sound {
     priv pcm: Vec<i16>
     priv frames: u64
     priv peak: u64
+    priv tone: Tone
 }
 
 priv fn new_sound() -> Sound {
     let fifo = Vec.with_capacity<u8>(64)
     for _ in 0..64 { fifo.push(0) }
     Sound { fifo: fifo, head: [0, 0], count: [0, 0], held: [0, 0],
-        pcm: Vec.with_capacity<i16>(1100), frames: 0, peak: 0 }
+        pcm: Vec.with_capacity<i16>(1100), frames: 0, peak: 0, tone: new_tone() }
 }
 
 priv fn enqueue(mut audio: Sound, ch: u64, value: u64, size: u64) {
@@ -80,14 +81,16 @@ priv fn sound_tick(mut m: Machine, timer: u64) {
 priv fn sample(mut m: Machine) {
     let control = load(m, 0x04000082, 2)
     let on = (read_byte(m, 0x04000084) & 128) != 0
+    if on { tone_advance(mut m) }
     for side in 0..2 {
-        let mix: i64 = 0
+        let mix: i64 = if on { tone_mix(m, side) } else { 0 }
         for ch in 0..2 {
             if on && (control & (1 << (9 + 4 * ch - side))) != 0 {
                 let gain: i64 = if (control & (4 << ch)) != 0 { 128 } else { 64 }
                 mix += m.sound.held[ch] * gain
             }
         }
+        mix = std.num.clamp(mix, 0 - 32768, 32767)
         let level = if mix < 0 { (0 - mix).to_u64() } else { mix.to_u64() }
         if level > m.sound.peak { m.sound.peak = level }
         if m.sound.pcm.len() < 1100 { m.sound.pcm.push(mix.to_i16()) }

@@ -3,7 +3,7 @@ namespace ectoplasm
 // File layout: magic, version, ROM SHA-256, hardware state, checksum.
 // The picture comes first in the hardware state, at a fixed offset.
 priv const STATE_MAGIC: u64 = 0x5453504f54434500 // "\0ECTOPST" in the file
-priv const STATE_VERSION: u64 = 1
+priv const STATE_VERSION: u64 = 2
 priv const STATE_HEADER: u64 = 48
 
 /// One cursor both writes and reads, so each field is listed only once.
@@ -131,6 +131,18 @@ priv fn visit(mut m: Machine, mut c: Codec) {
     }
     word(mut c, mut m.sound.frames)
     word(mut c, mut m.sound.peak)
+    for ch in 0..4 { flag(mut c, mut m.sound.tone.on[ch]) }
+    word_list(mut c, mut m.sound.tone.length)
+    word_list(mut c, mut m.sound.tone.volume)
+    word_list(mut c, mut m.sound.tone.fade)
+    word_list(mut c, mut m.sound.tone.clock)
+    word_list(mut c, mut m.sound.tone.phase)
+    word(mut c, mut m.sound.tone.shift)
+    flag(mut c, mut m.sound.tone.sweep_on)
+    word(mut c, mut m.sound.tone.sweep_wait)
+    word(mut c, mut m.sound.tone.sweep_pitch)
+    word(mut c, mut m.sound.tone.divider)
+    bytes(mut c, mut m.sound.tone.wave)
 }
 
 priv fn all_below(values: [u64], limit: u64) -> bool {
@@ -148,7 +160,11 @@ priv fn plausible(m: Machine) -> bool {
         && all_below(m.timers, 65536) && all_below(m.reload, 65536) && all_below(m.elapsed, 1024)
         && all_below(m.sound.head, 32) && all_below(m.sound.count, 33)
     let bank_ok = m.flash_bank == 0 || (m.flash_bank == 65536 && m.save_data.len() == 131072)
-    small && bank_ok && m.flash_step < 8 && m.eeprom_block <= 8184 && m.bios_bus < limit && m.control < limit
+    let t = m.sound.tone
+    let tone_ok = all_below(t.length, 257) && all_below(t.volume, 16) && all_below(t.fade, 8)
+        && all_below(t.clock, 1 << 32) && all_below(t.phase, 64) && t.phase[0] < 8 && t.phase[1] < 8
+        && t.shift < 32768 && t.sweep_wait < 9 && (t.sweep_wait > 0 || !t.sweep_on) && t.sweep_pitch < 2048 && t.divider < 512
+    small && bank_ok && tone_ok && m.flash_step < 8 && m.eeprom_block <= 8184 && m.bios_bus < limit && m.control < limit
         && m.ticks < (1 << 60) && m.busy < (1 << 40) && m.timer_clock <= m.ticks && m.timer_due > m.ticks
         && m.sound.frames < (1 << 60)
 }

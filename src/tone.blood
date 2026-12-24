@@ -1,0 +1,270 @@
+namespace ectoplasm
+
+// Square, wave and noise channels. Channels 0 and 1 are squares, 2 plays
+// wave memory and 3 is noise. Registers live in the machine's I/O memory.
+priv const SOUND_IO: u64 = 0x04000000
+
+priv struct Tone {
+    priv on: [bool; 4]
+    priv length: [u64; 4]
+    priv volume: [u64; 4]
+    priv fade: [u64; 4]
+    /// Bus clocks accumulated toward the next step of each waveform.
+    priv clock: [u64; 4]
+    priv phase: [u64; 4]
+    priv shift: u64
+    priv sweep_on: bool
+    priv sweep_wait: u64
+    priv sweep_pitch: u64
+    priv divider: u64
+    /// Two 16-byte banks. The CPU sees the one that is not selected.
+    priv wave: Vec<u8>
+}
+
+priv fn new_tone() -> Tone {
+    let wave = Vec.with_capacity<u8>(32)
+    for _ in 0..32 { wave.push(0) }
+    Tone { on: [false, false, false, false], length: [0, 0, 0, 0], volume: [0, 0, 0, 0], fade: [0, 0, 0, 0],
+        clock: [0, 0, 0, 0], phase: [0, 0, 0, 0], shift: 0x7fff, sweep_on: false, sweep_wait: 0,
+        sweep_pitch: 0, divider: 0, wave: wave }
+}
+
+priv fn sound_reg(m: Machine, at: u64) -> u64 { load(m, SOUND_IO + at, 2) }
+
+/// Offsets of the length and envelope register, then of the pitch register.
+priv fn shape_reg(ch: u64) -> u64 {
+    let offsets: [u64; 4] = [0x62, 0x68, 0x72, 0x78]
+    offsets[ch]
+}
+
+priv fn pitch_reg(ch: u64) -> u64 {
+    let offsets: [u64; 4] = [0x64, 0x6c, 0x74, 0x7c]
+    offsets[ch]
+}
+
+/// SOUNDCNT_X reports which channels are still playing.
+priv fn tone_status(mut m: Machine) {
+    let value = read_byte(m, SOUND_IO + 0x84) & 128
+    for ch in 0..4 {
+        if m.sound.tone.on[ch] { value = value | (1 << ch) }
+    }
+    store(mut m, SOUND_IO + 0x84, 1, value)
+}
+
+priv fn has_output(m: Machine, ch: u64) -> bool {
+    if ch == 2 { return (sound_reg(m, 0x70) & 128) != 0 }
+    (sound_reg(m, shape_reg(ch)) >> 11) != 0
+}
+
+priv fn show_wave_bank(mut m: Machine) {
+    let bank: u64 = if (sound_reg(m, 0x70) & 64) != 0 { 0 } else { 16 }
+    for i in 0..16 {
+        let value = m.sound.tone.wave[bank + i].to_u64()
+        store(mut m, SOUND_IO + 0x90 + i, 1, value)
+    }
+}
+
+/// React to a CPU or DMA write after its bytes reach I/O memory.
+priv fn tone_write(mut m: Machine, addr: u64, size: u64) {
+    let first = (addr & (MASK + 1 - size)) - SOUND_IO
+    let end = first + size
+    if first < 0x88 && end > 0x84 {
+        if (read_byte(m, SOUND_IO + 0x84) & 128) == 0 {
+            let wave = m.sound.tone.wave.clone()
+            m.sound.tone = new_tone()
+            m.sound.tone.wave = wave
+        }
+        tone_status(mut m)
+    }
+    if (read_byte(m, SOUND_IO + 0x84) & 128) == 0 && first < 0x90 {
+        for at in 0x60..0x82 { store(mut m, SOUND_IO + at, 1, 0) }
+        return
+    }
+    if first >= 0x90 {
+        let bank: u64 = if (sound_reg(m, 0x70) & 64) != 0 { 0 } else { 16 }
+        for at in first..end {
+            let value = read_byte(m, SOUND_IO + at)
+            m.sound.tone.wave[bank + at - 0x90] = value.to_u8()
+        }
+        return
+    }
+    if first < 0x72 && end > 0x70 { show_wave_bank(mut m) }
+    for ch in 0..4 {
+        let shape = shape_reg(ch)
+        if first <= shape && end > shape {
+            let value = read_byte(m, SOUND_IO + shape)
+            m.sound.tone.length[ch] = if ch == 2 { 256 - value } else { 64 - (value & 63) }
+        }
+        if m.sound.tone.on[ch] && !has_output(m, ch) {
+            m.sound.tone.on[ch] = false
+            tone_status(mut m)
+        }
+        let start = pitch_reg(ch) + 1
+        if first <= start && end > start {
+            let value = read_byte(m, SOUND_IO + start)
+            if (value & 128) != 0 {
+                store(mut m, SOUND_IO + start, 1, value & 127)
+                tone_start(mut m, ch)
+            }
+        }
+    }
+}
+
+priv fn tone_start(mut m: Machine, ch: u64) {
+    let shape = sound_reg(m, shape_reg(ch))
+    let audible = has_output(m, ch)
+    let pitch = sound_reg(m, 0x64) & 2047
+    let sweep = sound_reg(m, 0x60)
+    m.sound.tone.on[ch] = audible
+    if m.sound.tone.length[ch] == 0 { m.sound.tone.length[ch] = if ch == 2 { 256 } else { 64 } }
+    m.sound.tone.volume[ch] = shape >> 12
+    m.sound.tone.fade[ch] = (shape >> 8) & 7
+    m.sound.tone.clock[ch] = 0
+    m.sound.tone.phase[ch] = 0
+    if ch == 3 { m.sound.tone.shift = 0x7fff }
+    if ch == 0 {
+        let period = (sweep >> 4) & 7
+        m.sound.tone.sweep_pitch = pitch
+        m.sound.tone.sweep_wait = if period == 0 { 8 } else { period }
+        m.sound.tone.sweep_on = (sweep & 0x77) != 0
+        if (sweep & 7) != 0 && swept_pitch(pitch, sweep) > 2047 { m.sound.tone.on[0] = false }
+    }
+    tone_status(mut m)
+}
+
+priv fn swept_pitch(pitch: u64, sweep: u64) -> u64 {
+    let change = pitch >> (sweep & 7)
+    if (sweep & 8) != 0 { pitch - change } else { pitch + change }
+}
+
+priv fn sweep_tick(mut m: Machine) {
+    if !m.sound.tone.on[0] || !m.sound.tone.sweep_on { return }
+    m.sound.tone.sweep_wait -= 1
+    if m.sound.tone.sweep_wait != 0 { return }
+    let sweep = sound_reg(m, 0x60)
+    let period = (sweep >> 4) & 7
+    m.sound.tone.sweep_wait = if period == 0 { 8 } else { period }
+    if period == 0 { return }
+    let next = swept_pitch(m.sound.tone.sweep_pitch, sweep)
+    if next > 2047 {
+        m.sound.tone.on[0] = false
+    } else if (sweep & 7) != 0 {
+        m.sound.tone.sweep_pitch = next
+        let control = sound_reg(m, 0x64) & 0xf800
+        store(mut m, SOUND_IO + 0x64, 2, control | next)
+        if swept_pitch(next, sweep) > 2047 { m.sound.tone.on[0] = false }
+    }
+}
+
+priv fn fade_tick(mut m: Machine) {
+    for ch in 0..4 {
+        if ch == 2 { continue }
+        let shape = sound_reg(m, shape_reg(ch))
+        let period = (shape >> 8) & 7
+        if period == 0 { continue }
+        if m.sound.tone.fade[ch] > 1 {
+            m.sound.tone.fade[ch] -= 1
+            continue
+        }
+        m.sound.tone.fade[ch] = period
+        let level = m.sound.tone.volume[ch]
+        if (shape & 2048) != 0 {
+            if level < 15 { m.sound.tone.volume[ch] = level + 1 }
+        } else if level > 0 {
+            m.sound.tone.volume[ch] = level - 1
+        }
+    }
+}
+
+/// Length runs at 256 Hz, sweep at 128 Hz and volume at 64 Hz, all taken
+/// from one 512 Hz sequence of eight steps.
+priv fn tone_sequence(mut m: Machine) {
+    let turn = m.sound.tone.divider / 64
+    if turn % 2 == 0 {
+        for ch in 0..4 {
+            if (sound_reg(m, pitch_reg(ch)) & 0x4000) == 0 || m.sound.tone.length[ch] == 0 { continue }
+            m.sound.tone.length[ch] -= 1
+            if m.sound.tone.length[ch] == 0 { m.sound.tone.on[ch] = false }
+        }
+    }
+    if turn == 2 || turn == 6 { sweep_tick(mut m) }
+    if turn == 7 { fade_tick(mut m) }
+    tone_status(mut m)
+}
+
+/// Bus clocks per waveform step. Zero means the noise clock is stopped.
+priv fn tone_period(m: Machine, ch: u64) -> u64 {
+    let pitch = sound_reg(m, pitch_reg(ch))
+    if ch == 3 {
+        let shift = (pitch >> 4) & 15
+        if shift > 13 { return 0 }
+        let ratio = pitch & 7
+        return (if ratio == 0 { 32 } else { 64 * ratio }) << shift
+    }
+    (2048 - (pitch & 2047)) * (if ch == 2 { 8 } else { 16 })
+}
+
+/// Advance by the 512 bus clocks between output samples.
+priv fn tone_advance(mut m: Machine) {
+    if m.sound.tone.divider % 64 == 0 { tone_sequence(mut m) }
+    m.sound.tone.divider = (m.sound.tone.divider + 1) % 512
+    for ch in 0..4 {
+        if !m.sound.tone.on[ch] { continue }
+        let period = tone_period(m, ch)
+        if period == 0 { continue }
+        let total = m.sound.tone.clock[ch] + 512
+        let steps = total / period
+        m.sound.tone.clock[ch] = total % period
+        if ch == 3 {
+            let narrow = (sound_reg(m, 0x7c) & 8) != 0
+            for _ in 0..steps {
+                let state = m.sound.tone.shift
+                let bit = (state ^ (state >> 1)) & 1
+                state = (state >> 1) | (bit << 14)
+                if narrow { state = (state & 0x7fbf) | (bit << 6) }
+                m.sound.tone.shift = state
+            }
+        } else {
+            m.sound.tone.phase[ch] = (m.sound.tone.phase[ch] + steps) % (if ch == 2 { 64 } else { 8 })
+        }
+    }
+}
+
+/// One channel's level from -60 to 60, centered so that silence is zero.
+priv fn tone_level(m: Machine, ch: u64) -> i64 {
+    if !m.sound.tone.on[ch] { return 0 }
+    if ch == 2 {
+        let control = sound_reg(m, 0x70)
+        let phase = m.sound.tone.phase[2]
+        // A 64-digit wave starts in the selected bank and continues in the other.
+        let bank = (control >> 6) & 1
+        if (control & 32) != 0 { bank = bank ^ (phase / 32) }
+        let pair = m.sound.tone.wave[bank * 16 + (phase % 32) / 2].to_u64()
+        let digit = if phase % 2 == 0 { pair >> 4 } else { pair & 15 }
+        let shape = sound_reg(m, 0x72)
+        let gains: [i64; 4] = [0, 4, 2, 1]
+        let gain: i64 = if (shape & 0x8000) != 0 { 3 } else { gains[(shape >> 13) & 3] }
+        return (2 * digit.to_i64() - 15) * gain
+    }
+    let high = if ch == 3 { (m.sound.tone.shift & 1) == 0 } else {
+        // High for 1, 2, 4 or 6 of the eight steps.
+        let widths: [u64; 4] = [1, 2, 4, 6]
+        m.sound.tone.phase[ch] < widths[(sound_reg(m, shape_reg(ch)) >> 6) & 3]
+    }
+    let level = m.sound.tone.volume[ch].to_i64() * 4
+    if high { level } else { 0 - level }
+}
+
+/// Side 0 is left. At full volume one channel reaches a quarter of the
+/// range of one Direct Sound channel.
+priv fn tone_mix(m: Machine, side: u64) -> i64 {
+    let control = sound_reg(m, 0x80)
+    let enabled = control >> (if side == 0 { 12 } else { 8 })
+    let master = (control >> (if side == 0 { 4 } else { 0 })) & 7
+    let sum: i64 = 0
+    for ch in 0..4 {
+        if (enabled & (1 << ch)) != 0 { sum += tone_level(m, ch) }
+    }
+    let ratios: [i64; 4] = [1, 2, 4, 4]
+    sum * (master + 1).to_i64() * ratios[sound_reg(m, 0x82) & 3] * 17 / 8
+}
