@@ -43,6 +43,49 @@ jobs:
           blood lint | tee "$RUNNER_TEMP/lint"
           grep -q '^ok: 0 lint findings' "$RUNNER_TEMP/lint"
 
+  # The player on Linux, on a system that packages SDL3.
+  linux-app:
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    timeout-minutes: 20
+    steps:
+      - name: Install packages
+        run: |
+          apt-get update -q
+          apt-get install -qy --no-install-recommends ca-certificates clang lld curl git \
+            imagemagick libc6-dev libsdl3-dev xdotool xvfb
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        env:
+          BLOOD_SHA256: 1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8
+        run: |
+          archive="blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/$archive"
+          echo "$BLOOD_SHA256  $RUNNER_TEMP/$archive" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/blood"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: blood load .
+      - name: Build and compare the demo frames
+        run: |
+          mkdir -p target
+          blood build ectoplasm.main -o target/ectoplasm
+          ./target/ectoplasm > target/frame.ppm
+          ./target/ectoplasm --demo-rom > target/demo.gba
+          ./target/ectoplasm target/demo.gba 4000000 > target/replay.ppm
+          cmp target/frame.ppm target/replay.ppm
+      - name: Play on an invisible screen
+        run: sh sdl/smoke.sh target/smoke
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-player
+          path: target/smoke
+          if-no-files-found: ignore
+
   # Only a Mac can compile the window, input and sound code in mac/.
   mac-app:
     runs-on: macos-15
