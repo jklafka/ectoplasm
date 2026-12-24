@@ -1,0 +1,139 @@
+namespace ectoplasm
+
+priv fn poke(mut m: Machine, at: u64, value: u64) {
+    m.r[0] = value
+    transfer(mut m, SOUND_IO + at, 0, 2, false)
+}
+
+priv fn sound_machine() -> Machine {
+    let m = boot([])
+    poke(mut m, 0x84, 128)
+    poke(mut m, 0x80, 0xff77)
+    poke(mut m, 0x82, 2)
+    m
+}
+
+priv fn listen(mut m: Machine, count: u64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    m.sound.pcm.clear()
+    for _ in 0..count {
+        sample(mut m)
+        let i = m.sound.pcm.len() - 2
+        out.push(m.sound.pcm[i].to_i64())
+        if m.sound.pcm.len() > 1000 { m.sound.pcm.clear() }
+    }
+    out
+}
+
+priv fn rises(levels: Vec<i64>) -> u64 {
+    let count: u64 = 0
+    for i in 1..levels.len() {
+        if levels[i - 1] < 0 && levels[i] > 0 { count += 1 }
+    }
+    count
+}
+
+test "square pitch, duty, sides and level" {
+    let m = sound_machine()
+    poke(mut m, 0x68, 0xf080)
+    poke(mut m, 0x6c, 0x8000 | 1792)
+    assert (sound_reg(m, 0x84) & 15) == 2
+    assert (sound_reg(m, 0x6c) & 0x8000) == 0
+    // 131072 / (2048 - 1792) is 512 Hz, or one cycle in 64 samples.
+    let levels = listen(mut m, 32768)
+    let count = rises(levels)
+    assert count >= 511 && count <= 512
+    let high: u64 = 0
+    for level in levels {
+        assert level == 4080 || level == 0 - 4080
+        if level > 0 { high += 1 }
+    }
+    assert high == 16384
+    poke(mut m, 0x80, 0x0277)
+    sample(mut m)
+    let end = m.sound.pcm.len()
+    assert m.sound.pcm[end - 2] == 0 && m.sound.pcm[end - 1] != 0
+}
+
+test "length stops a channel and clears its status bit" {
+    let m = sound_machine()
+    poke(mut m, 0x68, 0xf000 | 62)
+    poke(mut m, 0x6c, 0xc000 | 1024)
+    // Two 256 Hz length ticks at 128 samples each.
+    listen(mut m, 128)
+    assert (sound_reg(m, 0x84) & 2) == 2
+    listen(mut m, 1)
+    assert (sound_reg(m, 0x84) & 2) == 0
+    let quiet = listen(mut m, 4)
+    assert quiet == [0, 0, 0, 0]
+}
+
+test "envelope fades to silence and a disabled output ignores a start" {
+    let m = sound_machine()
+    poke(mut m, 0x62, 0x3180)
+    poke(mut m, 0x64, 0x8000 | 1024)
+    listen(mut m, 512)
+    assert m.sound.tone.volume[0] == 2
+    listen(mut m, 1024)
+    assert m.sound.tone.volume[0] == 0 && m.sound.tone.on[0]
+    poke(mut m, 0x62, 0)
+    assert !m.sound.tone.on[0]
+    poke(mut m, 0x64, 0x8000 | 1024)
+    assert !m.sound.tone.on[0]
+}
+
+test "sweep raises the pitch and stops on overflow" {
+    let m = sound_machine()
+    poke(mut m, 0x60, 0x11)
+    poke(mut m, 0x62, 0xf080)
+    poke(mut m, 0x64, 0x8000 | 800)
+    listen(mut m, 129)
+    assert (sound_reg(m, 0x64) & 2047) == 1200 && m.sound.tone.on[0]
+    listen(mut m, 256)
+    assert (sound_reg(m, 0x64) & 2047) == 1800 && !m.sound.tone.on[0]
+}
+
+test "wave memory banks, digits and volume" {
+    let m = sound_machine()
+    poke(mut m, 0x70, 0x40)
+    for i in 0..8 { poke(mut m, 0x90 + 2 * i, 0xf00f) }
+    poke(mut m, 0x70, 0)
+    assert sound_reg(m, 0x90) == 0
+    for i in 0..8 { poke(mut m, 0x90 + 2 * i, 0xffff) }
+    assert m.sound.tone.wave[0] == 15 && m.sound.tone.wave[16] == 255
+    poke(mut m, 0x70, 0x80)
+    poke(mut m, 0x72, 0x2000)
+    // One digit for each 512-clock sample.
+    poke(mut m, 0x74, 0x8000 | 1984)
+    let levels = listen(mut m, 8)
+    assert levels == [4080, 4080, 0 - 4080, 0 - 4080, 4080, 4080, 0 - 4080, 0 - 4080]
+        || levels == [4080, 0 - 4080, 0 - 4080, 4080, 4080, 0 - 4080, 0 - 4080, 4080]
+    poke(mut m, 0x72, 0x4000)
+    let half = listen(mut m, 1)
+    assert half[0] == 2040 || half[0] == 0 - 2040
+}
+
+test "narrow noise repeats after 127 steps" {
+    let m = sound_machine()
+    poke(mut m, 0x78, 0xf000)
+    // A ratio of one with a shift of three steps once per sample.
+    poke(mut m, 0x7c, 0x8000 | 0x39)
+    let levels = listen(mut m, 400)
+    for i in 10..200 { assert levels[i] == levels[i + 127] }
+    let varied = false
+    for i in 10..60 { if levels[i] != levels[i + 64] { varied = true } }
+    assert varied
+}
+
+test "master switch clears registers but keeps wave memory" {
+    let m = sound_machine()
+    poke(mut m, 0x90, 0x1234)
+    poke(mut m, 0x68, 0xf080)
+    poke(mut m, 0x6c, 0x8400)
+    poke(mut m, 0x84, 0)
+    assert sound_reg(m, 0x68) == 0 && sound_reg(m, 0x80) == 0 && (sound_reg(m, 0x84) & 143) == 0
+    poke(mut m, 0x68, 0xf080)
+    assert sound_reg(m, 0x68) == 0 && sound_reg(m, 0x90) == 0x1234
+    let quiet = listen(mut m, 2)
+    assert quiet == [0, 0]
+}

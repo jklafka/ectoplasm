@@ -235,11 +235,12 @@ and presents completed frames at VBlank. Instructions still take effect at
 issue and DMA copies are immediate with a timing charge. Prefetch, bus
 contention, interrupts and BIOS timing remain approximate.
 
-The Blood mixer routes timer-driven Direct Sound A/B FIFOs into a 32,768 Hz
-stereo stream. The macOS player queues it through Core Audio. Mute affects
-only playback. Headless diagnostics include stereo sample count and peak.
-The legacy square, wave and noise channels are missing. Some games will be
-silent or have incomplete mixes. Device latency and long-session drift need
+The Blood mixer combines timer-driven Direct Sound A/B FIFOs with the two
+square channels, wave channel and noise channel in a 32,768 Hz stereo stream.
+Length, volume envelope and pitch sweep are included. Tones are sampled once
+per output step, so very high notes can sound harsher than on hardware. The
+macOS player queues the stream through Core Audio. Mute affects only playback.
+Headless diagnostics include stereo sample count and peak. Device latency and long-session drift need
 further testing.
 
 Tiled modes support windows, color effects and mosaic on regular backgrounds

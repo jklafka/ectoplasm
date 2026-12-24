@@ -99,7 +99,8 @@ gamepad has been tested, including its reported name for a controller section.
    ROMs, personal saves and external reference binaries outside source control.
 3. Extend bitmap sprite composition and affine mosaic. Add tests for windows
    crossing the screen edges and multiple overlapping translucent objects.
-4. Implement square, wave and noise sound channels. Measure output latency,
+4. Compare the square, wave and noise channels with a reference recording.
+   They have synthetic register tests only. Measure output latency,
    underruns and drift over a sustained session. Verify the same input replay
    yields identical game state with host audio enabled or muted.
 5. Exercise EEPROM with a real game, interrupted saves, focus changes and

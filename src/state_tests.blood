@@ -70,6 +70,18 @@ test "every hardware field survives a round trip" {
     m.sound.held = [0 - 128, 127]
     m.sound.frames = 6
     m.sound.peak = 7
+    m.sound.tone.on = [true, false, true, false]
+    m.sound.tone.length = [1, 2, 256, 4]
+    m.sound.tone.volume = [5, 6, 7, 8]
+    m.sound.tone.fade = [1, 2, 3, 4]
+    m.sound.tone.clock = [11, 12, 13, 14]
+    m.sound.tone.phase = [7, 6, 63, 0]
+    m.sound.tone.shift = 99
+    m.sound.tone.sweep_on = true
+    m.sound.tone.sweep_wait = 3
+    m.sound.tone.sweep_pitch = 1000
+    m.sound.tone.divider = 300
+    m.sound.tone.wave[31] = 17
     let file = save_state(mut m, TEST_ROM)
     let n = boot([1, 2, 3, 4])
     assert load_state(mut n, TEST_ROM, file) == ""
@@ -77,6 +89,8 @@ test "every hardware field survives a round trip" {
     assert n.flash_id && n.halted && n.thumb && n.negative && n.zero && n.carry && n.overflow && n.irq_check && !n.nonseq
     assert n.sound.held[0] == 0 - 128 && n.sound.held[1] == 127 && n.sound.head[1] == 31 && n.sound.fifo[9] == 200
     assert n.timer_due == 5000 && n.elapsed[3] == 20 && n.save_data[31] == 4 && n.dirty
+    assert n.sound.tone.on[2] && n.sound.tone.length[2] == 256 && n.sound.tone.phase[2] == 63 && n.sound.tone.wave[31] == 17
+    assert n.sound.tone.sweep_on && n.sound.tone.sweep_pitch == 1000 && n.sound.tone.divider == 300 && n.sound.tone.shift == 99
     let again = save_state(mut n, TEST_ROM)
     assert same(file, again)
     let picture = state_picture(file) ?? []
@@ -97,7 +111,7 @@ test "rejected states leave the running game unchanged" {
     flipped[90000] = flipped[90000] ^ 1
     assert load_state(mut m, TEST_ROM, flipped) == "damaged"
     let newer = good.clone()
-    newer[8] = 2
+    newer[8] = 99
     assert load_state(mut m, TEST_ROM, newer) == "made by another version"
     // A valid checksum must not hide missing fields or impossible values.
     let short = good.slice(0, good.len() - 16)

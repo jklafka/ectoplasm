@@ -251,6 +251,7 @@ priv fn dma_transfer(mut m: Machine, channel: u64, timing: u64) -> u64 {
     for _ in 0..count {
         let data = load(m, src, size)
         store(mut m, dst, size, data)
+        if dst >= 0x04000060 && dst < 0x040000a0 { tone_write(mut m, dst, size) }
         src = advance(src, (control >> 7) & 3, size)
         dst = advance(dst, (control >> 5) & 3, size)
     }
@@ -306,6 +307,7 @@ priv fn transfer(mut m: Machine, addr: u64, reg: u64, size: u64, reading: bool) 
         }
         store(mut m, addr & (MASK + 1 - size), size, data)
         if addr <= 0x04000083 && addr + size > 0x04000083 { sound_control(mut m) }
+        if addr >= 0x04000060 && addr < 0x040000a0 { tone_write(mut m, addr, size) }
         if addr == 0x04000301 && size == 1 { m.halted = true }
         if addr >= 0x040000b0 && addr <= 0x040000df {
             let offset = addr - 0x040000b0
