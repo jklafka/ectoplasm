@@ -5,20 +5,25 @@
 
 static NSWindow *window;
 static CALayer *screenLayer;
-static double deadline;
+static double deadline, frameTime;
+static size_t pictureWidth, pictureHeight;
 
-uint64_t gba_window_open(void) {
+uint64_t gba_window_open(uint64_t width, uint64_t height, uint64_t clocks, uint64_t rate) {
+    pictureWidth = width;
+    pictureHeight = height;
+    frameTime = (double)clocks / rate;
+    CGFloat zoom = height > 200 ? 3 : 4;
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         [NSApp finishLaunching];
-        window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 960, 640)
+        window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, width * zoom, height * zoom)
             styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                       NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
             backing:NSBackingStoreBuffered defer:NO];
         if (!window) return 0;
         window.releasedWhenClosed = NO;
-        window.contentMinSize = NSMakeSize(240, 160);
+        window.contentMinSize = NSMakeSize(width, height);
         window.contentView.wantsLayer = YES;
         window.contentView.layer.backgroundColor = NSColor.darkGrayColor.CGColor;
         screenLayer = [CALayer layer];
@@ -40,7 +45,7 @@ uint64_t gba_window_poll(void) {
         input_begin();
         double now = CACurrentMediaTime();
         if (now - deadline > 0.1) deadline = now;
-        deadline += 280896.0 / 16777216.0;
+        deadline += frameTime;
         NSDate *until = [NSDate dateWithTimeIntervalSinceNow:deadline - now];
         while (window.visible || window.miniaturized) {
             NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny
@@ -77,18 +82,18 @@ void gba_window_title(const uint8_t *text, size_t length) {
 
 void gba_window_present(const uint8_t *pixels, size_t length) {
     @autoreleasepool {
-        if (length != 240 * 160 * 4) return;
+        if (length != pictureWidth * pictureHeight * 4) return;
         CGDataProviderRef data = CGDataProviderCreateWithCFData(
             (__bridge CFDataRef)[NSData dataWithBytes:pixels length:length]);
         CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
-        CGImageRef image = CGImageCreate(240, 160, 8, 32, 960, rgb,
+        CGImageRef image = CGImageCreate(pictureWidth, pictureHeight, 8, 32, pictureWidth * 4, rgb,
             (CGBitmapInfo)kCGImageAlphaNoneSkipLast, data, NULL, false, kCGRenderingIntentDefault);
         CGSize size = window.contentView.bounds.size;
-        CGFloat scale = MAX(1, floor(MIN(size.width / 240, size.height / 160)));
+        CGFloat scale = MAX(1, floor(MIN(size.width / pictureWidth, size.height / pictureHeight)));
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
-        screenLayer.frame = CGRectMake(floor((size.width - 240 * scale) / 2),
-            floor((size.height - 160 * scale) / 2), 240 * scale, 160 * scale);
+        screenLayer.frame = CGRectMake(floor((size.width - pictureWidth * scale) / 2),
+            floor((size.height - pictureHeight * scale) / 2), pictureWidth * scale, pictureHeight * scale);
         screenLayer.contents = (__bridge id)image;
         [CATransaction commit];
         CGImageRelease(image);

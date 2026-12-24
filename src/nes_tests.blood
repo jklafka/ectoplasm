@@ -1,0 +1,133 @@
+namespace ectoplasm
+
+/// A 16 KiB cartridge whose program starts at $C000. The vertical blank
+/// handler counts frames in $10 and saves the controller to $6000.
+priv fn nes_cart(mapper: u64, banks: u64) -> Vec<u8> {
+    let cart = zeros(16 + banks * 16384 + 8192)
+    let header: [u64; 8] = [78, 69, 83, 26, banks, 1, ((mapper & 15) << 4) | 3, mapper & 0xf0]
+    for i in 0..8 { cart[i] = header[i].to_u8() }
+    let main: Vec<u64> = [
+        0x78, 0xa2, 0xff, 0x9a, 0x2c, 0x02, 0x20, 0x10, 0xfb, 0x2c, 0x02, 0x20, 0x10, 0xfb,
+        // Palette: black, then white. Then the scroll position.
+        0xa9, 0x3f, 0x8d, 0x06, 0x20, 0xa9, 0x00, 0x8d, 0x06, 0x20, 0xa9, 0x0f, 0x8d, 0x07, 0x20,
+        0xa9, 0x30, 0x8d, 0x07, 0x20, 0xa9, 0x00, 0x8d, 0x06, 0x20, 0x8d, 0x06, 0x20,
+        // A 440 Hz pulse at half duty.
+        0xa9, 0x01, 0x8d, 0x15, 0x40, 0xa9, 0xbf, 0x8d, 0x00, 0x40, 0xa9, 0x08, 0x8d, 0x01, 0x40,
+        0xa9, 0xfd, 0x8d, 0x02, 0x40, 0xa9, 0x00, 0x8d, 0x03, 0x40,
+        // Turn on drawing and the interrupt, then wait.
+        0xa9, 0x0a, 0x8d, 0x01, 0x20, 0xa9, 0x80, 0x8d, 0x00, 0x20, 0x4c, 0x50, 0xc0,
+    ]
+    let blank: Vec<u64> = [
+        0xe6, 0x10, 0xa9, 0x01, 0x8d, 0x16, 0x40, 0xa9, 0x00, 0x8d, 0x16, 0x40, 0xa2, 0x08,
+        0xad, 0x16, 0x40, 0x4a, 0x26, 0x11, 0xca, 0xd0, 0xf7, 0xa5, 0x11, 0x8d, 0x00, 0x60, 0x40,
+    ]
+    let start = 16 + (banks - 1) * 16384
+    for i in 0..main.len() { cart[start + i] = main[i].to_u8() }
+    let loop_at = main.len() - 3
+    cart[start + loop_at + 1] = loop_at.to_u8()
+    for i in 0..blank.len() { cart[start + 0x100 + i] = blank[i].to_u8() }
+    let vectors: [u64; 6] = [0x00, 0xc1, 0x00, 0xc0, 0x00, 0xc1]
+    for i in 0..6 { cart[start + 0x3ffa + i] = vectors[i].to_u8() }
+    // Tile 0 has white on its left half.
+    for i in 0..8 { cart[start + 16384 + i] = 0xf0 }
+    cart
+}
+
+test "NES headers select a board and bad cartridges are refused" {
+    let cart = nes_cart(0, 1)
+    assert is_nes(cart) && nes_problem(cart) == ""
+    assert nes_mapper(nes_cart(66, 2)) == 66
+    assert nes_problem(nes_cart(5, 1)) == "Cartridge board 5 is not supported yet."
+    assert nes_problem(cart.slice(0, 20000)) == "The cartridge file is shorter than its header says."
+    assert !is_nes(paddle())
+    // Text left in the header must not change the board.
+    cart[7] = 0x44
+    cart[12] = 0x69
+    assert nes_mapper(cart) == 0
+}
+
+test "NES program draws, plays a tone, counts frames and reads the controller" {
+    let n = nes_boot(nes_cart(0, 1))
+    for _ in 0..10 { assert nes_frame(mut n, 0) }
+    let before = n.ram[16].to_u64()
+    // A, Start, Up and Left.
+    for _ in 0..20 { assert nes_frame(mut n, 1 | 8 | 64 | 32) }
+    assert n.ram[16].to_u64() == before + 20
+    assert n.save_data[0] == 0x9a && n.dirty
+    let white = nes_color(0x30)
+    for y in 0..240 {
+        for x in 0..256 {
+            assert n.screen[y * 256 + x] == (if x % 8 < 4 { white } else { 0 })
+        }
+    }
+    let rises: u64 = 0
+    let samples: u64 = 0
+    let last: i64 = 0
+    for _ in 0..60 {
+        assert nes_frame(mut n, 0)
+        for i in 0..n.sound.pcm.len() / 2 {
+            let level = n.sound.pcm[i * 2].to_i64()
+            if last < 0 && level >= 0 { rises += 1 }
+            last = level
+            samples += 1
+        }
+    }
+    assert samples > 32600 && samples < 32800
+    assert rises >= 438 && rises <= 441
+}
+
+test "NES states resume identically and are refused by other consoles" {
+    let cart = nes_cart(4, 2)
+    let n = nes_boot(cart)
+    for i in 0..30 { assert nes_frame(mut n, i % 7) }
+    let file = save_state(mut n, TEST_ROM)
+    let other = nes_boot(cart)
+    assert load_state(mut other, TEST_ROM, file) == ""
+    for i in 0..60 {
+        assert nes_frame(mut n, i % 11)
+        assert nes_frame(mut other, i % 11)
+        assert n.sound.pcm == other.sound.pcm
+    }
+    let a = freeze(mut n)
+    let b = freeze(mut other)
+    assert a == b
+    let picture = state_picture<Nes>(file) ?? []
+    assert picture.len() == 61440 && state_picture<Machine>(file) is .None
+    let m = boot(paddle())
+    assert load_state(mut m, TEST_ROM, file) == "made by another version"
+}
+
+test "NES MMC1 collects five bits and maps program banks" {
+    let n = nes_boot(nes_cart(1, 8))
+    assert n.prg_bank == [0, 8192, 7 * 16384, 7 * 16384 + 8192]
+    for i in 0..5 {
+        n.cycles += 2
+        board_write(mut n, 0xe000, (3 >> i) & 1)
+    }
+    assert n.prg_bank[0] == 3 * 16384 && n.prg_bank[2] == 7 * 16384
+    // Back-to-back writes count once.
+    board_write(mut n, 0xe000, 0x80)
+    n.cycles += 2
+    board_write(mut n, 0xe000, 1)
+    n.cycles += 1
+    board_write(mut n, 0xe000, 1)
+    assert n.board[4] == 0x30
+}
+
+test "NES MMC3 swaps banks and interrupts after the chosen line count" {
+    let n = nes_boot(nes_cart(4, 8))
+    board_write(mut n, 0x8000, 6)
+    board_write(mut n, 0x8001, 5)
+    assert n.prg_bank[0] == 5 * 8192 && n.prg_bank[2] == 14 * 8192
+    board_write(mut n, 0x8000, 0x46)
+    assert n.prg_bank[0] == 14 * 8192 && n.prg_bank[2] == 5 * 8192
+    board_write(mut n, 0xc000, 3)
+    board_write(mut n, 0xc001, 0)
+    board_write(mut n, 0xe001, 0)
+    for _ in 0..3 { count_line(mut n) }
+    assert !n.board_irq
+    count_line(mut n)
+    assert n.board_irq
+    board_write(mut n, 0xe000, 0)
+    assert !n.board_irq
+}

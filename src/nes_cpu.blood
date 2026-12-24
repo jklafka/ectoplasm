@@ -1,0 +1,409 @@
+namespace ectoplasm
+
+// 6502 without decimal mode. The status bits in p are, from bit 0:
+// carry, zero, interrupt disable, decimal, break, always one, overflow, negative.
+
+priv fn nes_fetch(mut n: Nes) -> u64 {
+    let value = nes_read(mut n, n.pc)
+    n.pc = (n.pc + 1) & 65535
+    value
+}
+
+priv fn nes_push(mut n: Nes, value: u64) {
+    nes_write(mut n, 256 + n.s, value)
+    n.s = (n.s + 255) & 255
+}
+
+priv fn nes_pull(mut n: Nes) -> u64 {
+    n.s = (n.s + 1) & 255
+    nes_read(mut n, 256 + n.s)
+}
+
+priv fn set_nz(mut n: Nes, value: u64) {
+    n.p = (n.p & 0x7d) | (value & 128) | (if value == 0 { 2 } else { 0 })
+}
+
+priv fn set_carry(mut n: Nes, on: bool) { n.p = (n.p & 0xfe) | (if on { 1 } else { 0 }) }
+
+priv fn nes_word(mut n: Nes, addr: u64, next: u64) -> u64 {
+    let low = nes_read(mut n, addr)
+    let high = nes_read(mut n, next)
+    low | (high << 8)
+}
+
+/// Shared by BRK and both interrupt lines. An NMI arriving while the return
+/// address is pushed takes over the vector.
+priv fn nes_interrupt(mut n: Nes, brk: bool) {
+    nes_read(mut n, n.pc)
+    if brk { n.pc = (n.pc + 1) & 65535 } else { nes_read(mut n, n.pc) }
+    nes_push(mut n, n.pc >> 8)
+    nes_push(mut n, n.pc & 255)
+    let flags = (n.p & 0xcf) | (if brk { 0x30 } else { 0x20 })
+    nes_push(mut n, flags)
+    n.p = n.p | 4
+    let vector: u64 = 0xfffe
+    if n.nmi_ready {
+        n.nmi = false
+        vector = 0xfffa
+    }
+    let target = nes_word(mut n, vector, vector + 1)
+    n.pc = target
+    n.nmi_ready = false
+}
+
+/// Work out an operand address. Indexing reads the unfixed address first
+/// when the page changes, and always before a write.
+priv fn nes_indexed(mut n: Nes, base: u64, index: u64, writes: bool) -> u64 {
+    let addr = (base + index) & 65535
+    if writes || (addr >> 8) != (base >> 8) { nes_read(mut n, (base & 0xff00) | (addr & 255)) }
+    addr
+}
+
+priv fn nes_operand(mut n: Nes, op: u64, writes: bool) -> u64 {
+    let mode = op & 0x1f
+    // STX, LDX and their undocumented relatives index with Y.
+    let by_y = (op & 0xc0) == 0x80 && (op & 2) != 0
+    let index = if by_y { n.y } else { n.x }
+    if mode == 1 || mode == 3 {
+        let base = nes_fetch(mut n)
+        nes_read(mut n, base)
+        let at = (base + n.x) & 255
+        return nes_word(mut n, at, (at + 1) & 255)
+    }
+    if mode >= 4 && mode < 8 { return nes_fetch(mut n) }
+    if mode >= 0x0c && mode < 0x10 {
+        let low = nes_fetch(mut n)
+        let high = nes_fetch(mut n)
+        return low | (high << 8)
+    }
+    if mode == 0x11 || mode == 0x13 {
+        let at = nes_fetch(mut n)
+        let base = nes_word(mut n, at, (at + 1) & 255)
+        return nes_indexed(mut n, base, n.y, writes)
+    }
+    if mode >= 0x14 && mode < 0x18 {
+        let base = nes_fetch(mut n)
+        nes_read(mut n, base)
+        return (base + index) & 255
+    }
+    if mode == 0x19 || mode == 0x1b || mode >= 0x1c {
+        let low = nes_fetch(mut n)
+        let high = nes_fetch(mut n)
+        return nes_indexed(mut n, low | (high << 8), if mode < 0x1c { n.y } else { index }, writes)
+    }
+    // Immediate
+    let at = n.pc
+    n.pc = (n.pc + 1) & 65535
+    at
+}
+
+priv fn nes_add(mut n: Nes, value: u64) {
+    let sum = n.a + value + (n.p & 1)
+    let overflow = ((n.a ^ sum) & (value ^ sum) & 128) != 0
+    n.p = (n.p & 0xbe) | (if sum > 255 { 1 } else { 0 }) | (if overflow { 64 } else { 0 })
+    n.a = sum & 255
+    set_nz(mut n, n.a)
+}
+
+priv fn nes_compare(mut n: Nes, left: u64, right: u64) {
+    set_carry(mut n, left >= right)
+    set_nz(mut n, (left + 256 - right) & 255)
+}
+
+/// The eight accumulator operations in opcode order. Slot 4 is a store.
+priv fn nes_alu(mut n: Nes, kind: u64, value: u64) {
+    if kind == 3 {
+        nes_add(mut n, value)
+        return
+    }
+    if kind == 7 {
+        nes_add(mut n, value ^ 255)
+        return
+    }
+    if kind == 6 {
+        nes_compare(mut n, n.a, value)
+        return
+    }
+    n.a = match kind {
+        0 => n.a | value,
+        1 => n.a & value,
+        2 => n.a ^ value,
+        _ => value,
+    }
+    set_nz(mut n, n.a)
+}
+
+/// ASL, ROL, LSR, ROR, then DEC and INC as kinds 6 and 7.
+priv fn nes_modify(mut n: Nes, kind: u64, value: u64) -> u64 {
+    let carry = n.p & 1
+    let result = match kind {
+        0 => (value << 1) & 255,
+        1 => ((value << 1) & 255) | carry,
+        2 => value >> 1,
+        3 => (value >> 1) | (carry << 7),
+        6 => (value + 255) & 255,
+        _ => (value + 1) & 255,
+    }
+    if kind < 2 { set_carry(mut n, value >= 128) }
+    if kind == 2 || kind == 3 { set_carry(mut n, (value & 1) != 0) }
+    set_nz(mut n, result)
+    result
+}
+
+priv fn nes_branch(mut n: Nes, op: u64) {
+    let offset = nes_fetch(mut n)
+    let bits: [u64; 4] = [128, 64, 1, 2]
+    let set = (n.p & bits[op >> 6]) != 0
+    if set != ((op & 32) != 0) { return }
+    let nmi = n.nmi_ready
+    let irq = n.irq_ready
+    nes_read(mut n, n.pc)
+    let target = (n.pc + offset + (if offset >= 128 { 0xff00 } else { 0 })) & 65535
+    if (target >> 8) != (n.pc >> 8) {
+        nes_read(mut n, (n.pc & 0xff00) | (target & 255))
+    } else {
+        // A taken branch within a page does not look for interrupts again.
+        n.nmi_ready = nmi
+        n.irq_ready = irq
+    }
+    n.pc = target
+}
+
+priv fn nes_step(mut n: Nes) {
+    if n.nmi_ready || n.irq_ready {
+        nes_interrupt(mut n, false)
+        return
+    }
+    let op = nes_fetch(mut n)
+    if (op & 0x1f) == 0x10 {
+        nes_branch(mut n, op)
+        return
+    }
+    let column = op & 0x1f
+    if column == 0x08 || column == 0x18 || column == 0x0a || column == 0x1a {
+        nes_implied(mut n, op)
+        return
+    }
+    if column == 0x12 || (column == 2 && op < 0x80) {
+        n.jammed = true
+        return
+    }
+    if op < 0x80 && column == 0 {
+        nes_flow(mut n, op)
+        return
+    }
+    if op == 0x4c || op == 0x6c {
+        let low = nes_fetch(mut n)
+        let high = nes_fetch(mut n)
+        let target = low | (high << 8)
+        if op == 0x6c { target = nes_word(mut n, target, (target & 0xff00) | ((target + 1) & 255)) }
+        n.pc = target
+        return
+    }
+    nes_memory(mut n, op)
+}
+
+priv fn nes_flow(mut n: Nes, op: u64) {
+    if op == 0 {
+        nes_interrupt(mut n, true)
+    } else if op == 0x20 {
+        let low = nes_fetch(mut n)
+        nes_read(mut n, 256 + n.s)
+        nes_push(mut n, n.pc >> 8)
+        nes_push(mut n, n.pc & 255)
+        let high = nes_fetch(mut n)
+        n.pc = low | (high << 8)
+    } else {
+        nes_read(mut n, n.pc)
+        nes_read(mut n, 256 + n.s)
+        if op == 0x40 {
+            let flags = nes_pull(mut n)
+            n.p = (flags & 0xcf) | 0x20
+        }
+        let low = nes_pull(mut n)
+        let high = nes_pull(mut n)
+        n.pc = low | (high << 8)
+        if op == 0x60 {
+            nes_read(mut n, n.pc)
+            n.pc = (n.pc + 1) & 65535
+        }
+    }
+}
+
+priv fn nes_implied(mut n: Nes, op: u64) {
+    nes_read(mut n, n.pc)
+    match op {
+        0x08 => nes_push(mut n, n.p | 0x30),
+        0x28 => {
+            nes_read(mut n, 256 + n.s)
+            let flags = nes_pull(mut n)
+            n.p = (flags & 0xcf) | 0x20
+        },
+        0x48 => nes_push(mut n, n.a),
+        0x68 => {
+            nes_read(mut n, 256 + n.s)
+            let value = nes_pull(mut n)
+            n.a = value
+            set_nz(mut n, value)
+        },
+        0x88 => {
+            n.y = (n.y + 255) & 255
+            set_nz(mut n, n.y)
+        },
+        0xa8 => {
+            n.y = n.a
+            set_nz(mut n, n.y)
+        },
+        0xc8 => {
+            n.y = (n.y + 1) & 255
+            set_nz(mut n, n.y)
+        },
+        0xe8 => {
+            n.x = (n.x + 1) & 255
+            set_nz(mut n, n.x)
+        },
+        0x18 => { n.p = n.p & 0xfe },
+        0x38 => { n.p = n.p | 1 },
+        0x58 => { n.p = n.p & 0xfb },
+        0x78 => { n.p = n.p | 4 },
+        0x98 => {
+            n.a = n.y
+            set_nz(mut n, n.a)
+        },
+        0xb8 => { n.p = n.p & 0xbf },
+        0xd8 => { n.p = n.p & 0xf7 },
+        0xf8 => { n.p = n.p | 8 },
+        0x0a | 0x2a | 0x4a | 0x6a => {
+            let value = nes_modify(mut n, op >> 5, n.a)
+            n.a = value
+        },
+        0x8a => {
+            n.a = n.x
+            set_nz(mut n, n.a)
+        },
+        0xaa => {
+            n.x = n.a
+            set_nz(mut n, n.x)
+        },
+        0xca => {
+            n.x = (n.x + 255) & 255
+            set_nz(mut n, n.x)
+        },
+        0x9a => { n.s = n.x },
+        0xba => {
+            n.x = n.s
+            set_nz(mut n, n.x)
+        },
+        _ => {},
+    }
+}
+
+priv fn nes_memory(mut n: Nes, op: u64) {
+    let kind = op >> 5
+    let group = op & 3
+    let immediate = (op & 0x1f) == 0 || (op & 0x1f) == 2 || (op & 0x1f) == 9 || (op & 0x1f) == 0x0b
+    if immediate && group == 3 {
+        nes_immediate_pair(mut n, kind)
+        return
+    }
+    let unstable = op == 0x9c || op == 0x9e || op == 0x9f || op == 0x93 || op == 0x9b
+    if unstable {
+        nes_unstable_store(mut n, op)
+        return
+    }
+    let modifies = group >= 2 && kind != 4 && kind != 5 && !immediate
+    let stores = kind == 4 && !immediate
+    let addr = nes_operand(mut n, op, modifies || stores)
+    if stores {
+        let value = match group {
+            0 => n.y,
+            1 => n.a,
+            2 => n.x,
+            _ => n.a & n.x,
+        }
+        nes_write(mut n, addr, value)
+        return
+    }
+    let value = nes_read(mut n, addr)
+    if modifies {
+        nes_write(mut n, addr, value)
+        let result = nes_modify(mut n, kind, value)
+        nes_write(mut n, addr, result)
+        if group == 3 { nes_alu(mut n, kind, result) }
+        return
+    }
+    if group == 1 {
+        if op != 0x89 { nes_alu(mut n, kind, value) }
+    } else if group == 3 {
+        // LAX, and LAS which also combines with the stack pointer.
+        if op == 0xbb {
+            n.s = n.s & value
+            value = n.s
+        }
+        n.a = value
+        n.x = value
+        set_nz(mut n, value)
+    } else if kind == 5 {
+        if group == 2 { n.x = value } else { n.y = value }
+        set_nz(mut n, value)
+    } else if group == 0 {
+        if op == 0x24 || op == 0x2c {
+            n.p = (n.p & 0x3d) | (value & 0xc0) | (if (value & n.a) == 0 { 2 } else { 0 })
+        } else if op == 0xc0 || op == 0xc4 || op == 0xcc {
+            nes_compare(mut n, n.y, value)
+        } else if op == 0xe0 || op == 0xe4 || op == 0xec {
+            nes_compare(mut n, n.x, value)
+        }
+    }
+}
+
+/// Undocumented operations with an immediate operand.
+priv fn nes_immediate_pair(mut n: Nes, kind: u64) {
+    let value = nes_fetch(mut n)
+    if kind < 2 {
+        n.a = n.a & value
+        set_nz(mut n, n.a)
+        set_carry(mut n, n.a >= 128)
+    } else if kind == 2 {
+        let result = nes_modify(mut n, 2, n.a & value)
+        n.a = result
+    } else if kind == 3 {
+        let result = nes_modify(mut n, 3, n.a & value)
+        n.a = result
+        set_carry(mut n, (result & 64) != 0)
+        let overflow = ((result >> 6) ^ (result >> 5)) & 1
+        n.p = (n.p & 0xbf) | (overflow << 6)
+    } else if kind == 4 {
+        n.a = n.x & value
+        set_nz(mut n, n.a)
+    } else if kind == 5 {
+        n.a = value
+        n.x = value
+        set_nz(mut n, value)
+    } else if kind == 6 {
+        let left = n.a & n.x
+        nes_compare(mut n, left, value)
+        n.x = (left + 256 - value) & 255
+    } else {
+        nes_add(mut n, value ^ 255)
+    }
+}
+
+/// These stores combine the value with the address's high byte.
+priv fn nes_unstable_store(mut n: Nes, op: u64) {
+    let base = if op == 0x93 {
+        let at = nes_fetch(mut n)
+        nes_word(mut n, at, (at + 1) & 255)
+    } else {
+        let low = nes_fetch(mut n)
+        let high = nes_fetch(mut n)
+        low | (high << 8)
+    }
+    let index = if op == 0x9c { n.x } else { n.y }
+    let addr = nes_indexed(mut n, base, index, true)
+    if op == 0x9b { n.s = n.a & n.x }
+    let source = if op == 0x9c { n.y } else if op == 0x9e { n.x } else { n.a & n.x }
+    let value = source & (((base >> 8) + 1) & 255)
+    if (addr >> 8) != (base >> 8) { addr = (value << 8) | (addr & 255) }
+    nes_write(mut n, addr, value)
+}

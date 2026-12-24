@@ -38,7 +38,8 @@ test "WASD, JK, UI, Return and Shift map to the active-low keypad by default" {
     assert press(map, "[") == PREVIOUS_SLOT && press(map, "]") == NEXT_SLOT
     assert press(map, "tab") == FAST_FORWARD && press(map, "f") == FAST_LOCK
     assert press(map, "v") == FAST_SPEED && press(map, "`") == REWIND
-    assert press(map, "x up") == 0
+    assert pad_bits(press(map, "h l j")) == 0xc01 && pad_bits(press(map, "pad.x pad.y")) == 0xc00
+    assert press(map, "z up") == 0
 }
 
 test "arrows preset and overrides keep the other kind of binding" {
@@ -58,6 +59,12 @@ test "a controller section applies only to that controller" {
     assert press(load_controls(text, "Pad One")?, "pad.a j") == 3
     let two = load_controls(text, "Pad Two")?
     assert press(two, "pad.a") == 1 && press(two, "pad.y") == RESET
+}
+
+test "default X and Y keys give way to other choices but explicit ones conflict" {
+    let map = load_controls("mute = h", "")?
+    assert press(map, "h") == MUTE && pad_bits(press(map, "l")) == 0x800
+    assert mistake("mute = h\nx = h") == "0 'h' is bound to both mute and x"
 }
 
 test "mistakes name the line and never pass silently" {

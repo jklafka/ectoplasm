@@ -528,24 +528,7 @@ priv fn pixel(m: Machine, control: u64, x: u64, y: u64) -> u64 {
     load(m, VRAM + page + (y * 160 + x) * 2, 2)
 }
 
-priv fn frame(m: Machine) -> Vec<u8> {
-    let out = Vec.with_capacity<u8>(115215)
-    let header = "P6\n240 160\n255\n"
-    for i in 0..header.len() { out.push(header.byte(i)) }
-    render(m, mut out, false)
-    out
-}
-
-priv fn render(m: Machine, mut out: Vec<u8>, alpha: bool) {
-    for pixel in m.screen {
-        let color = pixel.to_u64()
-        for i in 0..3 {
-            let c = (color >> (i * 5)) & 31
-            out.push(((c << 3) | (c >> 2)).to_u8())
-        }
-        if alpha { out.push(255) }
-    }
-}
+priv fn frame(m: Machine) -> Vec<u8> { ppm(m.screen, 240) }
 
 
 test "ARM demo fills the entire mode 3 screen" {

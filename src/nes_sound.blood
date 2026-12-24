@@ -1,0 +1,346 @@
+namespace ectoplasm
+
+/// Channels 0 and 1 are pulses, 2 is the triangle, 3 noise. Sample playback
+/// (DMC) is separate. Levels are averaged over each output sample.
+priv struct NesSound {
+    priv pcm: Vec<i16>
+    priv heard: bool
+    priv due: u64
+    priv sample_at: u64
+    priv sample_part: u64
+    priv sampled: u64
+    priv regs: Vec<u8>
+    priv enabled: u64
+    priv length: [u64; 4]
+    priv wait: [u64; 4]
+    priv phase: [u64; 4]
+    priv restart: [bool; 4]
+    priv decay: [u64; 4]
+    priv decay_wait: [u64; 4]
+    priv sweep_wait: [u64; 2]
+    priv sweep_reload: [bool; 2]
+    priv linear: u64
+    priv noise: u64
+    priv center: i64
+    priv step_at: u64
+    priv step: u64
+    priv five: bool
+    priv frame_irq: bool
+    priv dmc_irq: bool
+    priv dmc_at: u64
+    priv dmc_level: u64
+    priv dmc_bits: u64
+    priv dmc_count: u64
+    priv dmc_silent: bool
+    priv dmc_buffer: u64
+    priv dmc_full: bool
+    priv dmc_addr: u64
+    priv dmc_left: u64
+}
+
+priv const NES_LENGTHS: [u64; 32] = [10, 254, 20, 2, 40, 4, 80, 6, 160, 8, 60, 10, 14, 12, 26, 14,
+    12, 16, 24, 18, 48, 20, 96, 22, 192, 24, 72, 26, 16, 28, 32, 30]
+priv const NOISE_PERIODS: [u64; 16] = [4, 8, 16, 32, 64, 96, 128, 160, 202, 254, 380, 508, 762, 1016, 2034, 4068]
+priv const DMC_PERIODS: [u64; 16] = [428, 380, 340, 320, 286, 254, 226, 214, 190, 160, 142, 128, 106, 84, 72, 54]
+
+priv fn new_nes_sound() -> NesSound {
+    NesSound { pcm: Vec.with_capacity<i16>(1200), heard: false, due: 54, sample_at: 54, sample_part: 0, sampled: 0,
+        regs: zeros(24), enabled: 0, length: [0, 0, 0, 0], wait: [1, 1, 1, 1], phase: [0, 0, 0, 0],
+        restart: [false, false, false, false], decay: [0, 0, 0, 0], decay_wait: [0, 0, 0, 0],
+        sweep_wait: [0, 0], sweep_reload: [false, false], linear: 0, noise: 1, center: 0,
+        step_at: 7457, step: 0, five: false, frame_irq: false, dmc_irq: false, dmc_at: 428, dmc_level: 0,
+        dmc_bits: 0, dmc_count: 8, dmc_silent: true, dmc_buffer: 0, dmc_full: false, dmc_addr: 0xc000, dmc_left: 0 }
+}
+
+priv fn nes_sound_event(mut n: Nes) {
+    let now = n.cycles
+    if now >= n.sound.step_at { nes_sound_step(mut n.sound) }
+    if now >= n.sound.dmc_at { dmc_step(mut n) }
+    if now >= n.sound.sample_at { nes_sample(mut n.sound, now) }
+    n.sound.due = std.num.min(n.sound.sample_at, std.num.min(n.sound.step_at, n.sound.dmc_at))
+}
+
+priv fn timer_of(s: NesSound, ch: u64) -> u64 {
+    s.regs[ch * 4 + 2].to_u64() | ((s.regs[ch * 4 + 3].to_u64() & 7) << 8)
+}
+
+priv fn sweep_target(s: NesSound, ch: u64) -> u64 {
+    let period = timer_of(s, ch)
+    let sweep = s.regs[ch * 4 + 1].to_u64()
+    let change = period >> (sweep & 7)
+    if (sweep & 8) == 0 { return period + change }
+    // The first pulse subtracts one more than the second.
+    let extra: u64 = if ch == 0 { 1 } else { 0 }
+    if period < change + extra { 0 } else { period - change - extra }
+}
+
+priv fn halts(s: NesSound, ch: u64) -> bool {
+    let reg = s.regs[ch * 4].to_u64()
+    if ch == 2 { (reg & 128) != 0 } else { (reg & 32) != 0 }
+}
+
+/// Envelopes and the triangle's linear counter.
+priv fn quarter_step(mut s: NesSound) {
+    for ch in 0..4 {
+        if ch == 2 { continue }
+        let reg = s.regs[ch * 4].to_u64()
+        if s.restart[ch] {
+            s.restart[ch] = false
+            s.decay[ch] = 15
+            s.decay_wait[ch] = reg & 15
+        } else if s.decay_wait[ch] > 0 {
+            s.decay_wait[ch] -= 1
+        } else {
+            s.decay_wait[ch] = reg & 15
+            if s.decay[ch] > 0 { s.decay[ch] -= 1 } else if (reg & 32) != 0 { s.decay[ch] = 15 }
+        }
+    }
+    if s.restart[2] { s.linear = s.regs[8].to_u64() & 127 } else if s.linear > 0 { s.linear -= 1 }
+    if !halts(s, 2) { s.restart[2] = false }
+}
+
+/// Length counters and pulse sweeps.
+priv fn half_step(mut s: NesSound) {
+    for ch in 0..4 {
+        if s.length[ch] > 0 && !halts(s, ch) { s.length[ch] -= 1 }
+    }
+    for ch in 0..2 {
+        let sweep = s.regs[ch * 4 + 1].to_u64()
+        let target = sweep_target(s, ch)
+        if s.sweep_wait[ch] == 0 && (sweep & 128) != 0 && (sweep & 7) != 0 && timer_of(s, ch) >= 8 && target < 2048 {
+            s.regs[ch * 4 + 2] = (target & 255).to_u8()
+            s.regs[ch * 4 + 3] = ((s.regs[ch * 4 + 3].to_u64() & 0xf8) | (target >> 8)).to_u8()
+        }
+        if s.sweep_wait[ch] == 0 || s.sweep_reload[ch] {
+            s.sweep_wait[ch] = (sweep >> 4) & 7
+            s.sweep_reload[ch] = false
+        } else {
+            s.sweep_wait[ch] -= 1
+        }
+    }
+}
+
+/// Quarter steps come at cycles 7457, 14913, 22371 and either 29829 or
+/// 37281. The shorter sequence raises its interrupt for three cycles.
+priv fn nes_sound_step(mut s: NesSound) {
+    let step = s.step
+    let last = if s.five { step == 3 } else { step == 4 }
+    if step < 3 || last { quarter_step(mut s) }
+    if step == 1 || last { half_step(mut s) }
+    if step >= 3 && !s.five && (s.regs[23] & 64) == 0 { s.frame_irq = true }
+    let short: [u64; 6] = [7456, 7458, 7457, 1, 1, 7457]
+    let long: [u64; 6] = [7456, 7458, 14910, 7458, 7458, 7458]
+    s.step_at += if s.five { long[step] } else { short[step] }
+    s.step = if step == 5 || (s.five && step >= 3) { 0 } else { step + 1 }
+}
+
+priv fn dmc_step(mut n: Nes) {
+    n.sound.dmc_at += DMC_PERIODS[n.sound.regs[16].to_u64() & 15]
+    if !n.sound.dmc_silent {
+        if (n.sound.dmc_bits & 1) != 0 {
+            if n.sound.dmc_level < 126 { n.sound.dmc_level += 2 }
+        } else if n.sound.dmc_level > 1 {
+            n.sound.dmc_level -= 2
+        }
+    }
+    n.sound.dmc_bits = n.sound.dmc_bits >> 1
+    n.sound.dmc_count -= 1
+    if n.sound.dmc_count > 0 { return }
+    n.sound.dmc_count = 8
+    n.sound.dmc_silent = !n.sound.dmc_full
+    n.sound.dmc_bits = n.sound.dmc_buffer
+    n.sound.dmc_full = false
+    dmc_fill(mut n)
+}
+
+/// Fetching a sample byte takes the bus from the CPU for four cycles.
+priv fn dmc_fill(mut n: Nes) {
+    if n.sound.dmc_full || n.sound.dmc_left == 0 { return }
+    n.sound.dmc_buffer = prg_read(n, n.sound.dmc_addr)
+    n.sound.dmc_full = true
+    n.stall += 4
+    n.sound.dmc_addr = if n.sound.dmc_addr == 0xffff { 0x8000 } else { n.sound.dmc_addr + 1 }
+    n.sound.dmc_left -= 1
+    if n.sound.dmc_left > 0 { return }
+    let mode = n.sound.regs[16].to_u64()
+    if (mode & 64) != 0 { dmc_start(mut n.sound) } else if (mode & 128) != 0 { n.sound.dmc_irq = true }
+}
+
+priv fn dmc_start(mut s: NesSound) {
+    s.dmc_addr = 0xc000 + s.regs[18].to_u64() * 64
+    s.dmc_left = s.regs[19].to_u64() * 16 + 1
+}
+
+priv fn nes_sound_status(mut n: Nes) -> u64 {
+    let value = n.open_bus & 32
+    for ch in 0..4 { if n.sound.length[ch] > 0 { value = value | (1 << ch) } }
+    if n.sound.dmc_left > 0 { value = value | 16 }
+    if n.sound.frame_irq { value = value | 64 }
+    if n.sound.dmc_irq { value = value | 128 }
+    n.sound.frame_irq = false
+    value
+}
+
+priv fn nes_sound_write(mut n: Nes, reg: u64, value: u64) {
+    n.sound.regs[reg] = value.to_u8()
+    if reg < 16 {
+        let ch = reg / 4
+        if reg % 4 == 1 && ch < 2 { n.sound.sweep_reload[ch] = true }
+        if reg % 4 == 3 {
+            if (n.sound.enabled & (1 << ch)) != 0 { n.sound.length[ch] = NES_LENGTHS[value >> 3] }
+            n.sound.restart[ch] = true
+            if ch < 2 { n.sound.phase[ch] = 0 }
+        }
+    } else if reg == 16 {
+        if (value & 128) == 0 { n.sound.dmc_irq = false }
+    } else if reg == 17 {
+        n.sound.dmc_level = value & 127
+    } else if reg == 21 {
+        n.sound.enabled = value
+        n.sound.dmc_irq = false
+        for ch in 0..4 { if (value & (1 << ch)) == 0 { n.sound.length[ch] = 0 } }
+        if (value & 16) == 0 { n.sound.dmc_left = 0 } else if n.sound.dmc_left == 0 {
+            dmc_start(mut n.sound)
+            dmc_fill(mut n)
+        }
+    } else if reg == 23 {
+        n.sound.five = (value & 128) != 0
+        if (value & 64) != 0 { n.sound.frame_irq = false }
+        // The sequencer restarts three or four cycles later.
+        let start = n.cycles + (if n.cycles % 2 == 0 { 3 } else { 4 })
+        n.sound.step = 0
+        n.sound.step_at = start + 7457
+        if n.sound.five {
+            quarter_step(mut n.sound)
+            half_step(mut n.sound)
+        }
+        n.sound.due = std.num.min(n.sound.sample_at, std.num.min(n.sound.step_at, n.sound.dmc_at))
+    }
+}
+
+priv fn channel_volume(s: NesSound, ch: u64) -> u64 {
+    if s.length[ch] == 0 { return 0 }
+    let reg = s.regs[ch * 4].to_u64()
+    if (reg & 16) != 0 { reg & 15 } else { s.decay[ch] }
+}
+
+/// Sum of level times duration over `span` cycles.
+priv fn channel_area(mut s: NesSound, ch: u64, span: u64) -> u64 {
+    let period = timer_of(s, ch)
+    let volume: u64 = 0
+    let duty: u64 = 0
+    let moves = true
+    if ch < 2 {
+        volume = channel_volume(s, ch)
+        if period < 8 || sweep_target(s, ch) > 2047 { volume = 0 }
+        if volume == 0 { return 0 }
+        let duties: [u64; 4] = [0x02, 0x06, 0x1e, 0xf9]
+        duty = duties[s.regs[ch * 4].to_u64() >> 6]
+        period = (period + 1) * 2
+    } else if ch == 2 {
+        // Periods below two are above hearing, so hold the level.
+        moves = s.length[2] > 0 && s.linear > 0 && period >= 2
+        period += 1
+    } else {
+        volume = channel_volume(s, 3)
+        period = NOISE_PERIODS[s.regs[14].to_u64() & 15]
+    }
+    let area: u64 = 0
+    let left = span
+    while left > 0 {
+        let level = if ch < 2 { ((duty >> s.phase[ch]) & 1) * volume }
+            else if ch == 2 { if s.phase[2] < 16 { 15 - s.phase[2] } else { s.phase[2] - 16 } }
+            else if (s.noise & 1) == 0 { volume } else { 0 }
+        if !moves { return area + level * left }
+        let part = std.num.min(left, s.wait[ch])
+        area += level * part
+        left -= part
+        s.wait[ch] -= part
+        if s.wait[ch] == 0 {
+            s.wait[ch] = period
+            if ch == 3 {
+                let tap: u64 = if (s.regs[14] & 128) != 0 { 6 } else { 1 }
+                let bit = (s.noise ^ (s.noise >> tap)) & 1
+                s.noise = (s.noise >> 1) | (bit << 14)
+            } else {
+                s.phase[ch] = (s.phase[ch] + 1) % (if ch == 2 { 32 } else { 8 })
+            }
+        }
+    }
+    area
+}
+
+/// Mix with the usual linear approximation, then remove the constant part.
+priv fn nes_sample(mut s: NesSound, now: u64) {
+    let span = now - s.sampled
+    s.sampled = now
+    // 1,789,773 cycles make 32,768 samples.
+    s.sample_at += 54
+    s.sample_part += 20301
+    if s.sample_part >= 32768 {
+        s.sample_part -= 32768
+        s.sample_at += 1
+    }
+    if span == 0 { return }
+    let first = channel_area(mut s, 0, span)
+    let second = channel_area(mut s, 1, span)
+    let triangle = channel_area(mut s, 2, span)
+    let noise = channel_area(mut s, 3, span)
+    let mix = (first + second) * 752 + triangle * 851 + noise * 494 + s.dmc_level * span * 335
+    if first + second + noise > 0 || s.dmc_level > 0 || s.linear > 0 { s.heard = true }
+    let level = (mix * 128 / span).to_i64()
+    s.center += (level - s.center) / 512
+    let out = std.num.clamp((level - s.center) * 3 / 1024, 0 - 32768, 32767).to_i16()
+    if s.pcm.len() < 1200 {
+        s.pcm.push(out)
+        s.pcm.push(out)
+    }
+}
+
+priv fn visit_nes_sound(mut s: NesSound, mut c: Codec) {
+    flag(mut c, mut s.heard)
+    word(mut c, mut s.due)
+    word(mut c, mut s.sample_at)
+    word(mut c, mut s.sample_part)
+    word(mut c, mut s.sampled)
+    bytes(mut c, mut s.regs)
+    word(mut c, mut s.enabled)
+    word_list(mut c, mut s.length)
+    word_list(mut c, mut s.wait)
+    word_list(mut c, mut s.phase)
+    for i in 0..4 { flag(mut c, mut s.restart[i]) }
+    word_list(mut c, mut s.decay)
+    word_list(mut c, mut s.decay_wait)
+    word_list(mut c, mut s.sweep_wait)
+    for i in 0..2 { flag(mut c, mut s.sweep_reload[i]) }
+    word(mut c, mut s.linear)
+    word(mut c, mut s.noise)
+    let center = (s.center + (1 << 40)).to_u64()
+    word(mut c, mut center)
+    if center >= (1 << 41) { c.ok = false } else { s.center = center.to_i64() - (1 << 40) }
+    word(mut c, mut s.step_at)
+    word(mut c, mut s.step)
+    flag(mut c, mut s.five)
+    flag(mut c, mut s.frame_irq)
+    flag(mut c, mut s.dmc_irq)
+    word(mut c, mut s.dmc_at)
+    word(mut c, mut s.dmc_level)
+    word(mut c, mut s.dmc_bits)
+    word(mut c, mut s.dmc_count)
+    flag(mut c, mut s.dmc_silent)
+    word(mut c, mut s.dmc_buffer)
+    flag(mut c, mut s.dmc_full)
+    word(mut c, mut s.dmc_addr)
+    word(mut c, mut s.dmc_left)
+}
+
+priv fn nes_sound_plausible(s: NesSound, now: u64) -> bool {
+    let near = now + 40000
+    let soon = s.sample_at > now && s.step_at > now && s.dmc_at > now && s.due > now
+        && s.sample_at < near && s.step_at < near && s.dmc_at < near && s.sampled <= now && now - s.sampled < 100
+    let waits = s.wait[0] > 0 && s.wait[1] > 0 && s.wait[2] > 0 && s.wait[3] > 0 && all_below(s.wait, 5000)
+    soon && waits && s.sample_part < 32768 && all_below(s.length, 256) && s.phase[0] < 8 && s.phase[1] < 8
+        && all_below(s.phase, 32) && all_below(s.decay, 16) && all_below(s.decay_wait, 16) && all_below(s.sweep_wait, 8)
+        && s.linear < 128 && s.noise < 32768 && s.step < 6 && s.enabled < 256 && s.dmc_level < 128 && s.dmc_bits < 256
+        && s.dmc_count > 0 && s.dmc_count < 9 && s.dmc_buffer < 256 && s.dmc_addr >= 0x8000 && s.dmc_addr < 65536 && s.dmc_left < 4082
+}

@@ -5,8 +5,8 @@
 >
 > — H. P. Lovecraft, [*The Nameless City*](https://www.hplovecraft.com/writings/texts/fiction/nc.aspx)
 
-A Game Boy Advance emulator for macOS written in [Blood](https://github.com/anomalyco/blood).
-Play the built-in paddle game or load an external `.gba` file. No external ROMs or BIOS files are included.
+A Game Boy Advance and NES emulator for macOS written in [Blood](https://github.com/anomalyco/blood).
+Play the built-in paddle game or load an external `.gba` or `.nes` file. No external ROMs or BIOS files are included.
 
 The [cartridge](src/paddle.blood) contains
 original ARM instructions for input, movement, collisions and drawing. The
@@ -40,7 +40,7 @@ controls. The emulator maps the full keypad for other cartridges.
 | L / R | U / I |
 | Start / Select | Return / Shift |
 
-These are the defaults. See [Controls](#controls) to change them or use a gamepad.
+NES cartridges use the same keys without L and R. These are the defaults. See [Controls](#controls) to change them or use a gamepad.
 
 **M** toggles sound, **P** pauses or resumes, **N** advances a single paused frame, **R** resets
 and **Escape** closes the window. Switching away pauses execution and releases
@@ -131,6 +131,19 @@ rejects an unexpected save length. Reset preserves battery memory.
 SDK markers select Flash (64 or 128 KiB) or serial EEPROM (8 KiB backing
 file for both sizes). The fallback is 32 KiB SRAM. Detection and protocol
 support are incomplete. Keep other emulators' saves separate.
+
+## NES cartridges
+
+```sh
+./target/ectoplasm --play "$HOME/Downloads/game.nes"
+./target/ectoplasm --replay game.nes 600:- 4:t 120:- > title.ppm
+```
+
+The console is chosen from the file's iNES header, not its name. NTSC timing
+is always used. Boards 0–4, 7, 9–11, 34, 66 and 71 are supported, and the
+player names the board when it refuses another one. Battery saves, save states,
+fast forward and rewind work as they do for GBA games. `--probe` and
+`--diff-mgba` are for GBA only.
 
 ## Save states
 

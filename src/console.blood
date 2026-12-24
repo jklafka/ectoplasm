@@ -1,0 +1,76 @@
+namespace ectoplasm
+
+/// What the player, save states and rewind need from an emulated machine.
+/// Buttons use the action order in controls.blood: bits 0–9 are the GBA
+/// keypad, and bits 10 and 11 are X and Y.
+priv trait Console {
+    fn power_on(move cart: Vec<u8>) -> Self
+    /// Emulate up to the next finished picture. False means it cannot go on.
+    fn play(mut c: Self, buttons: u64) -> bool
+    fn release_buttons(mut c: Self)
+    /// Visit every field a save state needs, in a fixed order, picture first.
+    fn visit_state(mut c: Self, mut codec: Codec)
+    fn is_plausible(c: Self) -> bool
+    /// Raise this number whenever visit_state changes. Each console has its own range.
+    fn state_version() -> u64
+    fn clock(c: Self) -> u64
+    fn frame_clocks() -> u64
+    /// Bus clocks per second, for pacing.
+    fn clock_rate() -> u64
+    fn width() -> u64
+    fn height() -> u64
+    fn picture(c: Self) -> view Vec<u16>
+    fn sound(c: Self) -> view Vec<i16>
+    /// Whether the game has produced any sound yet.
+    fn heard(c: Self) -> bool
+    fn battery(c: Self) -> view Vec<u8>
+    fn set_battery(mut c: Self, move data: Vec<u8>)
+    fn is_dirty(c: Self) -> bool
+    fn set_dirty(mut c: Self, dirty: bool)
+    /// Describe why the game stopped.
+    fn explain(c: Self) -> str
+}
+
+impl Console for Machine {
+    fn power_on(move cart: Vec<u8>) -> Machine { boot(move cart) }
+    fn play(mut c: Machine, buttons: u64) -> bool { next_frame(mut c, buttons) }
+    fn release_buttons(mut c: Machine) { keypad(mut c, 0) }
+    fn visit_state(mut c: Machine, mut codec: Codec) { visit(mut c, mut codec) }
+    fn is_plausible(c: Machine) -> bool { plausible(c) }
+    fn state_version() -> u64 { 2 }
+    fn clock(c: Machine) -> u64 { c.ticks }
+    fn frame_clocks() -> u64 { FRAME_TICKS }
+    fn clock_rate() -> u64 { 16777216 }
+    fn width() -> u64 { 240 }
+    fn height() -> u64 { 160 }
+    fn picture(c: Machine) -> view Vec<u16> { c.screen }
+    fn sound(c: Machine) -> view Vec<i16> { c.sound.pcm }
+    fn heard(c: Machine) -> bool { c.sound.peak > 0 }
+    fn battery(c: Machine) -> view Vec<u8> { c.save_data }
+    fn set_battery(mut c: Machine, move data: Vec<u8>) { c.save_data = data }
+    fn is_dirty(c: Machine) -> bool { c.dirty }
+    fn set_dirty(mut c: Machine, dirty: bool) { c.dirty = dirty }
+    fn explain(c: Machine) -> str {
+        "${report_text(c)}\nInvalid fetch or unsupported instruction at PC ${c.r[15]}"
+    }
+}
+
+/// Five bits per channel, red lowest, to eight bits.
+priv fn paint(pixels: Vec<u16>, mut out: Vec<u8>, alpha: bool) {
+    for pixel in pixels {
+        let color = pixel.to_u64()
+        for i in 0..3 {
+            let c = (color >> (i * 5)) & 31
+            out.push(((c << 3) | (c >> 2)).to_u8())
+        }
+        if alpha { out.push(255) }
+    }
+}
+
+priv fn ppm(pixels: Vec<u16>, width: u64) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(pixels.len() * 3 + 20)
+    let header = "P6\n$width ${pixels.len() / width}\n255\n"
+    for i in 0..header.len() { out.push(header.byte(i)) }
+    paint(pixels, mut out, false)
+    out
+}

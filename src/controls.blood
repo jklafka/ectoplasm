@@ -1,7 +1,7 @@
 namespace ectoplasm
 
 // Actions 0–9 follow the GBA keypad register. The rest are player commands.
-priv const ACTION_COUNT: u64 = 24
+priv const ACTION_COUNT: u64 = 26
 priv const MUTE: u64 = 1024
 priv const PAUSE: u64 = 2048
 priv const STEP: u64 = 4096
@@ -26,7 +26,7 @@ priv const NAMED: u64 = 128
 priv const PAD: u64 = 192
 
 priv fn action_names() -> Vec<str> {
-    "a b select start right left up down r l mute pause step reset quit save_state load_state undo_load previous_slot next_slot fast_forward fast_forward_lock fast_forward_speed rewind".split(" ")
+    "a b select start right left up down r l mute pause step reset quit save_state load_state undo_load previous_slot next_slot fast_forward fast_forward_lock fast_forward_speed rewind x y".split(" ")
 }
 
 priv fn named_keys() -> Vec<str> {
@@ -37,8 +37,8 @@ priv fn pad_buttons() -> Vec<str> {
     "pad.a pad.b pad.x pad.y pad.l1 pad.r1 pad.l2 pad.r2 pad.l3 pad.r3 pad.menu pad.options pad.up pad.down pad.left pad.right".split(" ")
 }
 
-priv const WASD: str = "a = j pad.a\nb = k pad.b\nselect = shift pad.options\nstart = return pad.menu\nright = d pad.right\nleft = a pad.left\nup = w pad.up\ndown = s pad.down\nr = i pad.r1\nl = u pad.l1\nmute = m\npause = p\nstep = n\nreset = r\nquit = escape\nsave_state = t\nload_state = g\nundo_load = b\nprevious_slot = [\nnext_slot = ]\nfast_forward = tab\nfast_forward_lock = f\nfast_forward_speed = v\nrewind = `\n"
-priv const ARROWS: str = "a = x\nb = z\nselect = backspace\nstart = return\nright = right\nleft = left\nup = up\ndown = down\nr = s\nl = a\n"
+priv const WASD: str = "a = j pad.a\nb = k pad.b\nselect = shift pad.options\nstart = return pad.menu\nright = d pad.right\nleft = a pad.left\nup = w pad.up\ndown = s pad.down\nr = i pad.r1\nl = u pad.l1\nmute = m\npause = p\nstep = n\nreset = r\nquit = escape\nsave_state = t\nload_state = g\nundo_load = b\nprevious_slot = [\nnext_slot = ]\nfast_forward = tab\nfast_forward_lock = f\nfast_forward_speed = v\nrewind = `\nx = h pad.x\ny = l pad.y\n"
+priv const ARROWS: str = "a = x\nb = z\nselect = backspace\nstart = return\nright = right\nleft = left\nup = up\ndown = down\nr = s\nl = a\nx = d\ny = c\n"
 
 priv struct BadControls {
     priv line: u64
@@ -142,6 +142,14 @@ priv fn load_controls(text: str, controller: str) -> Vec<u64> fails { BadControl
     apply_controls(mut map, WASD, "")?
     apply_controls(mut map, text, controller)?
     let names = action_names()
+    // X and Y came later than the other actions. Their default keys give way,
+    // so that controls files written earlier keep working.
+    for action in 24..26 {
+        if sets_action(text, names[action]) { continue }
+        for other in 0..24 {
+            for i in 0..4 { map[action * 4 + i] = map[action * 4 + i] & (std.u64.MAX ^ map[other * 4 + i]) }
+        }
+    }
     for a in 0..ACTION_COUNT {
         for b in a + 1..ACTION_COUNT {
             for i in 0..4 {
@@ -157,6 +165,14 @@ priv fn load_controls(text: str, controller: str) -> Vec<u64> fails { BadControl
         }
     }
     map
+}
+
+priv fn sets_action(text: str, name: str) -> bool {
+    for line in text.lines() {
+        let at = line.find("=") ?? 0
+        if at > 0 && line[0..at].trim() == name { return true }
+    }
+    false
 }
 
 /// Check every section up front, so a mistake is reported before a

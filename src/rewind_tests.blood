@@ -51,7 +51,7 @@ test "rewind history stays within its limit and drops the oldest" {
         last = m.ticks
         steps += 1
     }
-    assert steps > 1 && m.ticks > REWIND_GAP
+    assert steps > 1 && m.ticks > REWIND_FRAMES * FRAME_TICKS
     let off = new_rewind(0)
     remember(mut off, mut m)
     assert !step_back(mut off, mut m)

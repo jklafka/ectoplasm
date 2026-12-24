@@ -24,7 +24,7 @@ priv fn notify(mut s: Slots, text: str) {
     s.frames_left = 150
 }
 
-priv fn state_command(mut m: Machine, mut s: Slots, edge: u64) needs { std.sys.Fs } {
+priv fn state_command<C: Console>(mut m: C, mut s: Slots, edge: u64) needs { std.sys.Fs } {
     if s.frames_left > 0 {
         s.frames_left -= 1
         if s.frames_left == 0 { s.notice = "" }
@@ -70,21 +70,22 @@ priv fn write_file(path: str, data: Vec<u8>) -> bool needs { std.sys.Fs } {
 
 /// A state replaces battery memory as well. Copy progress the game saved
 /// itself before the player writes the older memory over it.
-priv fn load_slot(mut m: Machine, mut s: Slots) -> str needs { std.sys.Fs } {
+priv fn load_slot<C: Console>(mut m: C, mut s: Slots) -> str needs { std.sys.Fs } {
     let path = slot_path(s, s.slot)
     let found = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => return "Could not read slot ${s.slot}" }
     if !found { return "Slot ${s.slot} is empty" }
     let file = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return "Could not read slot ${s.slot}" }
     let undo = freeze(mut m)
-    let battery = m.save_data.clone()
+    let battery = m.battery().to_owned()
     let problem = load_state(mut m, s.rom, file)
     if !problem.is_empty() { return "Slot ${s.slot} is $problem" }
-    if s.played && m.save_data != battery {
+    let changed = m.battery() != battery
+    if s.played && changed {
         let save_path = "${s.rom_path}.blood.sav"
         let exists = std.sys.Fs.exists(save_path) ?? true
         if exists && !write_file("$save_path.bak", battery) {
             thaw(mut m, move undo, 0)
-            m.dirty = false
+            m.set_dirty(false)
             return "Not loaded, the battery save could not be backed up"
         }
         s.played = false
@@ -95,8 +96,8 @@ priv fn load_slot(mut m: Machine, mut s: Slots) -> str needs { std.sys.Fs } {
 
 /// Keep the previous automatic state, since a short session would otherwise
 /// replace the end of a long one.
-priv fn auto_save(mut m: Machine, s: Slots) -> bool needs { std.sys.Fs } {
-    if s.rom_path.is_empty() || m.ticks == 0 { return true }
+priv fn auto_save<C: Console>(mut m: C, s: Slots) -> bool needs { std.sys.Fs } {
+    if s.rom_path.is_empty() || m.clock() == 0 { return true }
     let path = slot_path(s, 0)
     let data = save_state(mut m, s.rom)
     try {
