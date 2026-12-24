@@ -24,7 +24,17 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std
             return 2
         }
         let .Some(config) = read_controls()? else { return 2 }
-        provide { Window } { return player(cart, if args.len() == 2 { "${args[1]}.blood.sav" } else { "" }, config)? }
+        provide { Window } { return player(cart, if args.len() == 2 { args[1] } else { "" }, config)? }
+    }
+    if args.len() == 2 && args[0] == "--state-image" {
+        let .Some(picture) = state_picture(std.sys.Fs.read(args[1])?) else {
+            std.sys.Stdio.eprintln("Expected a save state from this version of Ectoplasm.")
+            return 2
+        }
+        let m = boot([])
+        m.screen = picture
+        std.sys.Stdio.write_out(frame(m))?
+        return 0
     }
     if args.len() == 1 && args[0] == "--controls" {
         let .Some(config) = read_controls()? else { return 2 }
@@ -37,7 +47,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std
         return 0
     }
     if args.len() > 2 || (args.len() > 0 && args[0].starts_with("-")) {
-        std.sys.Stdio.eprintln("usage: ectoplasm --diff-mgba LIB ROM FRAMES:KEYS... | ectoplasm [--probe] [ROM [ticks]] | ectoplasm --replay ROM FRAMES:KEYS... > frame.ppm  |  ectoplasm --play [ROM]  |  ectoplasm --controls  |  ectoplasm --demo-rom or --paddle-rom > ROM")
+        std.sys.Stdio.eprintln("usage: ectoplasm --diff-mgba LIB ROM FRAMES:KEYS... | ectoplasm [--probe] [ROM [ticks]] | ectoplasm --replay ROM FRAMES:KEYS... > frame.ppm  |  ectoplasm --play [ROM]  |  ectoplasm --controls  |  ectoplasm --state-image STATE > frame.ppm  |  ectoplasm --demo-rom or --paddle-rom > ROM")
         return 2
     }
     let budget: u64 = if args.len() == 2 { std.num.parse_u64(args[1]) ?? 0 } else { 4000000 }

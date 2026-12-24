@@ -1,0 +1,167 @@
+namespace ectoplasm
+
+priv const TEST_ROM: [u8; 32] = [7; 32]
+
+priv fn same(a: Vec<u8>, b: Vec<u8>) -> bool { a == b }
+
+test "a loaded state replays 600 frames with identical hardware, picture and sound" {
+    let m = boot(paddle())
+    for i in 0..90 { assert next_frame(mut m, if i % 7 == 0 { 33 } else { 16 }) }
+    let file = save_state(mut m, TEST_ROM)
+    let first = Vec.new<u64>()
+    for i in 0..600 {
+        assert next_frame(mut m, if i % 50 < 25 { 33 } else { 17 })
+        let state = freeze(mut m)
+        first.push(std.hash.xxh64(state.view_of(), m.sound.pcm.len()))
+    }
+    assert load_state(mut m, TEST_ROM, file) == ""
+    let other = boot(paddle())
+    assert load_state(mut other, TEST_ROM, file) == ""
+    for i in 0..600 {
+        let keys: u64 = if i % 50 < 25 { 33 } else { 17 }
+        assert next_frame(mut m, keys)
+        assert next_frame(mut other, keys)
+        let state = freeze(mut m)
+        assert std.hash.xxh64(state.view_of(), m.sound.pcm.len()) == first[i]
+        assert m.sound.pcm == other.sound.pcm
+    }
+    let a = freeze(mut m)
+    let b = freeze(mut other)
+    assert same(a, b)
+}
+
+test "every hardware field survives a round trip" {
+    let m = boot([1, 2, 3, 4])
+    for i in 0..16 { m.r[i] = 100 + i }
+    m.irq_waits = [5, 0, 9]
+    m.flash_step = 3
+    m.flash_id = true
+    m.eeprom_block = 80
+    m.wait_mask = 77
+    m.bios_bus = 1234
+    m.dma_src = [1, 2, 3, 4]
+    m.dma_dst = [5, 6, 7, 8]
+    m.timers = [9, 10, 11, 12]
+    m.reload = [13, 14, 15, 16]
+    m.elapsed = [17, 18, 19, 20]
+    m.control = 0x12
+    m.saved = [1, 2, 3, 4, 5, 6]
+    m.fiq = [1, 2, 3, 4, 5]
+    m.sp = [6, 5, 4, 3, 2, 1]
+    m.lr = [7, 8, 9, 10, 11, 12]
+    m.ticks = 4000
+    m.busy = 21
+    m.nonseq = false
+    m.timer_clock = 3999
+    m.timer_due = 5000
+    m.irq_check = true
+    m.halted = true
+    m.thumb = true
+    m.negative = true
+    m.zero = true
+    m.carry = true
+    m.overflow = true
+    m.save_data[31] = 4
+    m.screen[7] = 0x1234
+    m.drawing[8] = 0x4321
+    m.sound.fifo[9] = 200
+    m.sound.head = [30, 31]
+    m.sound.count = [32, 1]
+    m.sound.held = [0 - 128, 127]
+    m.sound.frames = 6
+    m.sound.peak = 7
+    let file = save_state(mut m, TEST_ROM)
+    let n = boot([1, 2, 3, 4])
+    assert load_state(mut n, TEST_ROM, file) == ""
+    assert n.r[3] == 103 && n.irq_waits == [5, 0, 9] && n.sp[0] == 6 && n.lr[5] == 12 && n.fiq[4] == 5
+    assert n.flash_id && n.halted && n.thumb && n.negative && n.zero && n.carry && n.overflow && n.irq_check && !n.nonseq
+    assert n.sound.held[0] == 0 - 128 && n.sound.held[1] == 127 && n.sound.head[1] == 31 && n.sound.fifo[9] == 200
+    assert n.timer_due == 5000 && n.elapsed[3] == 20 && n.save_data[31] == 4 && n.dirty
+    let again = save_state(mut n, TEST_ROM)
+    assert same(file, again)
+    let picture = state_picture(file) ?? []
+    assert picture.len() == 38400 && picture[7] == 0x1234
+}
+
+test "rejected states leave the running game unchanged" {
+    let m = boot(paddle())
+    assert next_frame(mut m, 1)
+    let good = save_state(mut m, TEST_ROM)
+    assert next_frame(mut m, 0)
+    let before = freeze(mut m)
+    let other: [u8; 32] = [8; 32]
+    assert load_state(mut m, other, good) == "made with another ROM"
+    assert load_state(mut m, TEST_ROM, []) == "not a save state"
+    assert load_state(mut m, TEST_ROM, good.slice(0, good.len() - 1)) == "damaged"
+    let flipped = good.clone()
+    flipped[90000] = flipped[90000] ^ 1
+    assert load_state(mut m, TEST_ROM, flipped) == "damaged"
+    let newer = good.clone()
+    newer[8] = 2
+    assert load_state(mut m, TEST_ROM, newer) == "made by another version"
+    // A valid checksum must not hide missing fields or impossible values.
+    let short = good.slice(0, good.len() - 16)
+    let sum = std.hash.xxh64(short.view_of(), 0)
+    put_word(mut short, sum)
+    assert load_state(mut m, TEST_ROM, short) == "damaged"
+    let odd = good.slice(0, good.len() - 8)
+    odd[STATE_HEADER + 153600 + 7] = 1
+    sum = std.hash.xxh64(odd.view_of(), 0)
+    put_word(mut odd, sum)
+    assert load_state(mut m, TEST_ROM, odd) == "damaged"
+    let after = freeze(mut m)
+    assert same(before, after) && !m.dirty
+}
+
+test "slots save, load, undo and back up the battery save" {
+    provide { std.sys.MemFs } {
+        let cart = paddle()
+        let m = boot(cart.clone())
+        let s = new_slots("game.gba", cart)
+        assert next_frame(mut m, 1)
+        m.save_data[0] = 1
+        m.dirty = true
+        flush_save_data(mut m, "game.gba.blood.sav")?
+        state_command(mut m, mut s, LOAD_STATE)
+        assert s.notice == "Slot 1 is empty"
+        state_command(mut m, mut s, SAVE_STATE)
+        assert s.notice == "Saved slot 1"
+        let saved = freeze(mut m)
+
+        assert next_frame(mut m, 0)
+        m.save_data[0] = 2
+        m.dirty = true
+        flush_save_data(mut m, "game.gba.blood.sav")?
+        let later = freeze(mut m)
+        state_command(mut m, mut s, LOAD_STATE)
+        assert s.notice == "Loaded slot 1"
+        let now = freeze(mut m)
+        assert same(now, saved)
+        flush_save_data(mut m, "game.gba.blood.sav")?
+        assert std.sys.Fs.read("game.gba.blood.sav")?[0] == 1
+        assert std.sys.Fs.read("game.gba.blood.sav.bak")?[0] == 2
+
+        // Loading again must not replace that backup with the loaded save.
+        m.save_data[0] = 3
+        state_command(mut m, mut s, LOAD_STATE)
+        assert std.sys.Fs.read("game.gba.blood.sav.bak")?[0] == 2
+        s.undo = later.clone()
+        state_command(mut m, mut s, UNDO_LOAD)
+        let undone = freeze(mut m)
+        assert same(undone, later) && m.dirty
+        state_command(mut m, mut s, UNDO_LOAD)
+        let redone = freeze(mut m)
+        assert same(redone, saved)
+
+        state_command(mut m, mut s, PREVIOUS_SLOT)
+        assert s.slot == 0 && s.notice == "Slot 0, automatic, empty"
+        state_command(mut m, mut s, SAVE_STATE)
+        assert !std.sys.Fs.exists("game.gba.blood.state0")?
+        assert auto_save(mut m, s) && auto_save(mut m, s)
+        assert std.sys.Fs.exists("game.gba.blood.state0.bak")?
+        state_command(mut m, mut s, PREVIOUS_SLOT)
+        assert s.slot == 9
+        for _ in 0..150 { state_command(mut m, mut s, 0) }
+        assert s.notice == ""
+    }
+}

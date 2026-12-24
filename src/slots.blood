@@ -1,0 +1,106 @@
+namespace ectoplasm
+
+/// Slot 0 belongs to the automatic save. The player uses 1 to 9.
+priv struct Slots {
+    priv rom_path: str
+    priv rom: [u8; 32]
+    priv slot: u64
+    priv undo: Vec<u8>
+    /// The game has written battery memory since the last loaded state.
+    priv played: bool
+    priv notice: str
+    priv frames_left: u64
+}
+
+priv fn new_slots(rom_path: str, cart: Vec<u8>) -> Slots {
+    Slots { rom_path: rom_path.clone(), rom: std.crypto.sha256(cart.view_of()), slot: 1, undo: [],
+        played: true, notice: "", frames_left: 0 }
+}
+
+priv fn slot_path(s: Slots, slot: u64) -> str { "${s.rom_path}.blood.state$slot" }
+
+priv fn notify(mut s: Slots, text: str) {
+    s.notice = text.clone()
+    s.frames_left = 150
+}
+
+priv fn state_command(mut m: Machine, mut s: Slots, edge: u64) needs { std.sys.Fs } {
+    if s.frames_left > 0 {
+        s.frames_left -= 1
+        if s.frames_left == 0 { s.notice = "" }
+    }
+    if (edge & (SAVE_STATE | LOAD_STATE | UNDO_LOAD | PREVIOUS_SLOT | NEXT_SLOT)) == 0 { return }
+    if s.rom_path.is_empty() {
+        notify(mut s, "Save states need a ROM file")
+        return
+    }
+    if (edge & (PREVIOUS_SLOT | NEXT_SLOT)) != 0 {
+        s.slot = (s.slot + (if (edge & NEXT_SLOT) != 0 { 1 } else { 9 })) % 10
+        let used = std.sys.Fs.exists(slot_path(s, s.slot)) ?? false
+        let name = if s.slot == 0 { "Slot 0, automatic" } else { "Slot ${s.slot}" }
+        notify(mut s, if used { name } else { "$name, empty" })
+    } else if (edge & SAVE_STATE) != 0 {
+        if s.slot == 0 {
+            notify(mut s, "Slot 0 is kept for the automatic save")
+            return
+        }
+        let data = save_state(mut m, s.rom)
+        let saved = write_file(slot_path(s, s.slot), data)
+        notify(mut s, if saved { "Saved slot ${s.slot}" } else { "Could not write slot ${s.slot}" })
+    } else if (edge & LOAD_STATE) != 0 {
+        let message = load_slot(mut m, mut s)
+        notify(mut s, message)
+    } else {
+        if s.undo.is_empty() {
+            notify(mut s, "No load to undo")
+            return
+        }
+        // Keep the abandoned state too, so a second undo returns to it.
+        let current = freeze(mut m)
+        let previous = std.mem.replace(mut s.undo, move current)
+        thaw(mut m, move previous, 0)
+        notify(mut s, "Undid load")
+    }
+}
+
+priv fn write_file(path: str, data: Vec<u8>) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.write_atomic(path, data.view_of()) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+/// A state replaces battery memory as well. Copy progress the game saved
+/// itself before the player writes the older memory over it.
+priv fn load_slot(mut m: Machine, mut s: Slots) -> str needs { std.sys.Fs } {
+    let path = slot_path(s, s.slot)
+    let found = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => return "Could not read slot ${s.slot}" }
+    if !found { return "Slot ${s.slot} is empty" }
+    let file = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return "Could not read slot ${s.slot}" }
+    let undo = freeze(mut m)
+    let battery = m.save_data.clone()
+    let problem = load_state(mut m, s.rom, file)
+    if !problem.is_empty() { return "Slot ${s.slot} is $problem" }
+    if s.played && m.save_data != battery {
+        let save_path = "${s.rom_path}.blood.sav"
+        let exists = std.sys.Fs.exists(save_path) ?? true
+        if exists && !write_file("$save_path.bak", battery) {
+            thaw(mut m, move undo, 0)
+            m.dirty = false
+            return "Not loaded, the battery save could not be backed up"
+        }
+        s.played = false
+    }
+    s.undo = undo
+    "Loaded slot ${s.slot}"
+}
+
+/// Keep the previous automatic state, since a short session would otherwise
+/// replace the end of a long one.
+priv fn auto_save(mut m: Machine, s: Slots) -> bool needs { std.sys.Fs } {
+    if s.rom_path.is_empty() || m.ticks == 0 { return true }
+    let path = slot_path(s, 0)
+    let data = save_state(mut m, s.rom)
+    try {
+        if std.sys.Fs.exists(path)? { std.sys.Fs.rename(path, "$path.bak")? }
+    } catch { std.sys.IoError { .. } => return false }
+    write_file(path, data)
+}

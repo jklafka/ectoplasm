@@ -1,0 +1,213 @@
+namespace ectoplasm
+
+// File layout: magic, version, ROM SHA-256, hardware state, checksum.
+// The picture comes first in the hardware state, at a fixed offset.
+priv const STATE_MAGIC: u64 = 0x5453504f54434500 // "\0ECTOPST" in the file
+priv const STATE_VERSION: u64 = 1
+priv const STATE_HEADER: u64 = 48
+
+/// One cursor both writes and reads, so each field is listed only once.
+/// Raise STATE_VERSION whenever the fields visited by `visit` change.
+priv struct Codec {
+    priv data: Vec<u8>
+    priv pos: u64
+    priv loading: bool
+    priv ok: bool
+}
+
+priv fn put_word(mut data: Vec<u8>, value: u64) {
+    for i in 0..8 { data.push(((value >> (8 * i)) & 255).to_u8()) }
+}
+
+priv fn get_word(data: Vec<u8>, pos: u64) -> u64 {
+    let value: u64 = 0
+    for i in 0..8 { value = value | (data[pos + i].to_u64() << (8 * i)) }
+    value
+}
+
+priv fn word(mut c: Codec, mut value: u64) {
+    if !c.loading {
+        put_word(mut c.data, value)
+    } else if c.pos + 8 > c.data.len() {
+        c.ok = false
+    } else {
+        value = get_word(c.data, c.pos)
+        c.pos += 8
+    }
+}
+
+priv fn flag(mut c: Codec, mut value: bool) {
+    let number: u64 = if value { 1 } else { 0 }
+    word(mut c, mut number)
+    if number > 1 { c.ok = false }
+    value = number == 1
+}
+
+priv fn word_list(mut c: Codec, mut values: [u64]) {
+    for value in mut values { word(mut c, mut value) }
+}
+
+priv fn bytes(mut c: Codec, mut values: Vec<u8>) {
+    if !c.loading {
+        for i in 0..values.len() { c.data.push(values[i]) }
+    } else if c.pos + values.len() > c.data.len() {
+        c.ok = false
+    } else {
+        for i in 0..values.len() { values[i] = c.data[c.pos + i] }
+        c.pos += values.len()
+    }
+}
+
+priv fn pixels(mut c: Codec, mut values: Vec<u16>) {
+    if !c.loading {
+        for i in 0..values.len() {
+            let value = values[i].to_u64()
+            c.data.push((value & 255).to_u8())
+            c.data.push((value >> 8).to_u8())
+        }
+    } else if c.pos + 2 * values.len() > c.data.len() {
+        c.ok = false
+    } else {
+        for i in 0..values.len() {
+            let at = c.pos + 2 * i
+            values[i] = (c.data[at].to_u64() | (c.data[at + 1].to_u64() << 8)).to_u16()
+        }
+        c.pos += 2 * values.len()
+    }
+}
+
+/// Everything except the cartridge, the host's dirty flag, the instruction
+/// trace, and buffers refilled within each frame.
+priv fn visit(mut m: Machine, mut c: Codec) {
+    pixels(mut c, mut m.screen)
+    pixels(mut c, mut m.drawing)
+    word_list(mut c, mut m.r)
+    bytes(mut c, mut m.ram)
+    bytes(mut c, mut m.save_data)
+    word(mut c, mut m.flash_step)
+    word(mut c, mut m.flash_bank)
+    flag(mut c, mut m.flash_id)
+    word(mut c, mut m.eeprom_block)
+    word(mut c, mut m.wait_mask)
+    let depth = m.irq_waits.len()
+    word(mut c, mut depth)
+    if c.loading {
+        m.irq_waits.clear()
+        if depth > (c.data.len() - c.pos) / 8 { c.ok = false } else {
+            for _ in 0..depth { m.irq_waits.push(0) }
+        }
+    }
+    word_list(mut c, mut m.irq_waits)
+    word(mut c, mut m.bios_bus)
+    word_list(mut c, mut m.dma_src)
+    word_list(mut c, mut m.dma_dst)
+    word_list(mut c, mut m.timers)
+    word_list(mut c, mut m.reload)
+    word_list(mut c, mut m.elapsed)
+    word(mut c, mut m.control)
+    word_list(mut c, mut m.saved)
+    word_list(mut c, mut m.fiq)
+    word_list(mut c, mut m.sp)
+    word_list(mut c, mut m.lr)
+    word(mut c, mut m.ticks)
+    word(mut c, mut m.busy)
+    flag(mut c, mut m.nonseq)
+    word(mut c, mut m.timer_clock)
+    word(mut c, mut m.timer_due)
+    flag(mut c, mut m.irq_check)
+    flag(mut c, mut m.halted)
+    flag(mut c, mut m.thumb)
+    flag(mut c, mut m.negative)
+    flag(mut c, mut m.zero)
+    flag(mut c, mut m.carry)
+    flag(mut c, mut m.overflow)
+    bytes(mut c, mut m.sound.fifo)
+    word_list(mut c, mut m.sound.head)
+    word_list(mut c, mut m.sound.count)
+    for ch in 0..2 {
+        let level = (m.sound.held[ch] + 128).to_u64()
+        word(mut c, mut level)
+        if level > 255 { c.ok = false } else { m.sound.held[ch] = level.to_i64() - 128 }
+    }
+    word(mut c, mut m.sound.frames)
+    word(mut c, mut m.sound.peak)
+}
+
+priv fn all_below(values: [u64], limit: u64) -> bool {
+    for i in 0..values.len() {
+        if values[i] >= limit { return false }
+    }
+    true
+}
+
+/// Values that running code can never produce would stop the emulator later.
+priv fn plausible(m: Machine) -> bool {
+    let limit = MASK + 1
+    let small = all_below(m.r, limit) && all_below(m.dma_src, limit) && all_below(m.dma_dst, limit)
+        && all_below(m.saved, limit) && all_below(m.fiq, limit) && all_below(m.sp, limit) && all_below(m.lr, limit)
+        && all_below(m.timers, 65536) && all_below(m.reload, 65536) && all_below(m.elapsed, 1024)
+        && all_below(m.sound.head, 32) && all_below(m.sound.count, 33)
+    let bank_ok = m.flash_bank == 0 || (m.flash_bank == 65536 && m.save_data.len() == 131072)
+    small && bank_ok && m.flash_step < 8 && m.eeprom_block <= 8184 && m.bios_bus < limit && m.control < limit
+        && m.ticks < (1 << 60) && m.busy < (1 << 40) && m.timer_clock <= m.ticks && m.timer_due > m.ticks
+        && m.sound.frames < (1 << 60)
+}
+
+/// Hardware state alone, for snapshots that never leave this process.
+priv fn freeze(mut m: Machine) -> Vec<u8> {
+    let c = Codec { data: Vec.with_capacity<u8>(700000), pos: 0, loading: false, ok: true }
+    visit(mut m, mut c)
+    std.mem.take(mut c.data)
+}
+
+/// Returns false on malformed data and may leave a partly changed machine.
+priv fn thaw(mut m: Machine, move data: Vec<u8>, start: u64) -> bool {
+    let before = m.save_data.clone()
+    let c = Codec { data: data, pos: start, loading: true, ok: true }
+    visit(mut m, mut c)
+    if m.save_data != before { m.dirty = true }
+    c.ok && c.pos == c.data.len() && plausible(m)
+}
+
+priv fn save_state(mut m: Machine, rom: [u8; 32]) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(700000)
+    put_word(mut out, STATE_MAGIC)
+    put_word(mut out, STATE_VERSION)
+    for i in 0..32 { out.push(rom[i]) }
+    let body = freeze(mut m)
+    for i in 0..body.len() { out.push(body[i]) }
+    let sum = std.hash.xxh64(out.view_of(), 0)
+    put_word(mut out, sum)
+    out
+}
+
+/// An empty result means the state was loaded. Otherwise it says why not,
+/// and the running game is unchanged.
+priv fn load_state(mut m: Machine, rom: [u8; 32], file: Vec<u8>) -> str {
+    if file.len() < STATE_HEADER + 8 || get_word(file, 0) != STATE_MAGIC { return "not a save state" }
+    if get_word(file, 8) != STATE_VERSION { return "made by another version" }
+    for i in 0..32 {
+        if file[16 + i] != rom[i] { return "made with another ROM" }
+    }
+    let end = file.len() - 8
+    let body = file.slice(0, end)
+    if std.hash.xxh64(body.view_of(), 0) != get_word(file, end) { return "damaged" }
+    let dirty = m.dirty
+    let before = freeze(mut m)
+    if thaw(mut m, move body, STATE_HEADER) { return "" }
+    thaw(mut m, move before, 0)
+    m.dirty = dirty
+    "damaged"
+}
+
+/// The saved picture, without needing the cartridge.
+priv fn state_picture(file: Vec<u8>) -> Option<Vec<u16>> {
+    if file.len() < STATE_HEADER + 76800 || get_word(file, 0) != STATE_MAGIC { return .None }
+    if get_word(file, 8) != STATE_VERSION { return .None }
+    let out = Vec.with_capacity<u16>(38400)
+    for i in 0..38400 {
+        let at = STATE_HEADER + 2 * i
+        out.push((file[at].to_u64() | (file[at + 1].to_u64() << 8)).to_u16())
+    }
+    .Some(out)
+}

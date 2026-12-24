@@ -1,13 +1,19 @@
 namespace ectoplasm
 
 // Actions 0–9 follow the GBA keypad register. The rest are player commands.
-priv const ACTION_COUNT: u64 = 15
+priv const ACTION_COUNT: u64 = 20
 priv const MUTE: u64 = 1024
 priv const PAUSE: u64 = 2048
 priv const STEP: u64 = 4096
 priv const RESET: u64 = 8192
 priv const QUIT: u64 = 16384
-priv const UNFOCUSED: u64 = 32768
+priv const SAVE_STATE: u64 = 32768
+priv const LOAD_STATE: u64 = 65536
+priv const UNDO_LOAD: u64 = 131072
+priv const PREVIOUS_SLOT: u64 = 262144
+priv const NEXT_SLOT: u64 = 524288
+// Not an action. The player reports it while another window has the keyboard.
+priv const UNFOCUSED: u64 = 1 << 63
 
 // Host inputs share one 256-bit space. Printable keys use their unshifted
 // ASCII code. Named keys start at 128 and gamepad buttons at 192. The same
@@ -16,7 +22,7 @@ priv const NAMED: u64 = 128
 priv const PAD: u64 = 192
 
 priv fn action_names() -> Vec<str> {
-    "a b select start right left up down r l mute pause step reset quit".split(" ")
+    "a b select start right left up down r l mute pause step reset quit save_state load_state undo_load previous_slot next_slot".split(" ")
 }
 
 priv fn named_keys() -> Vec<str> {
@@ -27,7 +33,7 @@ priv fn pad_buttons() -> Vec<str> {
     "pad.a pad.b pad.x pad.y pad.l1 pad.r1 pad.l2 pad.r2 pad.l3 pad.r3 pad.menu pad.options pad.up pad.down pad.left pad.right".split(" ")
 }
 
-priv const WASD: str = "a = j pad.a\nb = k pad.b\nselect = shift pad.options\nstart = return pad.menu\nright = d pad.right\nleft = a pad.left\nup = w pad.up\ndown = s pad.down\nr = i pad.r1\nl = u pad.l1\nmute = m\npause = p\nstep = n\nreset = r\nquit = escape\n"
+priv const WASD: str = "a = j pad.a\nb = k pad.b\nselect = shift pad.options\nstart = return pad.menu\nright = d pad.right\nleft = a pad.left\nup = w pad.up\ndown = s pad.down\nr = i pad.r1\nl = u pad.l1\nmute = m\npause = p\nstep = n\nreset = r\nquit = escape\nsave_state = t\nload_state = g\nundo_load = b\nprevious_slot = [\nnext_slot = ]\n"
 priv const ARROWS: str = "a = x\nb = z\nselect = backspace\nstart = return\nright = right\nleft = left\nup = up\ndown = down\nr = s\nl = a\n"
 
 priv struct BadControls {
@@ -198,7 +204,18 @@ priv fn controls_text(map: Vec<u64>) -> str {
     out
 }
 
-priv fn title(map: Vec<u64>, paused: bool) -> str {
-    if paused { return "Ectoplasm  •  Paused    |    ${binding(map, 11, PAD)} resume    ${binding(map, 12, PAD)} step    ${binding(map, 13, PAD)} reset" }
-    "Ectoplasm    |    A ${binding(map, 0, PAD)}    B ${binding(map, 1, PAD)}    ${binding(map, 10, PAD)} mute    ${binding(map, 11, PAD)} pause    ${binding(map, 13, PAD)} reset    ${binding(map, 14, PAD)} quit"
+priv fn title(map: Vec<u64>, paused: bool, notice: str) -> str {
+    let out = if paused { "Ectoplasm  •  Paused" } else { "Ectoplasm" }
+    if !notice.is_empty() {
+        out.push("    |    $notice")
+        return out
+    }
+    out.push("    |")
+    let names = action_names()
+    let first: u64 = if paused { 11 } else { 0 }
+    for i in first..17 {
+        let show = i < 2 || (i > 9 && i != 12 && i != 14) || (paused && i == 12)
+        if show { out.push("    ${names[i].replace("_", " ")} ${binding(map, i, PAD)}") }
+    }
+    out
 }
