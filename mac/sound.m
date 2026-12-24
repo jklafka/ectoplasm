@@ -5,17 +5,27 @@
 #include <stdint.h>
 #include <string.h>
 
-enum { capacity = 8192, chunk = 1024 };
+enum { capacity = 8192, chunk = 1024, most = 5120 };
 static AudioQueueRef queue;
 static int16_t ring[capacity];
 static _Atomic uint64_t produced, consumed;
 static bool started;
+
+// Samples waiting beyond those already handed to Core Audio, or -1 while quiet.
+int64_t sound_waiting(void) {
+    return started ? (int64_t)(atomic_load(&produced) - atomic_load(&consumed)) : -1;
+}
 
 static void fill(void *ctx, AudioQueueRef q, AudioQueueBufferRef buffer) {
     (void)ctx;
     int16_t *out = buffer->mAudioData;
     uint64_t read = atomic_load(&consumed);
     uint64_t available = atomic_load(&produced) - read;
+    // Sound that piles up while the device starts would stay late for good.
+    if (available > most) {
+        read += (available - most / 2) & ~1ULL;
+        available = atomic_load(&produced) - read;
+    }
     size_t count = available < chunk ? available : chunk;
     for (size_t i = 0; i < count; ++i) out[i] = ring[(read + i) % capacity];
     memset(out + count, 0, (chunk - count) * sizeof(*out));

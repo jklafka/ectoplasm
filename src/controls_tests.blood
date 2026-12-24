@@ -85,3 +85,11 @@ test "printed controls load back unchanged" {
     let again = load_controls(controls_text(map), "")?
     for i in 0..map.len() { assert map[i] == again[i] }
 }
+
+test "second player actions and replay capitals follow the first player's bits" {
+    let map = load_controls("p2.a = z", "")?
+    assert pad_bits(press(map, "z pad2.up pad2.x j")) == 1 | ((1 | 64 | 1024) << 12)
+    assert replay_keys("jJD") == 1 | ((1 | 16) << 12)
+    assert replay_keys("-@10,20!") == (10 | (20 << 8) | (3 << 16)) << 24
+    assert replay_keys("q") == BAD_KEYS && replay_keys("-@10") == BAD_KEYS && replay_keys("-@10,240") == BAD_KEYS
+}

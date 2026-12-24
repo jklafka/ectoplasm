@@ -47,8 +47,8 @@ priv fn session(mut m: Machine, args: Vec<str>, start: u64, compare: bool, mut e
         if pair.len() != 2 { return 2 }
         let frames = std.num.parse_u64(pair[0]) ?? 0
         let keys = replay_keys(pair[1])
-        if frames == 0 || keys > 4095 {
-            std.sys.Stdio.eprintln("Use a positive frame count and wasdjkuithxy or - for release.")
+        if frames == 0 || (keys & BAD_KEYS) != 0 {
+            std.sys.Stdio.eprintln("Use a positive frame count and wasdjkuithxy or - for release. Capitals are the second player.")
             return 2
         }
         for _ in 0..frames {
@@ -58,7 +58,7 @@ priv fn session(mut m: Machine, args: Vec<str>, start: u64, compare: bool, mut e
                 return 1
             }
             if compare {
-                if Reference.frame(keys, mut expected) == 0 {
+                if Reference.frame(keys & 4095, mut expected) == 0 {
                     std.sys.Stdio.eprintln("Reference did not return a 240x160 image on frame $number")
                     return 2
                 }
@@ -89,8 +89,8 @@ priv fn simple_session<C: Console>(cart: Vec<u8>, args: Vec<str>) -> u8 needs { 
         if pair.len() != 2 { return 2 }
         let frames = std.num.parse_u64(pair[0]) ?? 0
         let keys = replay_keys(pair[1])
-        if frames == 0 || keys > 4095 {
-            std.sys.Stdio.eprintln("Use a positive frame count and wasdjkuithxy or - for release.")
+        if frames == 0 || (keys & BAD_KEYS) != 0 {
+            std.sys.Stdio.eprintln("Use a positive frame count and wasdjkuithxy or - for release. Capitals are the second player.")
             return 2
         }
         for _ in 0..frames {

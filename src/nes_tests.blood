@@ -159,3 +159,42 @@ test "NES color emphasis dims the other channels and unused bits fade" {
     n.cycles += 2000000
     assert ppu_read(mut n, 5) == 0
 }
+
+test "NES second controller and light gun share a port" {
+    let n = nes_boot(nes_cart(0, 1))
+    // The second player holds B and Right.
+    assert nes_frame(mut n, (2 | 16) << 12)
+    nes_write(mut n, 0x4016, 1)
+    nes_write(mut n, 0x4016, 0)
+    let seen: u64 = 0
+    for i in 0..8 {
+        assert (nes_read(mut n, 0x4016) & 1) == 0
+        seen = seen | ((nes_read(mut n, 0x4017) & 1) << i)
+    }
+    assert seen == 0x82
+    for _ in 0..10 { assert nes_frame(mut n, 0) }
+    // Tiles are white on their left half. Point at white, then at black.
+    for x in [16u64, 22] {
+        assert nes_frame(mut n, replay_keys("-@$x,100!"))
+        while n.line != 105 { nes_tick(mut n) }
+        assert (nes_read(mut n, 0x4017) & 24) == (if x == 16 { 16 } else { 24 })
+        while n.line != 130 { nes_tick(mut n) }
+        assert (nes_read(mut n, 0x4017) & 8) == 8
+    }
+}
+
+test "NES PAL cartridges run at 50 pictures a second" {
+    let cart = nes_cart(0, 1)
+    cart[9] = 1
+    let n = nes_boot(cart)
+    for _ in 0..5 { assert nes_frame(mut n, 0) }
+    let before = n.cycles
+    let samples: u64 = 0
+    for _ in 0..50 {
+        assert nes_frame(mut n, 0)
+        samples += n.sound.pcm.len() / 2
+    }
+    // 312 lines of 341 dots at 3.2 dots a cycle.
+    assert n.cycles - before > 1662300 && n.cycles - before < 1662500
+    assert samples > 32750 && samples < 32780
+}

@@ -92,11 +92,14 @@ the choices above it, so put it first.
 
 - **Actions:** `up down left right a b l r start select mute pause step reset quit
   save_state load_state undo_load previous_slot next_slot
-  fast_forward fast_forward_lock fast_forward_speed rewind x y`.
+  fast_forward fast_forward_lock fast_forward_speed rewind x y`. The second
+  player's are `p2.a p2.b p2.select p2.start p2.up p2.down p2.left p2.right p2.l
+  p2.r p2.x p2.y`.
 - **Keys:** any unshifted character, or `up down left right return tab space
   backspace escape shift control option` and `f1` to `f12`.
 - **Gamepad:** `pad.a b x y l1 r1 l2 r2 l3 r3 menu options up down left right`,
   each written with its own `pad.` prefix. The left stick also acts as the D-pad.
+  A second gamepad uses `pad2.` instead.
 
 Listing a key replaces an action's keys and keeps its gamepad buttons, and the
 reverse. Use `none` to clear both. Lines under a `[controller name]` apply only
@@ -106,6 +109,11 @@ is bound to two actions. Shortcuts with Command always belong to the menu.
 
 Gamepads use Apple's GameController framework. By default A, B, L1, R1, Menu
 and Options act as A, B, L, R, Start and Select. Replay letters never change.
+
+NES and Super Nintendo games can have two players. A second gamepad works at
+once. To share the keyboard, choose keys such as `p2.a = ;` that no other action
+uses. For NES light gun games, aim with the pointer and click to fire. The gun
+is plugged in by the first click.
 
 ## Headless mode
 
@@ -164,8 +172,8 @@ of the save. There is no link cable, rumble or tilt sensor.
 ```
 
 The console is chosen from the file's iNES header, not its name. NTSC timing
-is always used. Boards 0–5, 7, 9–11, 19, 24, 26, 28, 34, 66, 69 and 71 are supported,
-with the extra sound channels some of them have, and the
+is used unless the header asks for PAL, which many files leave out.
+Boards 0–5, 7, 9–11, 19, 24, 26, 28, 34, 66, 69 and 71 are supported, with the extra sound channels some of them have, and the
 player names the board when it refuses another one. Battery saves, save states,
 fast forward and rewind work as they do for GBA games. `--probe` and
 `--diff-mgba` are for GBA only.
@@ -178,7 +186,8 @@ fast forward and rewind work as they do for GBA games. `--probe` and
 ```
 
 LoROM, HiROM and ExHiROM cartridges are recognized by their internal header,
-with or without the 512 bytes some copiers add. NTSC timing is always used.
+with or without the 512 bytes some copiers add. European cartridges run at PAL
+speed, 50 pictures a second.
 Cartridges with an extra processor, such as the Super FX, are refused with
 the name of the chip. In replays, `x` and `y` press X and Y.
 
@@ -248,6 +257,8 @@ DMA channels and the last 16 instruction addresses with current memory values.
 Each replay token holds the named keys for the given number of frames.
 Use lowercase WASD, J/K and U/I, with `t` for Start, `h` for Select, `x` and
 `y` for X and Y, and `-` for no buttons. For example, `18:dj` holds Right and A together.
+Capitals are the second player's buttons. For the NES light gun, `10:-@120,80!`
+aims at a pixel and `!` holds the trigger.
 
 ## Compare with mGBA
 
@@ -293,9 +304,9 @@ The Blood mixer combines timer-driven Direct Sound A/B FIFOs with the two
 square channels, wave channel and noise channel in a 32,768 Hz stereo stream.
 Length, volume envelope and pitch sweep are included. Tones are sampled once
 per output step, so very high notes can sound harsher than on hardware. The
-macOS player queues the stream through Core Audio. Mute affects only playback.
-Headless diagnostics include stereo sample count and peak. Device latency and long-session drift need
-further testing.
+macOS player queues the stream through Core Audio and changes speed by at most
+half a percent to keep the queue level steady. Mute affects only playback.
+Headless diagnostics include stereo sample count and peak.
 
 Tiled modes support windows, color effects and mosaic on regular backgrounds
 and sprites. Bitmap composition, affine effects, some BIOS calls and peripherals

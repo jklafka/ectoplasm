@@ -3,6 +3,8 @@
 #import <QuartzCore/QuartzCore.h>
 #import "input.h"
 
+int64_t sound_waiting(void); // In sound.m.
+
 static NSWindow *window;
 static CALayer *screenLayer;
 static double deadline, frameTime;
@@ -104,6 +106,26 @@ uint64_t gba_window_open(uint64_t width, uint64_t height, uint64_t clocks, uint6
     }
 }
 
+// A light gun held at the pointer. Bits 0-7 are X, 8-15 Y, 16 the trigger and
+// 17 reports that the gun is in use, which starts with the first click.
+static bool gun, clicked;
+
+uint64_t gba_window_pointer(void) {
+    CGRect picture = screenLayer.frame;
+    NSPoint at = window.mouseLocationOutsideOfEventStream;
+    bool inside = CGRectContainsPoint(picture, at) && picture.size.width > 0;
+    bool down = clicked || (NSEvent.pressedMouseButtons & 1);
+    clicked = false;
+    if (inside && down) gun = true;
+    if (!gun) return 0;
+    uint64_t x = 0, y = 255; // Pointing away from the screen sees no light.
+    if (inside) {
+        x = MIN(255, (at.x - picture.origin.x) * pictureWidth / picture.size.width);
+        y = MIN(254, (CGRectGetMaxY(picture) - at.y) * pictureHeight / picture.size.height);
+    }
+    return x | y << 8 | (uint64_t)down << 16 | 1 << 17;
+}
+
 // Bit 0 asks the player to quit. Bit 1 reports that the window lost focus.
 // Bit 2 reports that another cartridge was chosen.
 uint64_t gba_window_poll(void) {
@@ -112,7 +134,11 @@ uint64_t gba_window_poll(void) {
         input_begin();
         double now = CACurrentMediaTime();
         if (now - deadline > 0.1) deadline = now;
-        deadline += frameTime;
+        // The display timer and the sound hardware drift apart. Change speed by
+        // at most half a percent to keep about 30 ms of sound waiting.
+        int64_t waiting = sound_waiting();
+        double off = waiting < 0 ? 0 : (waiting - 2048) / 2048.0;
+        deadline += frameTime * (1 + 0.005 * MAX(-1, MIN(1, off)));
         NSDate *until = [NSDate dateWithTimeIntervalSinceNow:deadline - now];
         while (window.visible || window.miniaturized) {
             NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny
@@ -124,6 +150,8 @@ uint64_t gba_window_poll(void) {
             } else if (event.type == NSEventTypeKeyDown || event.type == NSEventTypeKeyUp) {
                 input_key(event);
             } else {
+                if (event.type == NSEventTypeLeftMouseDown && event.window == window &&
+                    CGRectContainsPoint(screenLayer.frame, event.locationInWindow)) clicked = true;
                 [NSApp sendEvent:event];
             }
             if (!window.keyWindow) input_clear();
@@ -202,6 +230,7 @@ void gba_window_close(void) {
         [window close];
         screenLayer = nil;
         window = nil;
+        gun = clicked = false;
         input_clear();
     }
 }

@@ -126,10 +126,10 @@ priv fn visit_snes(mut s: Snes, mut c: Codec) {
     word(mut c, mut s.bus.line_dma)
     word(mut c, mut s.bus.line_on)
     word(mut c, mut s.bus.line_moves)
-    word(mut c, mut s.bus.buttons)
-    word(mut c, mut s.bus.shift)
+    word_list(mut c, mut s.bus.buttons)
+    word_list(mut c, mut s.bus.shift)
     flag(mut c, mut s.bus.strobe)
-    word(mut c, mut s.bus.pad)
+    word_list(mut c, mut s.bus.pad)
     word(mut c, mut s.bus.spc.a)
     word(mut c, mut s.bus.spc.x)
     word(mut c, mut s.bus.spc.y)
@@ -149,12 +149,12 @@ priv fn snes_plausible(s: Snes) -> bool {
     let a = b.sound
     let wide: [u64; 6] = [p.a, p.x, p.y, p.s, p.d, p.pc]
     let narrow: [u64; 6] = [p.db, p.pb, p.p, b.open, b.control, b.ports]
-    let half: [u64; 6] = [b.dividend, b.quotient, b.product, b.shift, b.pad, b.buttons]
+    let half: [u64; 9] = [b.dividend, b.quotient, b.product, b.shift[0], b.shift[1], b.pad[0], b.pad[1], b.buttons[0], b.buttons[1]]
     let small: [u64; 5] = [b.line_dma, b.line_on, b.line_moves, b.factor, v.bus]
     let spc: [u64; 5] = [b.spc.a, b.spc.x, b.spc.y, b.spc.sp, b.spc.psw]
     let cpu_ok = all_below(wide, 65536) && all_below(narrow, 256) && (!p.e || (p.p & 0x30) == 0x30)
     // Drawing and DMA can overrun a line by several thousand clocks.
-    let time_ok = b.clock < (1 << 45) && b.line < 262 && b.part < 4 && b.line_at < b.clock + 1365 && b.clock < b.line_at + 20000
+    let time_ok = b.clock < (1 << 45) && b.line <= final_line(b) && b.part < 4 && b.line_at < b.clock + 1365 && b.clock < b.line_at + 20000
         && b.due <= b.line_at + 1364 && a.cycles < (1 << 45)
     let bus_ok = all_below(half, 65536) && all_below(small, 256) && b.goal_x < 512 && b.goal_y < 512 && b.ram_at < 0x20000
     let video_ok = all_below(v.r, 256) && all_below(v.scroll_x, 1024) && all_below(v.scroll_y, 1024) && all_below(v.matrix, 65536)
@@ -178,13 +178,13 @@ priv fn snes_plausible(s: Snes) -> bool {
 impl Console for Snes {
     fn power_on(move cart: Vec<u8>) -> Snes { snes_boot(cart) }
     fn play(mut c: Snes, buttons: u64) -> bool { snes_frame(mut c, buttons) }
-    fn release_buttons(mut c: Snes) { c.bus.buttons = 0 }
+    fn release_buttons(mut c: Snes) { c.bus.buttons = [0, 0] }
     fn visit_state(mut c: Snes, mut codec: Codec) { visit_snes(mut c, mut codec) }
     fn is_plausible(c: Snes) -> bool { snes_plausible(c) }
-    fn state_version() -> u64 { 0x201 }
+    fn state_version() -> u64 { 0x202 }
     fn clock(c: Snes) -> u64 { c.bus.clock }
-    fn frame_clocks() -> u64 { 357368 }
-    fn clock_rate() -> u64 { 21477272 }
+    fn frame_clocks(c: Snes) -> u64 { if c.bus.pal { 425568 } else { 357368 } }
+    fn clock_rate(c: Snes) -> u64 { if c.bus.pal { 21281370 } else { 21477272 } }
     fn width() -> u64 { 256 }
     fn height() -> u64 { 224 }
     fn television() -> bool { true }

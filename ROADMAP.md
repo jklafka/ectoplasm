@@ -12,7 +12,7 @@ and rewind are shared.
 | Console | State |
 |---|---|
 | Game Boy Advance | Playable. See the checkpoints below. |
-| NES (NTSC) | Playable. Boards 0–5, 7, 9–11, 19, 24, 26, 28, 34, 66, 69 and 71. |
+| NES | Playable. Boards 0–5, 7, 9–11, 19, 24, 26, 28, 34, 66, 69 and 71. |
 | SNES (NTSC) | Playable without extra cartridge processors. |
 | Game Boy and Game Boy Color | Core passes public test ROMs. No commercial game has been tried. See below. |
 
@@ -36,7 +36,8 @@ shooting and enemies work. The replay starts with
 - The MMC6 and alternative MMC3 interrupt variants are not modelled.
 - Four board 11 demos in `other/` (`fceuxd`, `nestopia`, `nintendulator` and
   `test001`) show a grey screen. The cause is not known yet.
-- PAL timing, the second controller and the Zapper are missing.
+- PAL timing, the second controller and the light gun have synthetic tests only.
+  No game that needs them was available.
 - Boards 19, 24, 26 and 69 have synthetic tests only. No cartridge that uses
   them was available. For board 5 the `mmc5test`, `mmc5exram` and `firefly`
   ROMs draw sensible pictures, but there was no reference to compare with. Its
@@ -74,7 +75,8 @@ by hand or 512 pixels wide.
 - Extra processors: DSP-1, Super FX, SA-1, CX4 and others are refused.
 - Lines are drawn in one step, so register changes in the middle of a line
   are missed. Video memory can be written at times the hardware forbids.
-- PAL timing, the second controller, the mouse and the Super Scope are missing.
+- PAL timing and the second controller have synthetic tests only. The mouse and
+  the Super Scope are missing.
 - Sound has been measured with synthetic samples and heard to be present, not
   compared with a recording. No battery save has been checked with a real game.
 
@@ -183,7 +185,7 @@ In 900 Skyland frames with input, 149 snapshots used 7.1 MB. The run took
 ## Known input gaps
 
 Controls have synthetic tests for keyboard and gamepad mappings. No physical
-gamepad has been tested, including its reported name for a controller section.
+gamepad has been tested, alone or as a pair, including its reported name for a controller section.
 
 ## Next milestones
 
@@ -196,8 +198,10 @@ gamepad has been tested, including its reported name for a controller section.
 3. Extend bitmap sprite composition and affine mosaic. Add tests for windows
    crossing the screen edges and multiple overlapping translucent objects.
 4. Compare the square, wave and noise channels with a reference recording.
-   They have synthetic register tests only. Measure output latency,
-   underruns and drift over a sustained session. Verify the same input replay
+   They have synthetic register tests only. In 50-second runs of the sound
+   queue with the frame rate up to 0.2% off, 17 to 56 ms of sound waited and
+   none ran out. The delay inside the sound device and a sustained session in
+   the player are still unmeasured. Verify the same input replay
    yields identical game state with host audio enabled or muted.
 5. Exercise EEPROM with a real game, interrupted saves, focus changes and
    sustained play. Profile before further optimization. A 715-frame headless

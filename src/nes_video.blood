@@ -60,8 +60,13 @@ priv fn ppu_event(mut n: Nes) {
     if at == 341 || at == 340 {
         n.dot -= at
         n.next_dot = 1
+        if n.pal && n.line == 260 && n.repeats < 50 {
+            n.repeats += 1
+            return
+        }
         n.line += 1
         if n.line == 262 {
+            n.repeats = 0
             n.line = 0
             n.odd = !n.odd
         }
@@ -111,7 +116,7 @@ priv fn ppu_event(mut n: Nes) {
         n.next_dot = 328
     } else if at == 338 {
         // Every other frame is one dot shorter while drawing is on.
-        n.next_dot = if n.odd && on { 340 } else { 341 }
+        n.next_dot = if n.odd && on && !n.pal { 340 } else { 341 }
     } else {
         if on { fetch_tile(mut n, (at - 328) / 8) }
         n.next_dot = if at == 328 { 336 } else if n.line == 261 { 338 } else { 341 }
