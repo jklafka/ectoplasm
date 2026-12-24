@@ -1,0 +1,42 @@
+#!/bin/sh
+# Play the built-in game on an invisible screen. Usage: sh sdl/smoke.sh OUTDIR
+# Needs Xvfb, xdotool and ImageMagick. The paddle stays still until a key
+# reaches the game, so a changed picture shows that window and input work.
+set -eu
+out=$1
+mkdir -p "$out"
+export DISPLAY=:97 SDL_VIDEO_DRIVER=x11 SDL_AUDIO_DRIVER=dummy
+Xvfb $DISPLAY -screen 0 1280x800x24 >"$out/xvfb.txt" 2>&1 &
+screen=$!
+game=
+trap 'kill $game $screen 2>/dev/null || true' EXIT
+fail() { echo "FAILED: $1"; cat "$out/player.txt"; exit 1; }
+sleep 2
+./target/ectoplasm --play >"$out/player.txt" 2>&1 &
+game=$!
+sleep 3
+kill -0 $game 2>/dev/null || fail "the player stopped early"
+window=$(xdotool search --onlyvisible --pid $game | head -1)
+[ -n "$window" ] || window=$(xdotool search --onlyvisible --class ectoplasm | head -1)
+[ -n "$window" ] || fail "no window appeared"
+echo "window: $(xdotool getwindowname "$window")"
+xdotool windowfocus --sync "$window"
+sleep 1
+shot() { import -window root "$out/$1.png"; }
+same() { [ "$(compare -metric AE "$out/$1.png" "$out/$2.png" null: 2>&1 | cut -d' ' -f1)" = 0 ]; }
+shot before
+sleep 1
+shot still
+same before still || fail "the picture moved without input"
+colors=$(identify -format %k "$out/before.png")
+[ "$colors" -ge 3 ] || fail "the picture is blank"
+xdotool keydown d
+sleep 1
+xdotool keyup d
+shot moved
+same still moved && fail "the paddle ignored a key"
+xdotool key Escape
+sleep 2
+kill -0 $game 2>/dev/null && fail "Escape did not quit"
+wait $game || fail "the player ended with an error"
+echo "window, picture, input and quit work"

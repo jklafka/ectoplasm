@@ -4,10 +4,16 @@ Package {
     entry: "ectoplasm.main"
     ffi: .Some { value: Ffi {
         symbols: ["gba_window_*", "gba_input_*", "gba_reference_*"]
+        common: Link { c_sources: ["native/reference.c"] }
         macos: Link {
-            c_sources: ["mac/window.m", "mac/input.m", "mac/reference.m", "mac/sound.m"]
+            c_sources: ["mac/window.m", "mac/input.m", "mac/sound.m"]
             c_flags: ["-fobjc-arc"]
             frameworks: ["AppKit", "QuartzCore", "CoreGraphics", "AudioToolbox", "GameController"]
+        }
+        // Without SDL3 everything but the player still builds.
+        linux: Link {
+            c_sources: ["sdl/player.c"]
+            libs: ["optional=SDL3"]
         }
     } }
 }
