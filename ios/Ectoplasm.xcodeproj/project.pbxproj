@@ -1,0 +1,251 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		C4322E8E6618F23EA7F688E7 /* app.m */ = {isa = PBXBuildFile; fileRef = 67C54A642A3FCA6D06B7FF25 /* app.m */; };
+		1FEFCC4B958B7E6FF4D90D81 /* host.m */ = {isa = PBXBuildFile; fileRef = 036ADCF9A5A60B2877550432 /* host.m */; };
+		D47408216E9884E815F1A0F2 /* controls.m */ = {isa = PBXBuildFile; fileRef = 55AD3FD446EF0BC097ED4A33 /* controls.m */; };
+		3ED86A40229B8822CE39C7CF /* library.m */ = {isa = PBXBuildFile; fileRef = 8C3A17BAF52B6B0B72499141 /* library.m */; };
+		5B3B9B165919A5A9FCD4E61B /* gamepad.m */ = {isa = PBXBuildFile; fileRef = 92FBB87AD8600ED7EECBF751 /* gamepad.m */; };
+		77948B4669F8BF03D764384E /* sound.m */ = {isa = PBXBuildFile; fileRef = 7E0334631F4F9B0636CF0A3A /* sound.m */; };
+		0E6469C82B38633DA090D51B /* Assets.xcassets */ = {isa = PBXBuildFile; fileRef = 32BB636196F91ED59D7A4919 /* Assets.xcassets */; };
+		1DDA00A5C9A02B0F70744EAC /* PlayTests.m */ = {isa = PBXBuildFile; fileRef = 098F6BCD4621D373CADE4E83 /* PlayTests.m */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		431387EB7262E1CFC79B125E = {isa = PBXContainerItemProxy; containerPortal = 46F86FAA6BBF9AC94A7E4595; proxyType = 1; remoteGlobalIDString = 299779D61F7384D22E5DC156; remoteInfo = Ectoplasm; };
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		67C54A642A3FCA6D06B7FF25 /* app.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = app.m; sourceTree = "<group>"; };
+		036ADCF9A5A60B2877550432 /* host.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = host.m; sourceTree = "<group>"; };
+		55AD3FD446EF0BC097ED4A33 /* controls.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = controls.m; sourceTree = "<group>"; };
+		8C3A17BAF52B6B0B72499141 /* library.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = library.m; sourceTree = "<group>"; };
+		92FBB87AD8600ED7EECBF751 /* gamepad.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = gamepad.m; path = ../mac/gamepad.m; sourceTree = "<group>"; };
+		7E0334631F4F9B0636CF0A3A /* sound.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = sound.m; path = ../mac/sound.m; sourceTree = "<group>"; };
+		D13FA1CFB2B62E61D49A0090 /* host.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = host.h; sourceTree = "<group>"; };
+		CAF9B6B99962BF5C22648242 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		AD97AC467382AAEE84670AC3 /* library.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = library.sh; sourceTree = "<group>"; };
+		32BB636196F91ED59D7A4919 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		098F6BCD4621D373CADE4E83 /* PlayTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = PlayTests.m; path = Tests/PlayTests.m; sourceTree = "<group>"; };
+		CC36A0AE4FCFEF9C0A1C318E /* Ectoplasm.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Ectoplasm.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		1C0FA43291E72D2328233415 /* EctoplasmTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = EctoplasmTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		A3CA1634887C34A6E890F6A9 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		83CB84DFF5EA681B16083E77 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		FAD58DE7366495DB4650CFEF = {
+			isa = PBXGroup;
+			children = (
+				67C54A642A3FCA6D06B7FF25,
+				036ADCF9A5A60B2877550432,
+				55AD3FD446EF0BC097ED4A33,
+				8C3A17BAF52B6B0B72499141,
+				92FBB87AD8600ED7EECBF751,
+				7E0334631F4F9B0636CF0A3A,
+				D13FA1CFB2B62E61D49A0090,
+				CAF9B6B99962BF5C22648242,
+				AD97AC467382AAEE84670AC3,
+				32BB636196F91ED59D7A4919,
+				098F6BCD4621D373CADE4E83,
+				86024CAD1E83101D97359D73,
+			);
+			sourceTree = "<group>";
+		};
+		86024CAD1E83101D97359D73 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				CC36A0AE4FCFEF9C0A1C318E,
+				1C0FA43291E72D2328233415,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		299779D61F7384D22E5DC156 /* Ectoplasm */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 84FEC0B07485F71EE12277B4;
+			buildPhases = (
+				3205C0DED576131EA255AD2B,
+				0F1F7B6FEE9A73CB77331F06,
+				A3CA1634887C34A6E890F6A9,
+				233540935F08000BB4D55A07,
+			);
+			buildRules = ();
+			dependencies = ();
+			name = Ectoplasm;
+			productName = Ectoplasm;
+			productReference = CC36A0AE4FCFEF9C0A1C318E;
+			productType = "com.apple.product-type.application";
+		};
+		E88A254CE4248CCA0A7A84EB /* EctoplasmTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AAC18E2C0A288AAE2F7737C9;
+			buildPhases = (
+				016A286C881BE8B7F5846587,
+				83CB84DFF5EA681B16083E77,
+			);
+			buildRules = ();
+			dependencies = (2254342BECCEAFBD04538E0A);
+			name = EctoplasmTests;
+			productName = EctoplasmTests;
+			productReference = 1C0FA43291E72D2328233415;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		46F86FAA6BBF9AC94A7E4595 /* Project object */ = {
+			isa = PBXProject;
+			attributes = { LastUpgradeCheck = 1600; TargetAttributes = { E88A254CE4248CCA0A7A84EB = { TestTargetID = 299779D61F7384D22E5DC156; }; }; };
+			buildConfigurationList = 2929D8BC0CA11EC77EAF5AA0;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (en, Base);
+			mainGroup = FAD58DE7366495DB4650CFEF;
+			productRefGroup = 86024CAD1E83101D97359D73;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (299779D61F7384D22E5DC156, E88A254CE4248CCA0A7A84EB);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		233540935F08000BB4D55A07 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (0E6469C82B38633DA090D51B); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		3205C0DED576131EA255AD2B /* Compile the emulator */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ();
+			name = "Compile the emulator";
+			outputPaths = ("$(DERIVED_FILE_DIR)/libectoplasm.a");
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "exec sh \"$SRCROOT/library.sh\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		0F1F7B6FEE9A73CB77331F06 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (C4322E8E6618F23EA7F688E7, 1FEFCC4B958B7E6FF4D90D81, D47408216E9884E815F1A0F2, 3ED86A40229B8822CE39C7CF, 5B3B9B165919A5A9FCD4E61B, 77948B4669F8BF03D764384E); runOnlyForDeploymentPostprocessing = 0; };
+		016A286C881BE8B7F5846587 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (1DDA00A5C9A02B0F70744EAC); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		2254342BECCEAFBD04538E0A = {isa = PBXTargetDependency; target = 299779D61F7384D22E5DC156; targetProxy = 431387EB7262E1CFC79B125E; };
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		59233E4D684FB5A1A72525B8 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = NO;
+				CODE_SIGN_STYLE = Automatic;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		7581458507BED5B85C84FC4E /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ENABLE_DEBUG_DYLIB = NO;
+				INFOPLIST_FILE = Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
+				LIBRARY_SEARCH_PATHS = "$(DERIVED_FILE_DIR)";
+				OTHER_LDFLAGS = ("-lectoplasm", "-framework", UIKit, "-framework", QuartzCore, "-framework", CoreGraphics, "-framework", AudioToolbox, "-framework", GameController, "-framework", UniformTypeIdentifiers);
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.jklafka.ectoplasm.ios;
+				PRODUCT_NAME = Ectoplasm;
+			};
+			name = Debug;
+		};
+		4909B6500E36C19B88E03368 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.jklafka.ectoplasm.ios.tests;
+				PRODUCT_NAME = EctoplasmTests;
+				TEST_TARGET_NAME = Ectoplasm;
+			};
+			name = Debug;
+		};
+		8D5ED1041709BB7FC1DE2B10 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = NO;
+				CODE_SIGN_STYLE = Automatic;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = 1;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		8077315DF0453EAD92AECC3F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ENABLE_DEBUG_DYLIB = NO;
+				INFOPLIST_FILE = Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
+				LIBRARY_SEARCH_PATHS = "$(DERIVED_FILE_DIR)";
+				OTHER_LDFLAGS = ("-lectoplasm", "-framework", UIKit, "-framework", QuartzCore, "-framework", CoreGraphics, "-framework", AudioToolbox, "-framework", GameController, "-framework", UniformTypeIdentifiers);
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.jklafka.ectoplasm.ios;
+				PRODUCT_NAME = Ectoplasm;
+			};
+			name = Release;
+		};
+		1001F857852FBE863779C5CC /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.jklafka.ectoplasm.ios.tests;
+				PRODUCT_NAME = EctoplasmTests;
+				TEST_TARGET_NAME = Ectoplasm;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		2929D8BC0CA11EC77EAF5AA0 = {isa = XCConfigurationList; buildConfigurations = (59233E4D684FB5A1A72525B8, 8D5ED1041709BB7FC1DE2B10); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		84FEC0B07485F71EE12277B4 = {isa = XCConfigurationList; buildConfigurations = (7581458507BED5B85C84FC4E, 8077315DF0453EAD92AECC3F); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		AAC18E2C0A288AAE2F7737C9 = {isa = XCConfigurationList; buildConfigurations = (4909B6500E36C19B88E03368, 1001F857852FBE863779C5CC); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+/* End XCConfigurationList section */
+	};
+	rootObject = 46F86FAA6BBF9AC94A7E4595 /* Project object */;
+}

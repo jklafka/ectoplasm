@@ -1,11 +1,11 @@
 // Host keys and gamepads as one 256-bit set. Blood maps the bits to actions.
 // Input numbers match the names in src/controls.blood.
+#import "gamepad.h"
 #import "input.h"
 #import <Carbon/Carbon.h> // Key code constants only.
-#import <GameController/GameController.h>
 
 enum { up = 128, down, left, right, enter, tab, space, backspace, escape,
-       shift, control, option, f1, pad = 192, banks = 4 };
+       shift, control, option, f1, banks = 4 };
 
 static uint8_t pressed[256]; // Input number for each held hardware key.
 static uint64_t taps[banks], current[banks];
@@ -58,33 +58,6 @@ void input_key(NSEvent *event) {
     set(taps, code); // Keep taps shorter than a frame.
 }
 
-// One gamepad is always the first. With several, keep the order they came in,
-// so that players do not trade places.
-static GCController *controller(unsigned index) {
-    NSMutableArray<GCController *> *found = [NSMutableArray array];
-    for (GCController *c in GCController.controllers)
-        if (c.extendedGamepad) [found addObject:c];
-    if (found.count < 2) return index ? nil : GCController.current;
-    return found[index];
-}
-
-static void readPad(unsigned index) {
-    GCExtendedGamepad *g = controller(index).extendedGamepad;
-    if (!g) return;
-    GCControllerDirectionPad *stick = g.leftThumbstick;
-    const float edge = 0.5;
-    const bool state[] = {
-        g.buttonA.pressed, g.buttonB.pressed, g.buttonX.pressed, g.buttonY.pressed,
-        g.leftShoulder.pressed, g.rightShoulder.pressed, g.leftTrigger.pressed, g.rightTrigger.pressed,
-        g.leftThumbstickButton.pressed, g.rightThumbstickButton.pressed,
-        g.buttonMenu.pressed, g.buttonOptions.pressed,
-        g.dpad.up.pressed || stick.yAxis.value > edge, g.dpad.down.pressed || stick.yAxis.value < -edge,
-        g.dpad.left.pressed || stick.xAxis.value < -edge, g.dpad.right.pressed || stick.xAxis.value > edge,
-    };
-    for (unsigned i = 0; i < sizeof state / sizeof *state; ++i)
-        if (state[i]) set(current, pad + index * 16 + i);
-}
-
 void input_end(void) {
     memcpy(current, taps, sizeof current);
     for (unsigned i = 0; i < 256; ++i)
@@ -93,19 +66,7 @@ void input_end(void) {
     if (flags & NSEventModifierFlagShift) set(current, shift);
     if (flags & NSEventModifierFlagControl) set(current, control);
     if (flags & NSEventModifierFlagOption) set(current, option);
-    readPad(0);
-    readPad(1);
+    gamepad_read(current);
 }
 
 uint64_t gba_input_bank(uint64_t bank) { return bank < banks ? current[bank] : 0; }
-
-// The first player's controller, or an empty name.
-uint64_t gba_input_controller(uint8_t *out, size_t capacity) {
-    @autoreleasepool {
-        NSString *name = controller(0).vendorName;
-        NSUInteger used = 0;
-        [name getBytes:out maxLength:capacity usedLength:&used encoding:NSUTF8StringEncoding
-            options:0 range:NSMakeRange(0, name.length) remainingRange:NULL];
-        return used;
-    }
-}
