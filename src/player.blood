@@ -72,6 +72,8 @@ priv fn player<C: Console>(cart: Vec<u8>, rom_path: str, config: str, history: u
     let turn: u64 = 0
     let another = false
     while true {
+        // Bits: 0 quit, 1 out of focus, 2 another cartridge was chosen, 3 save
+        // everything now, 4 go on from the automatic state.
         let status = Window.poll()
         // A phone may end the app at any time once it is out of sight.
         if (status & 8) != 0 {

@@ -1,6 +1,6 @@
 # Working on Ectoplasm
 
-Ectoplasm is a standalone Game Boy Advance emulator for macOS and Linux. Use
+Ectoplasm is a standalone Game Boy Advance emulator for macOS, Linux and iPhone. Use
 Blood 0.0.19 and the macOS developer tools, or Clang and SDL3 on Linux. Run commands from this checkout. The Blood
 compiler repository is not part of the project.
 
@@ -10,7 +10,9 @@ compiler repository is not part of the project.
   for the bus, `cpu.blood` for instructions, and `timing.blood` for scheduling.
   Fix hardware behavior across cartridges. Avoid game-specific patches.
 - Keep native window and sound code in `mac/` for macOS and `sdl/` for Linux.
-  Both have the functions that `src/player.blood` declares. The optional
+  Both have the functions that `src/player.blood` declares. So does `ios/host.m`
+  for the iPhone app, which links the emulator as a library through
+  `src/library.blood` and shares `mac/sound.m` and `mac/gamepad.m`. The optional
   reference emulator is in `native/`. Normal builds and tests must work without mGBA.
 - Preserve WASD for the D-pad, J/K for A/B, U/I for L/R and Return/Shift
   for Start/Select. Document input and CLI changes in README.md.
