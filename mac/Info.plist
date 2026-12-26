@@ -8,6 +8,7 @@
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>0.1</string>
     <key>CFBundleVersion</key><string>1</string>
+    <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>LSEnvironment</key><dict><key>ECTOPLASM_APP</key><string>1</string></dict>
     <key>CFBundleDocumentTypes</key>
