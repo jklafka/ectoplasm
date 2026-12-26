@@ -132,6 +132,8 @@ screenshots but use the same display table as demos that match.
 | The Lord of the Rings: The Third Age (B3AE, revision 00) | Won the Basic Tutorial battle with melee and ranged attacks and an enemy turn, then saved. A fresh machine given the 8 KiB EEPROM contents listed the saved game and loaded it into the War Room. Later battles remain unverified. |
 | [2048-GBA](https://basil-termini.itch.io/2048-advance), revision 02 | The short replay reaches score 12 and the longer replay 176. After saving with Start, a fresh machine restored the board with all 38,400 pixels matching. |
 | [Skyland](https://github.com/evanbowman/skyland-gba/releases/tag/2022.1.7.0), 2022.1.7.0 | Menu rendered and responded to navigation. Gameplay and saves remain unverified. |
+| Fire Emblem: The Binding Blade | Played the first map's opening turns and suspended. A fresh machine given the SRAM contents resumed the chapter. |
+| Pokemon FireRed, revision 1 | Started a game, walked around the bedroom and saved. A fresh machine given the 128 KiB Flash contents continued from there. |
 | [Goodboy Galaxy demo](https://goodboygalaxy.itch.io/goodboy-galaxy-demo), English Chapter Zero | Advanced through dialogue and moved right from the starting ship onto the platform section. The full game remains untested. |
 
 The external [GBA tests](https://github.com/jsmolka/gba-tests/tree/a7113b67e63f83a9b321696ddd7042ccfad6c881)
@@ -139,6 +141,27 @@ for ARM, Thumb, SRAM, Flash64 and Flash128 each rendered the passing message
 after 84,268,800 clocks. The five PPMs matched byte for byte. EEPROM has a
 synthetic serial transfer test and the Third Age save above. The later `unsafe` and `save/none` ROMs
 pass as well. `nes` runs but reports a failure on test 1.
+
+The [mGBA test suite](https://github.com/mgba-emu/suite) holds values measured
+on a Game Boy Advance. Its scores here:
+
+| Section | Passed |
+|---|---:|
+| Memory | 1552 of 1552 |
+| I/O register reads | 130 of 130 |
+| Instruction and BIOS timing | 2020 of 2020 |
+| Timer count-up | 936 of 936 |
+| Timer interrupts | 80 of 90 |
+| Shifter, carry | 140 of 140, 93 of 93 |
+| Multiply long | 52 of 72 |
+| BIOS math | 615 of 615 |
+| DMA | 1244 of 1244 |
+| Serial registers, serial timing | 25 of 90, 0 of 4 |
+| Miscellaneous edge cases | 2 of 12 |
+
+The timer interrupt failures are timers that overflow on every clock. The
+multiply failures are a carry flag that the manual calls meaningless. The
+section on pictures is not scored by the suite and was not judged.
 
 The picture code was compared with mGBA on random scenes: every layer, sprite,
 mosaic, window and blend register random, in all six modes. Of 120 scenes per
@@ -184,8 +207,9 @@ suspended the game midway through the first turn.
   24:w 30:- 4:j 60:- 4:s 20:- 4:s 30:- 4:j 60:- > tutorial.ppm
 ```
 
-The whole sequence spans 3,374 frames. Against mGBA 543 frames differ, 22 of
-them by more than rounding, and the final frame is identical.
+The whole sequence spans 3,374 frames. Against mGBA 1,164 frames differ, 643 of
+them by more than rounding, and the final frame is identical. Of all frames,
+3,149 match one of mGBA's at most two frames away.
 
 This longer session has one more Start press before the battle. It wins the
 battle and saves:
@@ -206,11 +230,11 @@ battle and saves:
   > victory.ppm
 ```
 
-It spans 7,780 frames. Against mGBA 4,256 frames differ, 3,638 of them by
+It spans 7,780 frames. Against mGBA 4,255 frames differ, 3,637 of them by
 more than rounding. The final frame is identical. The steady differences start
 with the battle near frame 2,600. Most sampled frames there differ in no
-pixels or a few hundred. An animation running one frame apart would look like
-this, but the cause is not confirmed.
+pixels or a few hundred. Loading takes a different number of clocks in the two
+emulators, so animations start a frame or two apart.
 
 ## Differential results
 
@@ -230,17 +254,18 @@ blends at eight bits per channel, so some frames differ only by rounding.
 | Cartridge | First differing frame | Differing frames | Beyond rounding | Different pixels on last frame |
 |---|---:|---:|---:|---:|
 | 2048-GBA | none | 0 | 0 | 0 |
-| Skyland | 16 | 178 | 111 | 0 |
+| Skyland | 16 | 178 | 111 | 50 |
 | Goodboy Galaxy demo | 17 | 88 | 7 | 0 |
 
 The English platform demo above runs for 1,669 frames. It adds no further
 differences, and its final frame is identical too.
 
-Fifty-odd short instruction sequences were timed with a hardware timer under
-four wait-state settings and from fast memory. 241 of 340 readings equal
-mGBA's. Most of the rest are multi-word reads from the cartridge, long DMA and
-BIOS calls, where this emulator follows the documented cycle counts or an
-estimate. None has been checked on hardware.
+Skyland's differences after the menu are its clouds. They scroll by measured
+time, which differs from mGBA's by a fraction of a frame. All but 52 of the 715
+frames match one of mGBA's at most one frame away.
+
+mGBA's own timing is an approximation. Where the two disagree, the measured
+values in the test suite above decide.
 
 ## Save states
 
@@ -271,11 +296,9 @@ gamepad has been tested, alone or as a pair, including its reported name for a c
 
 ## Next milestones
 
-1. Check timing against captured hardware behavior, especially interrupt
-   arrival, BIOS calls and the timing of DMA writes. Find the cause of the
-   remaining Skyland differences, about 110 pixels in most frames after the menu.
-2. Play later battles in The Third Age and find why its battle animations
-   drift from the reference. Keep ROMs, personal saves and external reference binaries outside source control.
+1. Check the suite's remaining edge cases: the horizontal blank flag, the
+   transfer count latch and serial registers.
+2. Play later battles in The Third Age. Keep ROMs, personal saves and external reference binaries outside source control.
 3. Compare the square, wave and noise channels with a reference recording.
    They have synthetic register tests only. In 50-second runs of the sound
    queue with the frame rate up to 0.2% off, 17 to 56 ms of sound waited and

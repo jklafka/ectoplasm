@@ -83,30 +83,98 @@ priv fn bios_time(mut m: Machine, number: u64) {
     let a = m.r[0]
     let b = m.r[1]
     let c = m.r[2]
-    let clocks: u64 = 45
+    // The BIOS reads the call's number out of the calling instruction. The
+    // caller's next instructions are fetched again on the way back.
+    let back = m.r[15]
+    m.busy += bus_cycles(m, back, 2, false)
+    refill_pipeline(mut m)
+    let clocks: u64 = 42
     if number == 6 || number == 7 {
         // Long division works through the bits the quotient can have.
         let top = bit_count(magnitude(if number == 6 { a } else { b }))
         let bottom = bit_count(magnitude(if number == 6 { b } else { a }))
-        clocks += 13 * (if top > bottom + 1 { top - bottom } else { 1 })
+        clocks += 11 + 13 * (if top > bottom + 1 { top - bottom } else { 1 })
     } else if number == 8 {
-        clocks += 50 + 8 * bit_count(a)
-    } else if number == 9 || number == 10 {
-        clocks += 60
+        clocks += root_time(a)
+    } else if number == 9 {
+        clocks += arc_time(signed32(a))
+    } else if number == 10 {
+        // An axis needs no division and no polynomial.
+        clocks += if a == 0 || b == 0 { 11 } else { 60 }
     } else if number == 11 {
         let width: u64 = if (c & 0x4000000) != 0 { 4 } else { 2 }
         let copy = (c & 0x1000000) == 0
-        let unit = bus_cycles(m, b, width, false) + (if copy { bus_cycles(m, a, width, false) + 9 } else { 6 }) + (if width == 2 && copy { 3 } else { 0 })
-        clocks += 15 + (c & 0x1fffff) * unit
+        let unit = bus_cycles(m, b, width, false) + (if copy { bus_cycles(m, a, width, false) + 9 } else { 6 }) + (if width == 2 && copy { 2 } else { 0 })
+        clocks += 14 + (c & 0x1fffff) * unit
     } else if number == 12 {
         let blocks = ((c & 0x1fffff) + 7) / 8
         let unit = bus_cycles(m, b, 4, false) + 7 * bus_cycles(m, b, 4, true) + 6
         if (c & 0x1000000) == 0 { unit += bus_cycles(m, a, 4, false) + 7 * bus_cycles(m, a, 4, true) + 1 }
-        clocks += 55 + blocks * unit
+        clocks += 48 + blocks * unit
     } else if number == 14 || number == 15 {
         clocks += 100 * c
     }
     m.busy += clocks
+}
+
+/// The multiplier stops early on a small operand of either sign.
+priv fn factor_time(value: i64) -> u64 {
+    let small = if value < 0 { 0 - value - 1 } else { value }
+    if small < 0x100 { 1 } else if small < 0x10000 { 2 } else if small < 0x1000000 { 3 } else { 4 }
+}
+
+priv fn arc_time(tangent: i64) -> u64 {
+    let square = signed32(low32(tangent * tangent))
+    let a = 0 - (square >> 14)
+    let terms: [i64; 7] = [0x390, 0x91c, 0xfb6, 0x16aa, 0x2081, 0x3651, 0xa2f9]
+    let b: i64 = 0xa9
+    let clocks = 37 + factor_time(square)
+    for term in terms {
+        let product = signed32(low32(b * a))
+        clocks += factor_time(product)
+        b = signed32(low32((product >> 14) + term))
+    }
+    clocks
+}
+
+/// The BIOS guesses a power of two, then divides and averages until the
+/// guess stops falling. Each division works through its bits.
+priv fn root_time(x: u64) -> u64 {
+    if x == 0 { return 53 }
+    let clocks: u64 = 15
+    let bound: u64 = 1
+    let upper = x
+    while bound < upper {
+        upper = upper >> 1
+        bound = bound << 1
+        clocks += 6
+    }
+    while true {
+        clocks += 6
+        let lower = bound
+        while true {
+            clocks += 5
+            let old = lower
+            if lower <= x >> 1 { lower = lower << 1 }
+            if old >= x >> 1 { break }
+        }
+        let rest = x
+        let quotient: u64 = 0
+        while true {
+            clocks += 8
+            quotient = quotient << 1
+            if rest >= lower {
+                quotient += 1
+                rest -= lower
+            }
+            if lower == bound { break }
+            lower = lower >> 1
+        }
+        let next = (bound + quotient) >> 1
+        if next >= bound { break }
+        bound = next
+    }
+    clocks
 }
 
 /// Widen packed fields, adding a bias to each. Zeros stay zero unless the

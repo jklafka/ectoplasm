@@ -78,6 +78,11 @@ priv fn pixels(mut c: Codec, mut values: Vec<u16>) {
 /// Everything except the cartridge, the host's dirty flag, the instruction
 /// trace, and buffers refilled within each frame.
 priv fn visit(mut m: Machine, mut c: Codec) {
+    // A state holds no half-requested transfer. Start it a few clocks early.
+    for i in 0..4 { if m.dma_at[i] != NEVER { m.dma_at[i] = if c.loading { NEVER } else { m.ticks } } }
+    if !c.loading { dma_begin(mut m) }
+    if !c.loading && m.irq_due != NEVER { m.irq_check = true }
+    m.irq_due = NEVER
     pixels(mut c, mut m.screen)
     pixels(mut c, mut m.drawing)
     word_list(mut c, mut m.r)
