@@ -182,3 +182,41 @@ test "slots save, load, undo and back up the battery save" {
         assert s.notice == ""
     }
 }
+
+test "a game continues from the automatic state unless its battery save is newer" {
+    provide { std.sys.MemFs } {
+        let cart = paddle()
+        let sav = "game.gba.blood.sav"
+        let m = boot(cart.clone())
+        let s = new_slots("game.gba", cart)
+        continue_game(mut m, mut s)
+        assert s.notice == "" && m.ticks == 0
+        assert next_frame(mut m, 1)
+        m.save_data[0] = 1
+        m.dirty = true
+        keep_battery(mut m, sav)?
+        assert auto_save(mut m, s)
+        let left = freeze(mut m)
+
+        let again = boot(cart.clone())
+        assert restore_save_data(mut again, sav)?
+        continue_game(mut again, mut s)
+        assert s.notice == "Continued where you left off" && !again.dirty
+        let now = freeze(mut again)
+        assert same(now, left)
+
+        // The game saved after the state was written, then the app was ended.
+        again.save_data[0] = 2
+        again.dirty = true
+        flush_save_data(mut again, sav)?
+        let later = boot(cart.clone())
+        assert restore_save_data(mut later, sav)?
+        continue_game(mut later, mut s)
+        assert s.notice == "Started from the newer battery save"
+        assert later.ticks == 0 && later.save_data[0] == 2 && !later.dirty
+
+        std.sys.Fs.write("game.gba.blood.state0", [1, 2, 3])?
+        continue_game(mut later, mut s)
+        assert s.notice == "Started over, slot 0 is not a save state" && later.ticks == 0
+    }
+}

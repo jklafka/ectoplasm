@@ -105,3 +105,26 @@ priv fn auto_save<C: Console>(mut m: C, s: Slots) -> bool needs { std.sys.Fs } {
     } catch { std.sys.IoError { .. } => return false }
     write_file(path, data)
 }
+
+/// Go on from the automatic state. If the game has saved since then, its own
+/// save is worth more than the exact moment, so start from that instead.
+priv fn continue_game<C: Console>(mut m: C, mut s: Slots) needs { std.sys.Fs } {
+    if s.rom_path.is_empty() { return }
+    let path = slot_path(s, 0)
+    if !(std.sys.Fs.exists(path) ?? false) { return }
+    let file = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => [] }
+    let start = freeze(mut m)
+    let battery = m.battery().to_owned()
+    let problem = load_state(mut m, s.rom, file)
+    if !problem.is_empty() {
+        notify(mut s, "Started over, slot 0 is $problem")
+        return
+    }
+    if m.battery() != battery {
+        thaw(mut m, move start, 0)
+        notify(mut s, "Started from the newer battery save")
+    } else {
+        notify(mut s, "Continued where you left off")
+    }
+    m.set_dirty(false)
+}

@@ -1,0 +1,254 @@
+// Runs the emulator on its own thread and gives it the functions that
+// src/player.blood declares. UIKit stays on the main thread.
+// No cartridge or emulated hardware state lives here.
+#import "host.h"
+#import "gamepad.h"
+#import <QuartzCore/QuartzCore.h>
+#include <pthread.h>
+
+// From the Blood library.
+extern uint8_t gba_player_run(const uint8_t *path, size_t length, uint64_t history);
+extern int32_t blood_last_trap_code(void);
+extern const char *blood_last_trap_msg(void);
+
+int64_t sound_waiting(void); // In sound.m.
+void gba_window_stop_audio(void);
+
+enum { quit = 1, unfocused = 2, another = 4, save = 8, carryOn = 16, banks = 4 };
+
+static id<HostScreen> screen; // Main thread only.
+
+// The lock guards everything from here to the emulator's own variables.
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
+static uint64_t held[banks], taps[banks];
+static BOOL paused, hidden, opened;
+static void (^whenSaved)(void);
+static NSString *playing = @"", *before = @"", *next; // Next is nil when no change was asked for.
+static CGImageRef picture;             // The newest one, until the screen takes it.
+
+// Only the emulator's thread uses these.
+static uint64_t current[banks];
+static double deadline, frameTime;
+static size_t pictureWidth, pictureHeight;
+static NSString *broken; // Do not carry on where this game stopped working.
+
+static NSString *text(const uint8_t *bytes, size_t length) {
+    return [[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding] ?: @"";
+}
+
+static void onScreen(void (^work)(void)) { dispatch_async(dispatch_get_main_queue(), work); }
+
+static void report(NSString *title, NSString *message) { onScreen(^{ [screen tell:title message:message]; }); }
+
+static void *run(void *first) {
+    pthread_setname_np("emulator");
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    NSString *path = CFBridgingRelease(first);
+    for (;;) {
+        @autoreleasepool {
+            pthread_mutex_lock(&lock);
+            playing = path;
+            pthread_mutex_unlock(&lock);
+            NSData *name = [path dataUsingEncoding:NSUTF8StringEncoding];
+            uint8_t code = gba_player_run(name.bytes ?: (const void *)"", name.length, 64 << 20);
+            BOOL failed = code || blood_last_trap_code();
+            if (failed) {
+                NSLog(@"The player ended with code %d. %s", code, blood_last_trap_msg() ?: "");
+                broken = host_game();
+                NSString *why = code == 1 ? @"The game did something Ectoplasm cannot do yet. It will start from the beginning next time."
+                    : code == 2 ? @"The cartridge or its save file does not have the expected size."
+                    : code == 3 ? @"A file could not be read or written." : @"Ectoplasm ran into a problem.";
+                report(@"The game was stopped.", why);
+                if (!broken.length) return NULL; // Not even the built-in game works.
+            }
+            pthread_mutex_lock(&lock);
+            path = failed || !next ? @"" : next;
+            next = nil;
+            pthread_mutex_unlock(&lock);
+        }
+    }
+}
+
+void host_screen(id<HostScreen> to) { screen = to; }
+
+void host_start(NSString *path) {
+    pthread_t thread;
+    pthread_attr_t attributes;
+    pthread_attr_init(&attributes);
+    pthread_attr_setstacksize(&attributes, 8 << 20); // As much as a main thread has.
+    pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
+    pthread_create(&thread, &attributes, run, (void *)CFBridgingRetain(path));
+    pthread_attr_destroy(&attributes);
+}
+
+void host_play(NSString *path) {
+    pthread_mutex_lock(&lock);
+    next = [path copy];
+    pthread_mutex_unlock(&lock);
+}
+
+void host_hold(const uint64_t *bits) {
+    pthread_mutex_lock(&lock);
+    for (int i = 0; i < banks; ++i) {
+        taps[i] |= bits[i] & ~held[i]; // Keep taps shorter than a frame.
+        held[i] = bits[i];
+    }
+    pthread_mutex_unlock(&lock);
+}
+
+void host_tap(unsigned code) {
+    pthread_mutex_lock(&lock);
+    taps[code / 64] |= 1ULL << (code % 64);
+    pthread_mutex_unlock(&lock);
+}
+
+void host_pause(BOOL now) {
+    pthread_mutex_lock(&lock);
+    paused = now;
+    pthread_mutex_unlock(&lock);
+}
+
+void host_hide(void (^saved)(void)) {
+    pthread_mutex_lock(&lock);
+    hidden = YES;
+    whenSaved = [saved copy];
+    pthread_mutex_unlock(&lock);
+}
+
+void host_show(void) {
+    pthread_mutex_lock(&lock);
+    hidden = NO;
+    pthread_cond_signal(&changed);
+    pthread_mutex_unlock(&lock);
+}
+
+NSString *host_game(void) {
+    pthread_mutex_lock(&lock);
+    NSString *path = playing;
+    pthread_mutex_unlock(&lock);
+    return path;
+}
+
+uint64_t gba_window_open(uint64_t width, uint64_t height, uint64_t clocks, uint64_t rate, uint64_t television) {
+    pictureWidth = width;
+    pictureHeight = height;
+    frameTime = (double)clocks / rate;
+    deadline = CACurrentMediaTime();
+    opened = YES;
+    onScreen(^{ [screen openWidth:width height:height television:television]; });
+    return 1;
+}
+
+void gba_window_close(void) {}
+
+static void waitForFrame(void) {
+    double now = CACurrentMediaTime();
+    if (now - deadline > 0.1) deadline = now;
+    // The display timer and the sound hardware drift apart. Change speed by
+    // at most half a percent to keep about 30 ms of sound waiting.
+    int64_t waiting = sound_waiting();
+    double off = waiting < 0 ? 0 : (waiting - 2048) / 2048.0;
+    deadline += frameTime * (1 + 0.005 * MAX(-1, MIN(1, off)));
+    if (deadline > now) [NSThread sleepForTimeInterval:deadline - now];
+}
+
+// The bits are explained in src/player.blood and sdl/player.c.
+uint64_t gba_window_poll(void) {
+    static BOOL saved; // The state was written since the app went out of sight.
+    @autoreleasepool {
+        waitForFrame();
+        pthread_mutex_lock(&lock);
+        memset(current, 0, sizeof current);
+        if (hidden && saved) {
+            // The last poll asked for the save, and the player is back for more.
+            if (whenSaved) onScreen(whenSaved);
+            whenSaved = nil;
+            while (hidden) pthread_cond_wait(&changed, &lock);
+        }
+        uint64_t status = 0;
+        saved = hidden;
+        if (hidden) status |= save | unfocused;
+        else if (paused) status |= unfocused;
+        else {
+            for (int i = 0; i < banks; ++i) current[i] = held[i] | taps[i];
+            memset(taps, 0, sizeof taps);
+            gamepad_read(current);
+        }
+        if (opened && ![playing isEqual:broken]) status |= carryOn;
+        if (opened) broken = nil;
+        opened = NO;
+        // The built-in game has no path to hand over, so end and start again.
+        if (next && !hidden) status |= save | (next.length ? another : quit);
+        pthread_mutex_unlock(&lock);
+        return status;
+    }
+}
+
+uint64_t gba_input_bank(uint64_t bank) { return bank < banks ? current[bank] : 0; }
+uint64_t gba_window_pointer(void) { return 0; } // No light gun yet.
+uint64_t gba_window_has_time(void) { return CACurrentMediaTime() < deadline + 0.012; }
+
+// Copy the chosen cartridge's path and forget it. Zero means it is too long.
+uint64_t gba_window_chosen(uint8_t *out, size_t capacity) {
+    @autoreleasepool {
+        pthread_mutex_lock(&lock);
+        NSData *path = [next dataUsingEncoding:NSUTF8StringEncoding];
+        before = playing;
+        if (next) playing = next;
+        next = nil;
+        pthread_mutex_unlock(&lock);
+        if (path.length > capacity) return 0;
+        [path getBytes:out length:path.length];
+        return path.length;
+    }
+}
+
+void gba_window_tell(const uint8_t *bytes, size_t length) {
+    @autoreleasepool {
+        pthread_mutex_lock(&lock);
+        playing = before; // The player goes back to the last game.
+        pthread_mutex_unlock(&lock);
+        report(@"This cartridge cannot be played.", text(bytes, length));
+    }
+}
+
+// The title is a program name, a bar and either a notice or a list of keys.
+// Only the list has several entries, four spaces apart. A phone has no use for it.
+void gba_window_title(const uint8_t *bytes, size_t length) {
+    @autoreleasepool {
+        NSArray<NSString *> *parts = [text(bytes, length) componentsSeparatedByString:@"    "];
+        NSString *notice = parts.count == 3 ? parts[2] : @"";
+        onScreen(^{ [screen showNotice:notice]; });
+    }
+}
+
+void gba_window_present(const uint8_t *pixels, size_t length) {
+    @autoreleasepool {
+        if (length != pictureWidth * pictureHeight * 4) return;
+        CGDataProviderRef data = CGDataProviderCreateWithCFData(
+            (__bridge CFDataRef)[NSData dataWithBytes:pixels length:length]);
+        CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
+        CGImageRef image = CGImageCreate(pictureWidth, pictureHeight, 8, 32, pictureWidth * 4, rgb,
+            (CGBitmapInfo)kCGImageAlphaNoneSkipLast, data, NULL, false, kCGRenderingIntentDefault);
+        CGColorSpaceRelease(rgb);
+        CGDataProviderRelease(data);
+        pthread_mutex_lock(&lock);
+        CGImageRef missed = picture;
+        picture = image;
+        pthread_mutex_unlock(&lock);
+        if (missed) {
+            // The main thread was busy. It will take this one instead.
+            CGImageRelease(missed);
+            return;
+        }
+        onScreen(^{
+            pthread_mutex_lock(&lock);
+            CGImageRef newest = picture;
+            picture = NULL;
+            pthread_mutex_unlock(&lock);
+            [screen showPicture:newest];
+            CGImageRelease(newest);
+        });
+    }
+}

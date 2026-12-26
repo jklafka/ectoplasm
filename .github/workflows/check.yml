@@ -120,3 +120,42 @@ jobs:
           sh mac/bundle.sh
           mv target/Ectoplasm.app "$RUNNER_TEMP/" && mv target/sdl3 target/moved
           "$RUNNER_TEMP/Ectoplasm.app/Contents/MacOS/ectoplasm" | cmp - target/frame.ppm
+
+  # Play in the iPhone simulator, then compile for a real phone without signing.
+  ios-app:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        env:
+          BLOOD_SHA256: 7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128
+        run: |
+          archive="blood-$BLOOD_VERSION-macos-arm64.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/$archive"
+          echo "$BLOOD_SHA256  $RUNNER_TEMP/$archive" | shasum -a 256 -c -
+          mkdir "$RUNNER_TEMP/blood"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: blood load .
+      - run: |
+          mkdir -p target
+          blood build ectoplasm.main -o target/ectoplasm
+      - name: Play in the simulator
+        run: sh ios/smoke.sh target/ios-smoke
+      - name: Build for a phone
+        run: |
+          xcodebuild build -quiet -project ios/Ectoplasm.xcodeproj -scheme Ectoplasm -configuration Release \
+            -destination generic/platform=iOS -derivedDataPath target/ios CODE_SIGNING_ALLOWED=NO
+          app=target/ios/Build/Products/Release-iphoneos/Ectoplasm.app
+          lipo -info "$app/Ectoplasm"
+          du -sh "$app"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-player
+          path: target/ios-smoke/pictures
+          if-no-files-found: ignore

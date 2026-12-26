@@ -3,7 +3,7 @@ Package {
     src: "src"
     entry: "ectoplasm.main"
     ffi: .Some { value: Ffi {
-        symbols: ["gba_window_*", "gba_input_*", "gba_reference_*"]
+        symbols: ["gba_window_*", "gba_player_*", "gba_input_*", "gba_reference_*"]
         common: Link { c_sources: ["native/reference.c", "native/bar.c"] }
         // SDL3 comes from mac/sdl.sh.
         macos: Link {
