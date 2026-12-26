@@ -84,7 +84,17 @@ priv fn player<C: Console>(cart: Vec<u8>, rom_path: str, config: str, history: u
     let turn: u64 = 0
     let another = false
     while true {
+        // Bits: 0 quit, 1 out of focus, 2 another cartridge was chosen, 3 save
+        // everything now, 4 go on from the automatic state.
         let status = Window.poll()
+        // A phone may end the app at any time once it is out of sight.
+        if (status & 8) != 0 {
+            keep_battery(mut m, save_path)?
+            if (status & 5) == 0 && !auto_save(mut m, slots) {
+                std.sys.Stdio.eprintln("Could not write the automatic save state.")
+            }
+        }
+        if (status & 16) != 0 { continue_game(mut m, mut slots) }
         if (status & 5) != 0 {
             another = (status & 4) != 0
             break
@@ -328,4 +338,11 @@ priv fn flush_save_data<C: Console>(mut m: C, path: str) needs { std.sys.Fs } fa
         std.sys.Fs.write_atomic(path, m.battery().view_of())?
         m.set_dirty(false)
     }
+}
+
+/// Write the battery memory even if only a cartridge clock moved on, so that
+/// it matches the automatic state written next.
+priv fn keep_battery<C: Console>(mut m: C, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !path.is_empty() && std.sys.Fs.exists(path)? { m.set_dirty(true) }
+    flush_save_data(mut m, path)?
 }

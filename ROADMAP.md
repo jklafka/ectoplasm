@@ -320,6 +320,16 @@ Fed 0.2% too fast, a real sound device settled at 15 to 44 ms of waiting sound.
 Not tried: a real Linux desktop, Wayland, a real gamepad, audible sound, the
 open dialog, and the mGBA comparison on Linux.
 
+## iPhone app
+
+CI compiles it for a phone and plays the built-in game in the iPhone 16 Pro
+simulator: touch in both orientations, the menus, a save state, and going on
+after the app was ended. On Linux the emulator library was called from a second
+thread, and a continued game showed the frame it had stopped on.
+
+Not tried: a real iPhone, its speed, sound and battery use, importing from the
+Files app, a gamepad, and phone calls or other interruptions.
+
 ## Known input gaps
 
 Controls have synthetic tests for keyboard and gamepad mappings. No physical

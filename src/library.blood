@@ -1,0 +1,14 @@
+namespace ectoplasm
+
+/// Play on a system where an app hosts the emulator, such as iOS. The host owns
+/// the main thread and calls this from another one. An empty path is the
+/// built-in game. Returns the player's exit code, or 3 when a file failed.
+@export("gba_player_run")
+pub fn player_run(path: [u8], history: u64) -> u8 {
+    let text = std.text.from_utf8_slice(path) ?? ""
+    provide { std.os.Libc, Window } {
+        provide { std.sys.SystemFs, std.sys.SystemStdio } {
+            play_all(text, "", history) catch { std.sys.IoError { .. } => 3 }
+        }
+    }
+}

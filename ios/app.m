@@ -1,0 +1,257 @@
+// The iOS app: one screen with the picture, touch controls and two menus.
+#import "host.h"
+
+static NSString *const lastGame = @"LastGame";
+
+@interface PausingButton : UIButton
+@property (copy) void (^opened)(BOOL open);
+@end
+
+@implementation PausingButton
+- (void)contextMenuInteraction:(UIContextMenuInteraction *)menu
+    willDisplayMenuForConfiguration:(UIContextMenuConfiguration *)configuration
+                           animator:(id<UIContextMenuInteractionAnimating>)animator {
+    [super contextMenuInteraction:menu willDisplayMenuForConfiguration:configuration animator:animator];
+    self.opened(YES);
+}
+- (void)contextMenuInteraction:(UIContextMenuInteraction *)menu
+       willEndForConfiguration:(UIContextMenuConfiguration *)configuration
+                      animator:(id<UIContextMenuInteractionAnimating>)animator {
+    [super contextMenuInteraction:menu willEndForConfiguration:configuration animator:animator];
+    self.opened(NO);
+}
+@end
+
+@interface PlayerScreen : UIViewController <HostScreen>
+- (void)openFile:(NSURL *)file;
+@property (nonatomic) BOOL active;
+@end
+
+@implementation PlayerScreen {
+    UIView *picture;
+    ControlPad *pad;
+    UILabel *notice;
+    UIButton *games;
+    PausingButton *menu;
+    CGFloat shape; // Width of the picture over its height.
+    BOOL shoulders, four, menuOpen, alertOpen, listOpen, started;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = UIColor.blackColor;
+    shape = 1.5;
+    shoulders = YES;
+    picture = [UIView new];
+    picture.layer.magnificationFilter = kCAFilterNearest;
+    picture.isAccessibilityElement = YES;
+    picture.accessibilityLabel = @"Game picture";
+    pad = [ControlPad new];
+    notice = [UILabel new];
+    notice.textColor = UIColor.whiteColor;
+    notice.font = [UIFont systemFontOfSize:13];
+    notice.textAlignment = NSTextAlignmentCenter;
+    notice.numberOfLines = 2;
+    notice.accessibilityIdentifier = @"Notice";
+    __weak PlayerScreen *weak = self;
+    games = [UIButton systemButtonWithPrimaryAction:[UIAction actionWithTitle:@"Games" image:nil identifier:nil
+        handler:^(UIAction *_) { [weak showGames]; }]];
+    menu = [PausingButton buttonWithType:UIButtonTypeSystem];
+    [menu setTitle:@"Menu" forState:UIControlStateNormal];
+    menu.menu = [self commands];
+    menu.showsMenuAsPrimaryAction = YES;
+    menu.opened = ^(BOOL open) { [weak menuIsOpen:open]; };
+    games.tintColor = menu.tintColor = UIColor.whiteColor;
+    for (UIView *view in @[picture, pad, notice, games, menu]) [self.view addSubview:view];
+    host_screen(self);
+}
+
+// These press the keys that the default controls give each command.
+- (UIMenu *)commands {
+    UIAction *(^press)(NSString *, NSString *, unsigned) = ^(NSString *title, NSString *symbol, unsigned key) {
+        return [UIAction actionWithTitle:title image:[UIImage systemImageNamed:symbol] identifier:nil
+            handler:^(UIAction *_) { host_tap(key); }];
+    };
+    UIMenu *(^group)(NSArray *) = ^(NSArray *items) {
+        return [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:items];
+    };
+    UIAction *reset = press(@"Reset Game", @"arrow.counterclockwise", 'r');
+    reset.attributes = UIMenuElementAttributesDestructive;
+    return [UIMenu menuWithTitle:@"" children:@[
+        group(@[press(@"Save State", @"square.and.arrow.down", 't'), press(@"Load State", @"square.and.arrow.up", 'g'),
+                press(@"Undo Load", @"arrow.uturn.backward", 'b'),
+                press(@"Next Slot", @"chevron.right", ']'), press(@"Previous Slot", @"chevron.left", '[')]),
+        group(@[press(@"Lock Fast Forward", @"forward", 'f'), press(@"Fast Forward Speed", @"speedometer", 'v')]),
+        group(@[press(@"Sound On or Off", @"speaker.wave.2", 'm')]),
+        group(@[reset]),
+    ]];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    CGRect all = self.view.bounds, safe = UIEdgeInsetsInsetRect(all, self.view.safeAreaInsets);
+    BOOL wide = all.size.width > all.size.height;
+    CGFloat top = CGRectGetMinY(safe) + (wide ? 4 : 0), left = CGRectGetMinX(safe), right = CGRectGetMaxX(safe);
+    CGFloat height = wide ? safe.size.height : MIN(safe.size.width / shape, safe.size.height * 0.5);
+    CGFloat width = height * shape;
+    games.frame = CGRectMake(left + 4, top, 76, 40);
+    menu.frame = CGRectMake(right - 80, top, 76, 40);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    picture.frame = CGRectMake(round(CGRectGetMidX(all) - width / 2), wide ? CGRectGetMinY(safe) : top + 44, width, height);
+    [CATransaction commit];
+    pad.frame = all;
+    if (wide) {
+        notice.frame = CGRectMake(CGRectGetMinX(picture.frame), CGRectGetMaxY(safe) - 24, width, 20);
+        [pad arrangeIn:CGRectMake(left, top + 40, safe.size.width, CGRectGetMaxY(safe) - top - 40)
+            wide:YES shoulders:shoulders four:four];
+    } else {
+        notice.frame = CGRectMake(left + 84, top, safe.size.width - 168, 40);
+        CGFloat below = CGRectGetMaxY(picture.frame) + 8;
+        [pad arrangeIn:CGRectMake(left, below, safe.size.width, CGRectGetMaxY(safe) - below - 4)
+            wide:NO shoulders:shoulders four:four];
+    }
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    listOpen = NO;
+    [self settle];
+    if (started) return;
+    started = YES;
+    // The name is written when the app leaves the screen in good order. After a
+    // crash it is missing, so that a broken game cannot keep the app from opening.
+    NSUserDefaults *settings = NSUserDefaults.standardUserDefaults;
+    NSString *name = [settings stringForKey:lastGame];
+    [settings removeObjectForKey:lastGame];
+    NSString *path = name.length ? [Library.folder stringByAppendingPathComponent:name] : @"";
+    host_start([NSFileManager.defaultManager fileExistsAtPath:path] ? path : @"");
+}
+
+- (BOOL)prefersStatusBarHidden { return YES; }
+- (BOOL)prefersHomeIndicatorAutoHidden { return YES; }
+// Thumbs play near the edges. Ask for a second swipe before leaving the game.
+- (UIRectEdge)preferredScreenEdgesDeferringSystemGestures { return UIRectEdgeAll; }
+
+- (void)settle { host_pause(!self.active || menuOpen || alertOpen || listOpen); }
+
+- (void)setActive:(BOOL)active {
+    _active = active;
+    UIApplication.sharedApplication.idleTimerDisabled = active; // Gamepads do not keep it awake.
+    [self settle];
+}
+
+- (void)menuIsOpen:(BOOL)open {
+    menuOpen = open;
+    [self settle];
+}
+
+- (void)alertIsOpen:(BOOL)open {
+    alertOpen = open;
+    [self settle];
+}
+
+- (void)showGames {
+    Library *library = [[Library alloc] initWithStyle:UITableViewStyleInsetGrouped];
+    __weak PlayerScreen *weak = self;
+    library.choose = ^(NSString *path) { host_play(path); };
+    library.tell = ^(NSString *problem) { [weak tell:@"This file cannot be used." message:problem]; };
+    UINavigationController *sheet = [[UINavigationController alloc] initWithRootViewController:library];
+    sheet.modalPresentationStyle = UIModalPresentationFullScreen; // So that viewDidAppear resumes the game.
+    listOpen = YES;
+    [self settle];
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)openFile:(NSURL *)file {
+    NSString *problem = nil;
+    NSString *path = [Library import:file problem:&problem];
+    [self dismissViewControllerAnimated:NO completion:nil];
+    if (!path) [self tell:@"This file cannot be used." message:problem];
+    else host_play(path);
+}
+
+- (void)openWidth:(size_t)width height:(size_t)height television:(BOOL)television {
+    // Televisions stretched each dot of these consoles to 8:7.
+    shape = (television ? 8.0 / 7 : 1) * width / height;
+    shoulders = height == 160 || height == 224; // Game Boy Advance and Super Nintendo.
+    four = height == 224;
+    [self.view setNeedsLayout];
+}
+
+- (void)showPicture:(CGImageRef)image {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    picture.layer.contents = (__bridge id)image;
+    [CATransaction commit];
+}
+
+- (void)showNotice:(NSString *)text { notice.text = text; }
+
+- (void)tell:(NSString *)title message:(NSString *)message {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:message
+        preferredStyle:UIAlertControllerStyleAlert];
+    __weak PlayerScreen *weak = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault
+        handler:^(UIAlertAction *_) { [weak alertIsOpen:NO]; }]];
+    [self alertIsOpen:YES];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+@end
+
+@interface SceneDelegate : UIResponder <UIWindowSceneDelegate>
+@property (strong, nonatomic) UIWindow *window;
+@end
+
+@implementation SceneDelegate {
+    PlayerScreen *player;
+    UIBackgroundTaskIdentifier saving;
+}
+
+- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
+    saving = UIBackgroundTaskInvalid;
+    player = [PlayerScreen new];
+    self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
+    self.window.rootViewController = player;
+    [self.window makeKeyAndVisible];
+    [self scene:scene openURLContexts:options.URLContexts];
+}
+
+- (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)contexts {
+    if (contexts.count) [player openFile:contexts.anyObject.URL];
+}
+
+- (void)sceneDidBecomeActive:(UIScene *)scene { player.active = YES; }
+- (void)sceneWillResignActive:(UIScene *)scene { player.active = NO; }
+- (void)sceneWillEnterForeground:(UIScene *)scene {
+    host_show();
+    [self doneSaving];
+}
+
+- (void)doneSaving {
+    if (saving == UIBackgroundTaskInvalid) return;
+    [UIApplication.sharedApplication endBackgroundTask:saving];
+    saving = UIBackgroundTaskInvalid;
+}
+
+- (void)sceneDidEnterBackground:(UIScene *)scene {
+    [self doneSaving];
+    saving = [UIApplication.sharedApplication beginBackgroundTaskWithExpirationHandler:^{ [self doneSaving]; }];
+    host_hide(^{
+        [NSUserDefaults.standardUserDefaults setObject:host_game().lastPathComponent forKey:lastGame];
+        [self doneSaving];
+    });
+}
+
+@end
+
+@interface AppDelegate : UIResponder <UIApplicationDelegate>
+@end
+
+@implementation AppDelegate
+@end
+
+int main(int count, char *arguments[]) {
+    @autoreleasepool { return UIApplicationMain(count, arguments, nil, NSStringFromClass(AppDelegate.class)); }
+}

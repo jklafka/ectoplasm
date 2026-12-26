@@ -1,6 +1,6 @@
 # Guide
 
-A Game Boy, Game Boy Advance, NES and Super Nintendo emulator for macOS and Linux written in [Blood](https://github.com/anomalyco/blood).
+A Game Boy, Game Boy Advance, NES and Super Nintendo emulator for macOS, Linux and iPhone written in [Blood](https://github.com/anomalyco/blood).
 Play the built-in paddle game or load an external `.gba`, `.nes` or `.sfc` file. No external ROMs or BIOS files are included.
 
 The [cartridge](../src/paddle.blood) contains
@@ -97,6 +97,32 @@ file on the window opens it.
 | Control-Q or Control-W | Quit |
 
 The open dialog needs a desktop portal or `zenity`.
+
+### iPhone
+
+The iPhone app is new and needs iOS 17 or later. Build it on a Mac with Apple
+silicon, Xcode and Blood 0.0.19. The folder with `blood` must be on the PATH
+that your shell sets, because Xcode asks it.
+
+1. Connect the phone, and turn on **Settings > Privacy & Security > Developer Mode** on it.
+2. Open `ios/Ectoplasm.xcodeproj`. Under **Signing & Capabilities** of the Ectoplasm
+   target, choose your Apple ID as the team. If Xcode says that the bundle
+   identifier is taken, change it to one of your own.
+3. Choose the phone at the top of the window and press Run. The first time, the phone
+   asks you to trust yourself under **Settings > General > VPN & Device Management**.
+
+With a free Apple ID the app opens for seven days. Run it from Xcode again to
+renew it. Your games and saves stay unless you delete the app.
+
+**Games** lists your cartridges and imports more. They are in the Ectoplasm folder
+in the Files app, next to their saves, so back up that folder. **Menu** has save
+states, fast forward, sound and reset. Hold ◀◀ to rewind and ▶▶ to fast forward.
+Gamepads work with the default controls. The controls file, a hardware keyboard
+and the light gun are not supported on the phone.
+
+The app saves when you leave it, and a game goes on from there when you open it
+again. If the game has written a newer battery save since then, it starts from
+that save instead. The phone's silent switch also silences games.
 
 ## Controls
 
