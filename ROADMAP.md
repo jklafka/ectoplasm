@@ -71,6 +71,8 @@ screenshots but use the same display table as demos that match.
 |---|---|
 | Mega Man X (USA, revision 1) | Plays the first stage. Running, jumping, charged shots, enemies and damage work. Start with `500:- 4:t 120:- 4:t 120:- 4:t 150:- 4:t 1000:-`. |
 | Super Castlevania IV (USA) | Enters a name and reaches block 1-1. Start with `600:- 4:t 120:- 4:t 200:- 4:j 30:- 4:t 60:- 4:t 1500:-`. |
+| Super Mario World (USA) | Plays Yoshi's House and the start of Yoshi's Island 2. The map, message boxes, running, jumping, stomping, losing a life and starting over work. Start with `900:- 6:t 90:- 6:j 90:- 6:j 90:- 6:j 1000:- 6:j 400:-`. |
+| A Link to the Past (USA) | Plays the opening up to walking and the item menu in Link's house. A new file is still there on a fresh start. Saving during play was not reached. |
 
 ### SNES follow-ups
 
@@ -308,7 +310,12 @@ about 1 dB on average below 8 kHz. Overall this emulator is a third quieter. At 
 noise settings mGBA is quieter than at neighboring ones, which was taken for an
 error there. None of it was compared with a console.
 
-## Linux player
+## Mac and Linux player
+
+Both use the same SDL3 code. In a real Mac window, made-up events tested the
+menus, keys, focus, the bar, the light gun and quitting. The finished app opened a
+cartridge from Finder, played it and saved its state on quit. The first release,
+v0.1, still has the older AppKit window.
 
 CI builds it on Debian 13 and runs the built-in game on an invisible X11
 screen. The window appears, a held key moves the paddle and Escape quits. On a
@@ -320,7 +327,7 @@ open dialog, and the mGBA comparison on Linux.
 
 ## iPhone app
 
-CI is set up to compile it for a phone and to play the built-in game in the
+CI compiles it for a phone and plays the built-in game in the iPhone 16 Pro
 simulator: touch in both orientations, the menus, a save state, and going on
 after the app was ended. On Linux the emulator library was called from a second
 thread, and a continued game showed the frame it had stopped on.
