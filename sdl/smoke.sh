@@ -35,6 +35,14 @@ sleep 1
 xdotool keyup d
 shot moved
 same still moved && fail "the paddle ignored a key"
+# The bar comes up with the pointer. Its first button stops the ball.
+xdotool mousemove --window "$window" 18 625
+sleep 1
+shot bar
+same moved bar && fail "the bar did not appear"
+xdotool click 1
+sleep 1
+xdotool getwindowname "$window" | grep -q Paused || fail "the pause button did nothing"
 xdotool key Escape
 sleep 2
 kill -0 $game 2>/dev/null && fail "Escape did not quit"

@@ -54,6 +54,11 @@ controls. The emulator maps the full keypad for other cartridges.
 NES cartridges use the same keys without L and R. Super Nintendo cartridges
 also use H for X and L for Y. These are the defaults. See [Controls](#controls) to change them or use a gamepad.
 
+Move the pointer over the window to bring up a see-through bar at the bottom.
+It pauses, saves and loads the current state slot, mutes, and sets the volume.
+It disappears two seconds after the pointer stops. The Mac app remembers the volume.
+Once a light gun is in use, only the bottom edge of the window brings it up.
+
 **M** toggles sound, **P** pauses or resumes, **N** advances a single paused frame, **R** resets
 and **Escape** closes the window. Switching away pauses execution and releases
 all buttons. Resize the window for integer scaling, or press Control-Command-F for full screen.

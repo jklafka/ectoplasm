@@ -10,7 +10,8 @@ compiler repository is not part of the project.
   for the bus, `cpu.blood` for instructions, and `timing.blood` for scheduling.
   Fix hardware behavior across cartridges. Avoid game-specific patches.
 - Keep native window and sound code in `mac/` for macOS and `sdl/` for Linux.
-  Both have the functions that `src/player.blood` declares. The optional
+  Both have the functions that `src/player.blood` declares. The bar at the
+  bottom of the window is in `native/bar.c`, which both use. The optional
   reference emulator is in `native/`. Normal builds and tests must work without mGBA.
 - Preserve WASD for the D-pad, J/K for A/B, U/I for L/R and Return/Shift
   for Start/Select. Document input and CLI changes in docs/GUIDE.md.

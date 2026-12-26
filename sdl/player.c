@@ -6,6 +6,7 @@
 
 #if __has_include(<SDL3/SDL.h>)
 #include <SDL3/SDL.h>
+#include "../native/bar.h"
 
 #ifdef __ELF__
 // Ask for the library only when its headers were there to compile against, so
@@ -21,7 +22,7 @@ enum { rate = 32768, target = 2048, start = 3072, most = 6144 };
 
 static SDL_Window *window;
 static SDL_Renderer *renderer;
-static SDL_Texture *texture;
+static SDL_Texture *texture, *barTexture;
 static SDL_AudioStream *stream;
 static bool playing;
 static Uint64 deadline, frameTime;
@@ -82,9 +83,11 @@ void gba_window_close(void) {
         pads[i] = NULL;
     }
     SDL_DestroyTexture(texture);
+    SDL_DestroyTexture(barTexture);
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
-    texture = NULL;
+    texture = barTexture = NULL;
+    bar_hide();
     renderer = NULL;
     window = NULL;
     clearInput();
@@ -193,7 +196,7 @@ uint64_t gba_window_pointer(void) {
     SDL_FPoint at;
     SDL_MouseButtonFlags buttons = SDL_GetMouseState(&x, &y);
     bool inside = SDL_GetMouseFocus() == window && aim(x, y, &at);
-    bool held = clicked || (buttons & SDL_BUTTON_LMASK);
+    bool held = clicked || ((buttons & SDL_BUTTON_LMASK) && !bar_held());
     clicked = false;
     if (inside && held) gun = true;
     if (!gun) return 0;
@@ -203,6 +206,20 @@ uint64_t gba_window_pointer(void) {
         row = (uint64_t)SDL_min(at.y, 254);
     }
     return column | row << 8 | (uint64_t)held << 16 | 1 << 17;
+}
+
+static void followPointer(void) {
+    float x = 0, y = 0;
+    int width = 0, height = 0;
+    SDL_GetMouseState(&x, &y);
+    SDL_GetWindowSize(window, &width, &height);
+    bar_pointer(x, height - y, width, SDL_GetMouseFocus() == window, gun, SDL_GetTicksNS() / 1e9);
+}
+
+static bool pressBar(const SDL_MouseButtonEvent *button) {
+    int height = 0;
+    SDL_GetWindowSize(window, NULL, &height);
+    return bar_press(button->x, height - button->y);
 }
 
 static void handle(const SDL_Event *event) {
@@ -221,7 +238,13 @@ static void handle(const SDL_Event *event) {
             break;
         }
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
-            if (event->button.button == SDL_BUTTON_LEFT && aim(event->button.x, event->button.y, &at)) clicked = true;
+            if (event->button.button == SDL_BUTTON_LEFT && !pressBar(&event->button) &&
+                aim(event->button.x, event->button.y, &at)) clicked = true;
+            break;
+        case SDL_EVENT_MOUSE_BUTTON_UP:
+            if (event->button.button != SDL_BUTTON_LEFT || !bar_held()) break;
+            followPointer();
+            bar_release();
             break;
         case SDL_EVENT_GAMEPAD_ADDED: fillPads(); break;
         case SDL_EVENT_GAMEPAD_REMOVED:
@@ -280,7 +303,8 @@ static void readInput(void) {
 static int waitingSamples(void) { return stream ? SDL_GetAudioStreamQueued(stream) / (int)sizeof(int16_t) : 0; }
 
 // Bit 0 asks the player to quit. Bit 1 reports that the window lost focus.
-// Bit 2 reports that another cartridge was chosen.
+// Bit 2 reports that another cartridge was chosen. Bits 8 to 11 are clicks on
+// the bar: pause, save state, load state and mute.
 uint64_t gba_window_poll(void) {
     SDL_zeroa(taps);
     Uint64 now = SDL_GetTicksNS();
@@ -306,10 +330,12 @@ uint64_t gba_window_poll(void) {
     if (SDL_GetAtomicPointer(&chosen)) return 4;
     if (!(SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)) {
         clearInput();
+        bar_hide();
         return 2;
     }
     readInput();
-    return 0;
+    followPointer();
+    return bar_commands();
 }
 
 uint64_t gba_input_bank(uint64_t bank) { return bank < banks ? current[bank] : 0; }
@@ -348,6 +374,26 @@ void gba_window_title(const uint8_t *text, size_t length) {
     SDL_free(title);
 }
 
+static void drawBar(void) {
+    int width = 0, height = 0, pixels = 0, lines = 0;
+    SDL_GetWindowSize(window, &width, &height);
+    SDL_GetRenderOutputSize(renderer, &pixels, &lines);
+    BarPicture bar = bar_picture(width);
+    if (bar.opacity == 0 || width == 0) return;
+    if (!barTexture || barTexture->w != bar.width) {
+        SDL_DestroyTexture(barTexture);
+        barTexture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, bar.width, barHeight);
+        if (!barTexture) return;
+        SDL_SetTextureScaleMode(barTexture, SDL_SCALEMODE_NEAREST);
+        SDL_SetTextureBlendMode(barTexture, SDL_BLENDMODE_BLEND);
+    }
+    float dot = (float)(bar.unit * pixels / width);
+    SDL_FRect at = {0, lines - barHeight * dot, bar.width * dot, barHeight * dot};
+    SDL_UpdateTexture(barTexture, NULL, bar.pixels, bar.width * 4);
+    SDL_SetTextureAlphaModFloat(barTexture, (float)bar.opacity);
+    SDL_RenderTexture(renderer, barTexture, NULL, &at);
+}
+
 void gba_window_present(const uint8_t *pixels, size_t length) {
     if (length != (size_t)pictureWidth * pictureHeight * 4) return;
     SDL_FRect picture = place();
@@ -355,6 +401,7 @@ void gba_window_present(const uint8_t *pixels, size_t length) {
     SDL_SetRenderDrawColor(renderer, 64, 64, 64, 255);
     SDL_RenderClear(renderer);
     SDL_RenderTexture(renderer, texture, NULL, &picture);
+    drawBar();
     SDL_RenderPresent(renderer);
 }
 
@@ -368,6 +415,7 @@ uint64_t gba_window_audio(const int16_t *samples, size_t count) {
             return 0;
         }
     }
+    SDL_SetAudioStreamGain(stream, bar_gain());
     // Sound that piles up while the device starts would stay late for good.
     // Skip a little of it. Emptying the queue would leave a gap instead.
     if (playing && waitingSamples() > most) return 1;

@@ -2,16 +2,18 @@
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import "input.h"
+#import "../native/bar.h"
 
 int64_t sound_waiting(void); // In sound.m.
 
 static NSWindow *window;
-static CALayer *screenLayer;
+static CALayer *screenLayer, *barLayer;
 static double deadline, frameTime;
 static size_t pictureWidth, pictureHeight;
 static bool narrowPixels; // The console was made for a television.
 static NSString *chosen;  // A cartridge picked from the menu or Finder.
 static NSString *const shapeSetting = @"TelevisionShape";
+static NSString *const volumeSetting = @"Volume";
 
 // Televisions stretched each dot of these consoles to 8:7.
 static CGFloat pixelWidth(void) {
@@ -61,7 +63,8 @@ static void startApplication(void) {
     if (menu) return;
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
-    [NSUserDefaults.standardUserDefaults registerDefaults:@{shapeSetting: @YES}];
+    [NSUserDefaults.standardUserDefaults registerDefaults:@{shapeSetting: @YES, volumeSetting: @1}];
+    bar_set_volume([NSUserDefaults.standardUserDefaults doubleForKey:volumeSetting]);
     menu = [PlayerMenu new];
     NSApp.delegate = menu;
     NSApp.mainMenu = [NSMenu new];
@@ -98,6 +101,9 @@ uint64_t gba_window_open(uint64_t width, uint64_t height, uint64_t clocks, uint6
         screenLayer.magnificationFilter = kCAFilterNearest;
         screenLayer.minificationFilter = kCAFilterNearest;
         [window.contentView.layer addSublayer:screenLayer];
+        barLayer = [CALayer layer];
+        barLayer.magnificationFilter = kCAFilterNearest;
+        [window.contentView.layer addSublayer:barLayer];
         [window center];
         [window makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
@@ -114,7 +120,7 @@ uint64_t gba_window_pointer(void) {
     CGRect picture = screenLayer.frame;
     NSPoint at = window.mouseLocationOutsideOfEventStream;
     bool inside = CGRectContainsPoint(picture, at) && picture.size.width > 0;
-    bool down = clicked || (NSEvent.pressedMouseButtons & 1);
+    bool down = clicked || ((NSEvent.pressedMouseButtons & 1) && !bar_held());
     clicked = false;
     if (inside && down) gun = true;
     if (!gun) return 0;
@@ -126,8 +132,15 @@ uint64_t gba_window_pointer(void) {
     return x | y << 8 | (uint64_t)down << 16 | 1 << 17;
 }
 
+static void followPointer(void) {
+    NSPoint at = window.mouseLocationOutsideOfEventStream;
+    NSRect bounds = window.contentView.bounds;
+    bar_pointer(at.x, at.y, bounds.size.width, NSPointInRect(at, bounds), gun, CACurrentMediaTime());
+}
+
 // Bit 0 asks the player to quit. Bit 1 reports that the window lost focus.
-// Bit 2 reports that another cartridge was chosen.
+// Bit 2 reports that another cartridge was chosen. Bits 8 to 11 are clicks on
+// the bar: pause, save state, load state and mute.
 uint64_t gba_window_poll(void) {
     @autoreleasepool {
         // Pump events while waiting for the next frame. Keep very short taps.
@@ -150,8 +163,14 @@ uint64_t gba_window_poll(void) {
             } else if (event.type == NSEventTypeKeyDown || event.type == NSEventTypeKeyUp) {
                 input_key(event);
             } else {
-                if (event.type == NSEventTypeLeftMouseDown && event.window == window &&
-                    CGRectContainsPoint(screenLayer.frame, event.locationInWindow)) clicked = true;
+                NSPoint at = event.locationInWindow;
+                if (event.type == NSEventTypeLeftMouseUp && bar_held()) {
+                    followPointer();
+                    bar_release();
+                    [NSUserDefaults.standardUserDefaults setDouble:bar_volume() forKey:volumeSetting];
+                }
+                if (event.type == NSEventTypeLeftMouseDown && event.window == window && window.keyWindow &&
+                    !bar_press(at.x, at.y) && CGRectContainsPoint(screenLayer.frame, at)) clicked = true;
                 [NSApp sendEvent:event];
             }
             if (!window.keyWindow) input_clear();
@@ -163,10 +182,12 @@ uint64_t gba_window_poll(void) {
         if (!window.visible && !window.miniaturized) return 1;
         if (!window.keyWindow || !NSApp.active) {
             input_clear();
+            bar_hide();
             return 2;
         }
         input_end();
-        return 0;
+        followPointer();
+        return bar_commands();
     }
 }
 
@@ -201,6 +222,21 @@ void gba_window_title(const uint8_t *text, size_t length) {
     }
 }
 
+static void drawBar(CGFloat width) {
+    BarPicture bar = bar_picture(width);
+    barLayer.opacity = bar.opacity;
+    if (bar.opacity == 0) return;
+    CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
+    CGContextRef copy = CGBitmapContextCreate((void *)bar.pixels, bar.width, barHeight, 8, bar.width * 4, rgb,
+        (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGImageRef image = CGBitmapContextCreateImage(copy);
+    barLayer.frame = CGRectMake(0, 0, bar.width * bar.unit, barHeight * bar.unit);
+    barLayer.contents = (__bridge id)image;
+    CGImageRelease(image);
+    CGContextRelease(copy);
+    CGColorSpaceRelease(rgb);
+}
+
 void gba_window_present(const uint8_t *pixels, size_t length) {
     @autoreleasepool {
         if (length != pictureWidth * pictureHeight * 4) return;
@@ -218,6 +254,7 @@ void gba_window_present(const uint8_t *pixels, size_t length) {
         screenLayer.frame = CGRectMake(floor((size.width - across) / 2),
             floor((size.height - pictureHeight * scale) / 2), across, pictureHeight * scale);
         screenLayer.contents = (__bridge id)image;
+        drawBar(size.width);
         [CATransaction commit];
         CGImageRelease(image);
         CGColorSpaceRelease(rgb);
@@ -228,7 +265,8 @@ void gba_window_present(const uint8_t *pixels, size_t length) {
 void gba_window_close(void) {
     @autoreleasepool {
         [window close];
-        screenLayer = nil;
+        screenLayer = barLayer = nil;
+        bar_hide();
         window = nil;
         gun = clicked = false;
         input_clear();
