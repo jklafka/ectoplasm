@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  # The Blood update starts it for its own branch.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -11,9 +13,6 @@ permissions:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
-
-env:
-  BLOOD_VERSION: 0.0.19
 
 jobs:
   # The emulation is plain Blood code, so its tests do not need a Mac.
@@ -24,17 +23,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - name: Install Blood
-        env:
-          BLOOD_SHA256: 1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8
-        run: |
-          archive="blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" \
-            "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/$archive"
-          echo "$BLOOD_SHA256  $RUNNER_TEMP/$archive" | sha256sum -c -
-          mkdir "$RUNNER_TEMP/blood"
-          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/blood"
-          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/blood
       - run: blood load .
       - run: blood test
       - run: blood check
@@ -57,17 +46,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - name: Install Blood
-        env:
-          BLOOD_SHA256: 1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8
-        run: |
-          archive="blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" \
-            "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/$archive"
-          echo "$BLOOD_SHA256  $RUNNER_TEMP/$archive" | sha256sum -c -
-          mkdir "$RUNNER_TEMP/blood"
-          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/blood"
-          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/blood
       - run: blood load .
       - name: Build and compare the demo frames
         run: |
@@ -94,17 +73,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - name: Install Blood
-        env:
-          BLOOD_SHA256: 7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128
-        run: |
-          archive="blood-$BLOOD_VERSION-macos-arm64.tar.gz"
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" \
-            "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/$archive"
-          echo "$BLOOD_SHA256  $RUNNER_TEMP/$archive" | shasum -a 256 -c -
-          mkdir "$RUNNER_TEMP/blood"
-          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/blood"
-          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/blood
       - run: sh mac/sdl.sh
       - run: blood load .
       - name: Build and compare the demo frames
@@ -129,17 +98,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - name: Install Blood
-        env:
-          BLOOD_SHA256: 7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128
-        run: |
-          archive="blood-$BLOOD_VERSION-macos-arm64.tar.gz"
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" \
-            "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/$archive"
-          echo "$BLOOD_SHA256  $RUNNER_TEMP/$archive" | shasum -a 256 -c -
-          mkdir "$RUNNER_TEMP/blood"
-          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/blood"
-          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/blood
       - run: blood load .
       - run: |
           mkdir -p target
@@ -159,3 +118,21 @@ jobs:
           name: ios-player
           path: target/ios-smoke/pictures
           if-no-files-found: ignore
+
+  # A Blood update that passes everything goes in by itself.
+  blood-update:
+    if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/blood-')
+    needs: [emulator, linux-app, mac-app, ios-app]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - run: gh pr merge "$GITHUB_REF_NAME" --merge --match-head-commit "$GITHUB_SHA"
+      # A merge made by a workflow starts no other workflow.
+      - run: gh workflow run release.yml --ref main
