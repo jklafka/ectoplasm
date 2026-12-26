@@ -258,12 +258,35 @@ test "BIOS calls take time that grows with their work" {
     let m = boot([])
     let spent: [u64; 2] = [0, 0]
     for i in 0..2 {
-        m.busy = 0
+        m.service = 0
         m.r[0] = 0x02000000
         m.r[1] = 0x03000000
         m.r[2] = 8 << (i * 4)
         assert bios(mut m, 11)
-        spent[i] = m.busy
+        spent[i] = m.service
     }
     assert spent[0] > 100 && spent[1] - spent[0] == 120 * (3 + 1 + 11)
+}
+
+test "an interrupt is served in the middle of a long BIOS call" {
+    // Copy 64 KiB, then loop. The handler returns at once.
+    let m = boot(arm_bytes([0xef0b0000, 0xeafffffe, 0xe12fff1e]))
+    m.r[0] = 0x02000000
+    m.r[1] = 0x02010000
+    m.r[2] = 0x8000
+    store(mut m, 0x03007ffc, 4, ROM + 8)
+    store(mut m, 0x04000200, 2, 1)
+    store(mut m, 0x04000208, 2, 1)
+    assert run(mut m, 1000) && m.r[15] == ROM + 4
+    let left = m.service
+    assert left > 400000
+    request_irq(mut m, 1, 0)
+    assert run(mut m, 20)
+    assert bank(m.control) == 2 && m.service == 0 && m.irq_waits.len() == 1
+    store(mut m, 0x04000202, 2, 0)
+    // The call then goes on from where it was.
+    assert run(mut m, 200)
+    assert bank(m.control) != 2 && m.r[15] == ROM + 4
+    assert m.service > left - 220 && m.service < left - 100
+    assert run(mut m, left) && m.service == 0
 }

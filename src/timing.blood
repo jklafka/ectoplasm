@@ -164,6 +164,13 @@ priv fn hurry(mut m: Machine, end: u64) -> bool {
         if !m.fetched {
             if m.irq_check { deliver_irq(mut m) }
             if m.halted || m.busy != 0 { return true }
+            if m.service != 0 {
+                let soon = std.num.min(end, m.timer_due)
+                let part = std.num.min(m.service, soon - m.ticks)
+                m.service -= part
+                m.ticks += part
+                if m.ticks == soon { return true }
+            }
             m.busy = fetch(mut m)
             let due = std.num.min(end, m.timer_due)
             if m.ticks + m.busy >= due { return true }

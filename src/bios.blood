@@ -127,10 +127,12 @@ priv fn interrupt(mut m: Machine) {
     let handler = load(m, 0x03007ffc, 4)
     if handler == 0 { return }
     // Handlers can switch into system mode and enable nested interrupts.
-    // Suspend the caller's BIOS wait until this exact trampoline returns.
-    let wait = m.wait_mask
-    m.irq_waits.push(wait)
+    // Suspend the caller's BIOS call until this exact trampoline returns: what
+    // it waits for in the low word, or the clocks it still needs in the high.
+    let call = m.wait_mask | (m.service << 32)
+    m.irq_waits.push(call)
     m.wait_mask = 0
+    m.service = 0
     m.halted = false
     let status = cpsr(m)
     m.saved[2] = status
@@ -165,7 +167,9 @@ priv fn finish_irq(mut m: Machine) {
     m.r[15] = advance(m.r[14], 1, 4)
     restore_status(mut m)
     m.busy += 7
-    let wait = m.irq_waits.pop() ?? 0
+    let call = m.irq_waits.pop() ?? 0
+    let wait = call & MASK
+    m.service = call >> 32
     m.wait_mask = if wait != 0 && acknowledged(mut m, wait) { 0 } else { wait }
     m.halted = m.wait_mask != 0
     // The wait returns to the game through the end of the call handler.
@@ -243,7 +247,7 @@ priv fn unpack(mut m: Machine, src: u64, dst: u64, lz: bool, video: bool) -> boo
             if repeat { pos += 1 }
         }
     }
-    m.busy += clocks
+    m.service += clocks
     let i: u64 = 0
     while i < length {
         let value = data[i].to_u64()

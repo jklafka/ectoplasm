@@ -53,6 +53,7 @@ test "every hardware field survives a round trip" {
     m.lr = [7, 8, 9, 10, 11, 12]
     m.ticks = 4000
     m.busy = 21
+    m.service = 70000
     m.nonseq = false
     m.timer_clock = 3999
     m.timer_due = 5000
@@ -87,6 +88,7 @@ test "every hardware field survives a round trip" {
     let file = save_state(mut m, TEST_ROM)
     let n = boot([1, 2, 3, 4])
     assert load_state(mut n, TEST_ROM, file) == ""
+    assert n.busy == 21 && n.service == 70000
     assert n.r[3] == 103 && n.irq_waits == [5, 0, 9] && n.sp[0] == 6 && n.lr[5] == 12 && n.fiq[4] == 5
     assert n.flash_id && n.halted && n.thumb && n.negative && n.zero && n.carry && n.overflow && n.irq_check && !n.nonseq
     assert n.sound.held[0] == 0 - 128 && n.sound.held[1] == 127 && n.sound.head[1] == 31 && n.sound.fifo[9] == 200
