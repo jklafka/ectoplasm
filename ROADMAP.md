@@ -71,6 +71,8 @@ screenshots but use the same display table as demos that match.
 |---|---|
 | Mega Man X (USA, revision 1) | Plays the first stage. Running, jumping, charged shots, enemies and damage work. Start with `500:- 4:t 120:- 4:t 120:- 4:t 150:- 4:t 1000:-`. |
 | Super Castlevania IV (USA) | Enters a name and reaches block 1-1. Start with `600:- 4:t 120:- 4:t 200:- 4:j 30:- 4:t 60:- 4:t 1500:-`. |
+| Super Mario World (USA) | Plays Yoshi's House and the start of Yoshi's Island 2. The map, message boxes, running, jumping, stomping, losing a life and starting over work. Start with `900:- 6:t 90:- 6:j 90:- 6:j 90:- 6:j 1000:- 6:j 400:-`. |
+| A Link to the Past (USA) | Plays the opening up to walking and the item menu in Link's house. A new file is still there on a fresh start. Saving during play was not reached. |
 
 ### SNES follow-ups
 
