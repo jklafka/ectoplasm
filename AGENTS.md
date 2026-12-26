@@ -62,4 +62,4 @@ play. For a bigger step raise the version in `mac/Info.plist`.
 
 `.github/workflows/blood.yml` looks for a new Blood release once a day and opens
 a pull request. If all of `check.yml` passes it merges itself. If not, fix the
-code on that branch. To move by hand run `sh .github/blood.sh X.Y.Z`.
+code on that branch. `retry.yml` repeats runs that never got a machine. To move by hand run `sh .github/blood.sh X.Y.Z`.
