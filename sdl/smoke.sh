@@ -42,9 +42,16 @@ shot bar
 same moved bar && fail "the bar did not appear"
 xdotool click 1
 sleep 1
-xdotool getwindowname "$window" | grep -q Paused || fail "the pause button did nothing"
+echo "window: $(xdotool getwindowname "$window")"
+shot paused
+same bar paused && fail "the pause button did nothing"
+xdotool keydown a
+sleep 1
+xdotool keyup a
+shot frozen
+same paused frozen || fail "the paddle moved while paused"
 xdotool key Escape
 sleep 2
 kill -0 $game 2>/dev/null && fail "Escape did not quit"
 wait $game || fail "the player ended with an error"
-echo "window, picture, input and quit work"
+echo "window, picture, input, bar and quit work"
