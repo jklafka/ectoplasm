@@ -30,6 +30,8 @@ jobs:
           mkdir "$RUNNER_TEMP/blood"
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/blood"
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      # Before anything is compiled, so no part is built without a window.
+      - run: sh mac/sdl.sh
       - run: blood load .
       - run: blood test
       - name: Build the app
@@ -37,6 +39,7 @@ jobs:
           version=$(plutil -extract CFBundleShortVersionString raw mac/Info.plist)
           [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "mac/Info.plist says $version"; exit 1; }
           sh mac/bundle.sh
+          otool -L target/Ectoplasm.app/Contents/MacOS/ectoplasm | grep -q "@executable_path/../Frameworks/libSDL3.dylib"
           ditto -ck --keepParent target/Ectoplasm.app target/Ectoplasm.zip
       - name: Install it as a player would
         run: |
