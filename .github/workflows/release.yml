@@ -1,44 +1,41 @@
 name: release
 
-# A version tag builds the Mac app and publishes it.
+# Every change to the app on main becomes a release, which installed copies
+# then download by themselves.
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+    paths: ["src/**", "native/**", "sdl/**", "mac/**", "assets/**", "package.blood", "install.sh"]
+  workflow_dispatch:
 
 permissions:
   contents: write
 
-env:
-  BLOOD_VERSION: 0.0.19
+# One after another, so that each gets its own number.
+concurrency: release
 
 jobs:
   mac:
+    if: github.ref == 'refs/heads/main'
     runs-on: macos-15
     timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - name: Install Blood
-        env:
-          BLOOD_SHA256: 7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128
-        run: |
-          archive="blood-$BLOOD_VERSION-macos-arm64.tar.gz"
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" \
-            "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/$archive"
-          echo "$BLOOD_SHA256  $RUNNER_TEMP/$archive" | shasum -a 256 -c -
-          mkdir "$RUNNER_TEMP/blood"
-          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/blood"
-          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/blood
       # Before anything is compiled, so no part is built without a window.
       - run: sh mac/sdl.sh
       - run: blood load .
       - run: blood test
       - name: Build the app
         run: |
-          version=$(plutil -extract CFBundleShortVersionString raw mac/Info.plist)
-          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "mac/Info.plist says $version"; exit 1; }
-          sh mac/bundle.sh
+          newest=$(gh release view --json tagName --jq .tagName)
+          version=$(sh mac/version.sh "${newest#v}")
+          echo "version=$version" >> "$GITHUB_ENV"
+          ECTOPLASM_VERSION=$version sh mac/bundle.sh
           otool -L target/Ectoplasm.app/Contents/MacOS/ectoplasm | grep -q "@executable_path/../Frameworks/libSDL3.dylib"
           ditto -ck --keepParent target/Ectoplasm.app target/Ectoplasm.zip
       - name: Install it as a player would
@@ -48,6 +45,4 @@ jobs:
           "$RUNNER_TEMP/Ectoplasm.app/Contents/MacOS/ectoplasm" > target/frame.ppm
           test -s target/frame.ppm
       - name: Publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" target/Ectoplasm.zip --verify-tag --title "Ectoplasm $GITHUB_REF_NAME" --generate-notes
+        run: gh release create "v$version" target/Ectoplasm.zip --target "$GITHUB_SHA" --title "Ectoplasm v$version" --generate-notes

@@ -4,11 +4,16 @@ set -e
 cd "$(dirname "$0")/.."
 app=target/Ectoplasm.app
 sh mac/sdl.sh
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/Resources"
 blood build ectoplasm.main --lto=full -o "$app/Contents/MacOS/ectoplasm"
 cp target/sdl3/lib/libSDL3.dylib "$app/Contents/Frameworks/"
 install_name_tool -change "$PWD/target/sdl3/lib/libSDL3.dylib" @executable_path/../Frameworks/libSDL3.dylib \
     "$app/Contents/MacOS/ectoplasm" 2>/dev/null
 cp mac/Info.plist "$app/Contents/Info.plist"
+if [ -n "$ECTOPLASM_VERSION" ]; then
+    plutil -replace CFBundleShortVersionString -string "$ECTOPLASM_VERSION" "$app/Contents/Info.plist"
+    plutil -replace CFBundleVersion -string "$ECTOPLASM_VERSION" "$app/Contents/Info.plist"
+fi
+cp install.sh mac/update.sh "$app/Contents/Resources/"
 codesign --force --deep --sign - "$app"
 echo "Built $app"

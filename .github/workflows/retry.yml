@@ -1,0 +1,32 @@
+name: retry
+
+# GitHub gives up on a job after 15 minutes without a free Mac. Try such runs
+# again, but none that really failed or that a newer push has replaced.
+on:
+  workflow_run:
+    workflows: [check, release]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 8
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN: ${{ github.event.workflow_run.id }}
+    steps:
+      - run: |
+          jobs=$(gh api "repos/$GH_REPO/actions/runs/$RUN/jobs" \
+            --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | .id')
+          [ -n "$jobs" ] || exit 0
+          for job in $jobs; do
+            gh api "repos/$GH_REPO/check-runs/$job/annotations" --jq '.[].message' | grep -q "not acquired by Runner" \
+              || { echo "Job $job had a machine or was stopped"; exit 0; }
+          done
+          gh run rerun "$RUN" --failed

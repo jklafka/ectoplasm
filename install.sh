@@ -17,8 +17,12 @@ curl -fsSL --retry 3 -o "$work/Ectoplasm.zip" \
 ditto -xk "$work/Ectoplasm.zip" "$work/new"
 codesign --verify --strict "$work/new/Ectoplasm.app"
 
-# Replace the old copy only once the new one is complete.
-rm -rf "$folder/Ectoplasm.app"
-mv "$work/new/Ectoplasm.app" "$folder/Ectoplasm.app"
+# Replace the old copy only once the new one is complete. An open one keeps
+# running from the files it has.
+[ ! -e "$folder/Ectoplasm.app" ] || mv "$folder/Ectoplasm.app" "$work/old.app"
+if ! mv "$work/new/Ectoplasm.app" "$folder/Ectoplasm.app"; then
+    [ ! -e "$work/old.app" ] || mv "$work/old.app" "$folder/Ectoplasm.app"
+    exit 1
+fi
 echo "Installed $folder/Ectoplasm.app"
 [ -n "$ECTOPLASM_QUIET" ] || open "$folder/Ectoplasm.app"

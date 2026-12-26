@@ -10,7 +10,7 @@ esac
 # Xcode started from the Dock does not have the shell's PATH, so ask the shell.
 blood=$(command -v blood || "${SHELL:-/bin/zsh}" -lic 'command -v blood' 2>/dev/null | tail -1)
 if [ ! -x "$blood" ]; then
-    echo "error: Blood was not found. Install Blood 0.0.19 and add its folder to PATH in ~/.zprofile."
+    echo "error: Blood was not found. Install the version that package.blood names and add its folder to PATH in ~/.zprofile."
     exit 1
 fi
 mkdir -p "$DERIVED_FILE_DIR"

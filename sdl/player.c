@@ -9,6 +9,7 @@
 #include "../native/bar.h"
 #ifdef __APPLE__
 #include "../mac/menu.h"
+#include "../mac/update.h"
 #define COMMAND SDL_KMOD_GUI
 #else
 #define COMMAND SDL_KMOD_CTRL
@@ -83,6 +84,9 @@ static bool ready(void) {
     // Playing without a gamepad is better than not playing.
     if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) SDL_Log("No gamepads: %s", SDL_GetError());
     loadSettings();
+#ifdef __APPLE__
+    update_start();
+#endif
     return true;
 }
 

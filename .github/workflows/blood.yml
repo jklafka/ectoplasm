@@ -1,0 +1,44 @@
+name: blood
+
+# Once a day, offer the newest Blood release as a pull request. check.yml
+# merges it if every check passes. Otherwise it stays open.
+on:
+  schedule:
+    - cron: "17 9 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+concurrency: blood
+
+jobs:
+  update:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+      - run: |
+          version=$(gh api repos/anomalyco/blood/releases/latest --jq '.tag_name | ltrimstr("v")')
+          sh .github/blood.sh "$version"
+          git diff --quiet && { echo "Already on $version"; exit 0; }
+          branch="blood-$version"
+          if [ -n "$(gh pr list --state all --head "$branch" --json number --jq '.[].number')" ]; then
+            echo "$version was offered before"; exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git commit -am "Use Blood $version"
+          git push --force origin "$branch"
+          printf '%s\n' "Moves the compiler to Blood $version. It merges by itself if every check passes." "" \
+            "[What changed in Blood](https://github.com/anomalyco/blood/releases/tag/v$version)" > "$RUNNER_TEMP/body"
+          gh pr create --head "$branch" --title "Use Blood $version" --body-file "$RUNNER_TEMP/body"
+          # Pushes made by a workflow start no checks, so ask for them.
+          gh workflow run check.yml --ref "$branch"

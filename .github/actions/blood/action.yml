@@ -1,0 +1,22 @@
+name: Install Blood
+description: Install the compiler that package.blood asks for, after checking its hash.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        version=$(sed -n 's/^ *toolchain: "\(.*\)"$/\1/p' package.blood)
+        case "$RUNNER_OS-$RUNNER_ARCH" in
+          Linux-X64) system=linux-x86_64 ;;
+          macOS-ARM64) system=macos-arm64 ;;
+          *) echo "No Blood for $RUNNER_OS-$RUNNER_ARCH"; exit 1 ;;
+        esac
+        archive="blood-$version-$system.tar.gz"
+        # RUNNER_TEMP is the folder's name inside a container as well.
+        curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" \
+          "https://github.com/anomalyco/blood/releases/download/v$version/$archive"
+        sum=$(grep -F "  $archive" .github/blood.sha256)
+        (cd "$RUNNER_TEMP" && echo "$sum" | shasum -a 256 -c -)
+        mkdir "$RUNNER_TEMP/blood"
+        tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/blood"
+        echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"

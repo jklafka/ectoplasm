@@ -12,10 +12,19 @@ sound go through [SDL3](https://libsdl.org) in [one file](../sdl/player.c) for b
 ## Install on a Mac
 
 This needs a Mac with Apple silicon and macOS 15 or later. It puts the newest release in your Applications
-folder and opens it. Run it again to update.
+folder and opens it.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/jklafka/ectoplasm/main/install.sh | sh
+```
+
+The installed app looks for a newer release on GitHub each time it starts, and
+downloads and installs it in the background. The new version runs the next time you open
+the app. `~/Library/Logs/Ectoplasm update.log` tells what the last look did. To
+stop this, run:
+
+```sh
+defaults write io.github.jklafka.ectoplasm AutoUpdate -bool false
 ```
 
 Open a cartridge with Command-O, or from Finder with **Open With**. The app is
@@ -26,8 +35,9 @@ in a browser instead, macOS blocks the first launch. Allow it under
 
 ## Build and play
 
-From the repository root, with [Blood 0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19) and the macOS developer tools installed,
+From the repository root, with [Blood](https://github.com/anomalyco/blood/releases) and the macOS developer tools installed,
 run the following commands. The first one downloads SDL3 into `target`, on a Mac only.
+Blood asks to download the version that `package.blood` names if it is another one.
 
 ```sh
 sh mac/sdl.sh
@@ -101,7 +111,7 @@ The open dialog needs a desktop portal or `zenity`.
 ### iPhone
 
 The iPhone app is new and needs iOS 17 or later. Build it on a Mac with Apple
-silicon, Xcode and Blood 0.0.19. The folder with `blood` must be on the PATH
+silicon, Xcode and Blood. The folder with `blood` must be on the PATH
 that your shell sets, because Xcode asks it.
 
 1. Connect the phone, and turn on **Settings > Privacy & Security > Developer Mode** on it.
