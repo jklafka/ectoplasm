@@ -4,6 +4,7 @@
 #include <stdatomic.h>
 #include <stdint.h>
 #include <string.h>
+#include "../native/bar.h"
 
 enum { capacity = 8192, chunk = 1024, most = 5120 };
 static AudioQueueRef queue;
@@ -52,6 +53,7 @@ uint64_t gba_window_audio(const int16_t *samples, size_t count) {
         };
         if (AudioQueueNewOutput(&format, fill, NULL, NULL, NULL, 0, &queue)) return 0;
     }
+    AudioQueueSetParameter(queue, kAudioQueueParam_Volume, bar_gain());
     uint64_t write = atomic_load(&produced);
     uint64_t freeCount = capacity - (write - atomic_load(&consumed));
     if (count > freeCount) count = freeCount;
