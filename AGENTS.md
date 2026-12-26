@@ -1,7 +1,7 @@
 # Working on Ectoplasm
 
 Ectoplasm is a standalone Game Boy Advance emulator for macOS, Linux and iPhone. Use
-Blood 0.0.19 and the macOS developer tools, or Clang and SDL3 on Linux. Run commands from this checkout. The Blood
+the Blood version in `package.blood` and the macOS developer tools, or Clang and SDL3 on Linux. Run commands from this checkout. The Blood
 compiler repository is not part of the project.
 
 ## Where to work
@@ -53,6 +53,13 @@ any remaining verification gaps. Keep the repository's PR restrictions intact.
 
 ## Releases
 
-Raise the version in `mac/Info.plist`, merge that, then push a tag such as
-`v0.2` on `main`. `.github/workflows/release.yml` builds the Mac app and
-publishes it. `install.sh` always takes the newest release.
+Every merge that changes the app publishes a release from
+`.github/workflows/release.yml`, one higher in the last place. Installed copies
+download it by themselves (`mac/update.sh`), so `main` must always be fit to
+play. For a bigger step raise the version in `mac/Info.plist`.
+
+## Blood updates
+
+`.github/workflows/blood.yml` looks for a new Blood release once a day and opens
+a pull request. If all of `check.yml` passes it merges itself. If not, fix the
+code on that branch. To move by hand run `sh .github/blood.sh X.Y.Z`.
