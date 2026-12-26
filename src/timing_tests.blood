@@ -8,21 +8,49 @@ test "rechecking IME during a scanline IRQ preserves the caller's VBlank wait" {
     store(mut m, 0x03007ffc, 4, ROM)
     store(mut m, 0x04000200, 2, 5)
     store(mut m, 0x04000208, 2, 1)
-    request_irq(mut m, 4)
+    request_irq(mut m, 4, 0)
     deliver_irq(mut m)
     assert !m.halted && bank(m.control) == 2
     m.r[0] = 1
     m.r[3] = 0x04000200
     assert step(mut m)
-    assert m.irq_check
+    assert m.irq_due != NEVER
     deliver_irq(mut m)
     assert !m.halted && m.wait_mask == 0 && m.irq_waits[0] == 1
     store(mut m, 0x04000202, 2, 0)
     assert step(mut m) && step(mut m)
     assert m.halted && m.r[15] == 0x03000000
-    request_irq(mut m, 1)
+    request_irq(mut m, 1, 0)
     deliver_irq(mut m)
-    assert !m.halted && m.wait_mask == 0
+    store(mut m, 0x03007ff8, 2, 3)
+    finish_irq(mut m)
+    assert !m.halted && m.wait_mask == 0 && load(m, 0x03007ff8, 2) == 2
+}
+
+test "VBlank served inside a scanline handler ends the caller's wait" {
+    let m = boot([])
+    store(mut m, 0x03007ffc, 4, ROM)
+    store(mut m, 0x04000200, 2, 5)
+    // An older report must not end a new wait.
+    store(mut m, 0x03007ff8, 2, 1)
+    assert bios(mut m, 5) && m.halted && m.wait_mask == 1
+    request_irq(mut m, 4, 0)
+    deliver_irq(mut m)
+    let parent = m.saved[2]
+    write_status(mut m, 31, 1)
+    store(mut m, 0x04000202, 2, 1)
+    deliver_irq(mut m)
+    store(mut m, 0x03007ff8, 2, 1)
+    finish_irq(mut m)
+    write_status(mut m, 0x92, 1)
+    m.saved[2] = parent
+    finish_irq(mut m)
+    assert !m.halted && m.wait_mask == 0 && load(m, 0x03007ff8, 2) == 0
+    // The general wait can accept an older report and return at once.
+    store(mut m, 0x03007ff8, 2, 4)
+    m.r[0] = 0
+    m.r[1] = 4
+    assert bios(mut m, 4) && !m.halted && load(m, 0x03007ff8, 2) == 0
 }
 
 test "nested audio interrupt returns to an active scanline handler before VBlank" {
@@ -32,7 +60,7 @@ test "nested audio interrupt returns to an active scanline handler before VBlank
     store(mut m, 0x04000200, 2, 21)
     m.wait_mask = 1
     m.halted = true
-    request_irq(mut m, 4)
+    request_irq(mut m, 4, 0)
     deliver_irq(mut m)
     let parent = m.saved[2]
     write_status(mut m, 31, 1)
@@ -77,22 +105,21 @@ test "timers wake HALT between display events and retain prescaler phase" {
     timer_write(mut m, 0x04000100, 4, 0x00c1ffff)
     store(mut m, 0x04000200, 2, 8)
     assert run(mut m, 65)
-    assert m.halted && m.elapsed[0] == 63
-    assert run(mut m, 1)
-    assert load(m, 0x04000202, 2) == 8
-    assert run(mut m, 9)
+    // The shared divider had already counted two clocks.
+    assert m.halted && m.elapsed[0] == 1 && load(m, 0x04000202, 2) == 8
+    assert run(mut m, 12)
     assert !m.halted && m.r[0] == 1
 }
 
 test "pending interrupts survive masking and combined IE and IF writes" {
     let m = boot([])
     m.halted = true
-    request_irq(mut m, 9)
+    request_irq(mut m, 9, 0)
     deliver_irq(mut m)
     assert m.halted
     m.r[0] = 0x00010008
     transfer(mut m, 0x04000200, 0, 4, false)
-    assert m.irq_check
+    assert m.irq_due != NEVER
     deliver_irq(mut m)
     assert !m.halted && load(m, 0x04000202, 2) == 8
 }
@@ -103,11 +130,14 @@ test "DMA stalls the CPU while timer counters keep advancing" {
     store(mut m, 0x040000d8, 4, VRAM)
     store(mut m, 0x040000dc, 4, 0x84000002)
     dma_start(mut m, 3)
-    assert m.busy == 18
+    // Nothing moves until two clocks after the request.
+    assert m.busy == 0 && m.dma_at[3] == 2
     timer_write(mut m, 0x04000100, 4, 0x00800000)
-    assert run(mut m, 18)
-    assert m.r[0] == 0 && m.timers[0] == 16
-    assert run(mut m, 9)
+    assert run(mut m, 2)
+    assert m.dma_at[3] == NEVER && m.busy > 18
+    assert run(mut m, 20)
+    assert m.r[0] == 0 && m.timers[0] == 20
+    assert run(mut m, 14)
     assert m.r[0] == 1
 }
 
@@ -235,5 +265,5 @@ test "BIOS calls take time that grows with their work" {
         assert bios(mut m, 11)
         spent[i] = m.busy
     }
-    assert spent[0] > 100 && spent[1] - spent[0] == 120 * (3 + 1 + 12)
+    assert spent[0] > 100 && spent[1] - spent[0] == 120 * (3 + 1 + 11)
 }

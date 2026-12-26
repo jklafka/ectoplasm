@@ -61,10 +61,19 @@ priv fn think(mut m: Machine, clocks: u64) {
     spare(mut m, clocks)
 }
 
+/// A halfword in its last clock still finishes when something else wants the
+/// cartridge.
+priv fn cut_prefetch(mut m: Machine) {
+    if m.ahead == 0 || !in_cartridge(m.r[15]) { return }
+    let halfword = bus_cycles(m, m.r[15], 2, true)
+    if m.ahead % halfword == halfword - 1 { m.busy += 1 }
+}
+
 /// Charge a data access. Any use of the cartridge ends the prefetch run.
 priv fn occupy(mut m: Machine, addr: u64, clocks: u64) {
     m.busy += clocks
     if addr >= ROM && addr < 0x10000000 {
+        cut_prefetch(mut m)
         m.nonseq = true
         m.ahead = 0
     } else { spare(mut m, clocks) }

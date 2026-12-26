@@ -1,0 +1,166 @@
+namespace ectoplasm
+
+priv const NEVER: u64 = 0xffffffffffffffff
+/// No register answers here, so a read finds whatever was on the bus.
+priv const UNANSWERED: u64 = 0x10000
+
+/// The bits a register gives back, by its offset. The rest read as zero.
+priv fn readable(at: u64) -> u64 {
+    if at < 0x08 { return 0xffff }
+    if at < 0x60 {
+        return match at {
+            0x08 => 0xdfff,
+            0x0a => 0xdfff,
+            0x0c => 0xffff,
+            0x0e => 0xffff,
+            0x48 => 0x3f3f,
+            0x4a => 0x3f3f,
+            0x50 => 0x3fff,
+            0x52 => 0x1f1f,
+            _ => UNANSWERED,
+        }
+    }
+    if at < 0x90 {
+        return match at {
+            0x60 => 0x007f,
+            0x62 => 0xffc0,
+            0x64 => 0x4000,
+            0x68 => 0xffc0,
+            0x6c => 0x4000,
+            0x70 => 0x00e0,
+            0x72 => 0xe000,
+            0x74 => 0x4000,
+            0x78 => 0xff00,
+            0x7c => 0x40ff,
+            0x80 => 0xff77,
+            0x82 => 0x770f,
+            0x84 => 0x008f,
+            0x88 => 0xffff,
+            0x8c => UNANSWERED,
+            0x8e => UNANSWERED,
+            _ => 0,
+        }
+    }
+    if at < 0xa0 { return 0xffff }
+    if at < 0x100 {
+        if at < 0xb0 || at >= 0xe0 { return UNANSWERED }
+        return match (at - 0xb0) % 12 {
+            8 => 0,
+            10 => if at == 0xde { 0xffe0 } else { 0xf7e0 },
+            _ => UNANSWERED,
+        }
+    }
+    if at == 0x136 || at == 0x142 || at == 0x15a || at == 0x206 || at == 0x20a || at == 0x302 { return 0 }
+    if at < 0x400 { 0xffff } else { UNANSWERED }
+}
+
+priv fn in_save_chip(addr: u64) -> bool { addr >= 0x0e000000 && addr < 0x10000000 }
+
+/// The CPU fetches two instructions ahead. The last of those stays on the bus.
+priv fn left_on_bus(m: Machine) -> u64 {
+    if !m.thumb { return load(m, m.r[15] + 4, 4) }
+    let next = load(m, m.r[15] + 2, 2)
+    let area = m.r[15] >> 24
+    // This memory is 32 bits wide, so it keeps the neighboring halfword too.
+    if area == 3 {
+        let before = load(m, m.r[15], 2)
+        return if (m.r[15] & 2) != 0 { next | (before << 16) } else { before | (next << 16) }
+    }
+    next | (next << 16)
+}
+
+/// An aligned read as a program sees it.
+priv fn visible(m: Machine, addr: u64, size: u64) -> u64 {
+    let area = addr >> 24
+    if area != 4 {
+        if (area >= 2 && area < 16) || addr < 0x4000 { return load(m, addr, size) }
+        return (left_on_bus(m) >> ((addr & 3) * 8)) & ((1 << (size * 8)) - 1)
+    }
+    let value: u64 = 0
+    let from = addr & 0xfffffffe
+    let halves: u64 = if size == 4 { 2 } else { 1 }
+    for i in 0..halves {
+        let at = from + i * 2
+        let bits = readable(at & 0xffffff)
+        let half = if bits == UNANSWERED { (left_on_bus(m) >> ((at & 2) * 8)) & 0xffff } else { load(m, at, 2) & bits }
+        value = value | (half << (i * 16))
+    }
+    if size == 1 { (value >> ((addr & 1) * 8)) & 255 } else { value }
+}
+
+/// Enabling a channel latches the addresses. Repeating transfers keep the
+/// advanced source address, and optionally reload the destination.
+priv fn dma_start(mut m: Machine, channel: u64) {
+    let base = 0x040000b0 + channel * 12
+    let control = load(m, base + 10, 2)
+    if (control & 0x8000) == 0 { return }
+    let width: u64 = if (control & 1024) == 0 { 2 } else { 4 }
+    let src = load(m, base, 4) & ((if channel == 0 { 0x08000000 } else { 0x10000000 }) - width)
+    let dst = load(m, base + 4, 4) & ((if channel == 3 { 0x10000000 } else { 0x08000000 }) - width)
+    m.dma_src[channel] = src
+    m.dma_dst[channel] = dst
+    if (control & 0x3000) != 0 { return }
+    // The CPU goes on for a moment before the transfer takes the bus.
+    m.dma_at[channel] = m.ticks + m.busy + 2
+    m.timer_due = std.num.min(m.timer_due, m.dma_at[channel])
+}
+
+/// Carry out the transfers whose moment has come.
+priv fn dma_begin(mut m: Machine) {
+    let requests: u64 = 0
+    for i in 0..4 {
+        if m.dma_at[i] > m.ticks { continue }
+        m.dma_at[i] = NEVER
+        requests = requests | dma_transfer(mut m, i, 0)
+    }
+    let length = m.busy
+    request_irq(mut m, requests, length)
+}
+
+priv fn dma_transfer(mut m: Machine, channel: u64, timing: u64) -> u64 {
+    let base = 0x040000b0 + channel * 12
+    let control = load(m, base + 10, 2)
+    if (control & 0xb000) != (0x8000 | (timing << 12)) { return 0 }
+    let size: u64 = if (control & 1024) == 0 { 2 } else { 4 }
+    let src = m.dma_src[channel]
+    let dst = m.dma_dst[channel]
+    let limit: u64 = if channel == 3 { 65536 } else { 16384 }
+    let count = load(m, base + 8, 2) & (limit - 1)
+    if count == 0 { count = limit }
+    // A copy within the cartridge writes straight on from its first read.
+    let first = bus_cycles(m, src, size, false) + bus_cycles(m, dst, size, in_cartridge(src) && in_cartridge(dst))
+    let sequential = bus_cycles(m, src, size, true) + bus_cycles(m, dst, size, true)
+    // The prefetch goes on until the transfer first touches the cartridge.
+    if in_cartridge(src) || in_cartridge(dst) {
+        spare(mut m, if in_cartridge(src) { 1 } else { 1 + bus_cycles(m, src, size, false) })
+        cut_prefetch(mut m)
+    }
+    m.busy += 2 + first + (count - 1) * sequential
+    m.nonseq = true
+    m.ahead = 0
+    if channel == 3 && size == 2 && eeprom_dma(mut m, src, dst, count) {
+        store(mut m, base + 10, 2, control & 0x7fff)
+        return if (control & 0x4000) != 0 { 2048 } else { 0 }
+    }
+    // The cartridge counts addresses itself, always upward.
+    let step = if in_cartridge(src) { 0 } else { (control >> 7) & 3 }
+    let held = m.dma_latch[channel]
+    for _ in 0..count {
+        // Nothing is read below work memory. The last value goes out again.
+        if src >= 0x02000000 {
+            held = visible(m, src, size)
+            if size == 2 { held = held * 0x10001 }
+        }
+        store(mut m, dst, size, if size == 2 { held & 0xffff } else { held })
+        if dst >= 0x04000060 && dst < 0x040000a0 { tone_write(mut m, dst, size) }
+        src = advance(src, step, size)
+        dst = advance(dst, (control >> 5) & 3, size)
+    }
+    m.dma_latch[channel] = held
+    m.dma_src[channel] = src
+    if ((control >> 5) & 3) != 3 { m.dma_dst[channel] = dst }
+    if timing == 0 || (control & 512) == 0 {
+        store(mut m, base + 10, 2, control & 0x7fff)
+    }
+    if (control & 0x4000) != 0 { 256 << channel } else { 0 }
+}

@@ -23,6 +23,11 @@ priv struct Machine {
     priv windows_open: u64
     priv dma_src: [u64; 4]
     priv dma_dst: [u64; 4]
+    /// When a requested transfer begins, and the last value each channel moved.
+    priv dma_at: [u64; 4]
+    priv dma_latch: [u64; 4]
+    /// When the CPU notices a requested interrupt.
+    priv irq_due: u64
     priv drawing: Vec<u16>
     priv row: Vec<u64>
     priv screen: Vec<u16>
@@ -86,7 +91,8 @@ priv fn boot(move cart: Vec<u8>) -> Machine {
         flash_step: 0, eeprom_block: 0, flash_bank: 0, flash_id: false,
         bios_bus: 0xe129f000, wait_mask: 0, irq_waits: [], ticks: 0, halted: false, thumb: false,
         origin: [0, 126 * 256, 0, 126 * 256], windows_open: 0,
-        dma_src: [0, 0, 0, 0], dma_dst: [0, 0, 0, 0], drawing: drawing, screen: screen,
+        dma_src: [0, 0, 0, 0], dma_dst: [0, 0, 0, 0], dma_at: [NEVER, NEVER, NEVER, NEVER], dma_latch: [0, 0, 0, 0], irq_due: NEVER,
+        drawing: drawing, screen: screen,
         timers: [0, 0, 0, 0], reload: [0, 0, 0, 0], elapsed: [0, 0, 0, 0],
         busy: 0, nonseq: true, fetched: false, ahead: 0, hold: [0, 0, 0, 0], timer_clock: 0, timer_due: std.u64.MAX, irq_check: false,
         trace: false, history: [], cursor: 0, control: 31,
@@ -163,6 +169,8 @@ priv fn store(mut m: Machine, addr: u64, size: u64, value: u64) {
         return
     }
     if size == 1 && (addr >> 24) == 7 { return }
+    // Sprite tiles ignore byte writes. They start later in a bitmap mode.
+    if size == 1 && (addr >> 24) == 6 && offset(addr) - 0x48800 >= (if (m.ram[0x48000] & 7) >= 3 { 0x14000 } else { 0x10000 }) { return }
     if size == 1 && ((addr >> 24) == 5 || (addr >> 24) == 6) {
         let j = offset(addr & 0xfffffffe)
         let byte = (value & 255).to_u8()
@@ -251,55 +259,6 @@ priv fn advance(addr: u64, mode: u64, size: u64) -> u64 {
     (addr + size) & MASK
 }
 
-/// Enabling a channel latches the addresses. Repeating transfers keep the
-/// advanced source address, and optionally reload the destination.
-priv fn dma_start(mut m: Machine, channel: u64) {
-    let base = 0x040000b0 + channel * 12
-    let control = load(m, base + 10, 2)
-    if (control & 0x8000) == 0 { return }
-    let width: u64 = if (control & 1024) == 0 { 2 } else { 4 }
-    let src = load(m, base, 4) & ((if channel == 0 { 0x08000000 } else { 0x10000000 }) - width)
-    let dst = load(m, base + 4, 4) & ((if channel == 3 { 0x10000000 } else { 0x08000000 }) - width)
-    m.dma_src[channel] = src
-    m.dma_dst[channel] = dst
-    let requests = dma_transfer(mut m, channel, 0)
-    request_irq(mut m, requests)
-}
-
-priv fn dma_transfer(mut m: Machine, channel: u64, timing: u64) -> u64 {
-    let base = 0x040000b0 + channel * 12
-    let control = load(m, base + 10, 2)
-    if (control & 0xb000) != (0x8000 | (timing << 12)) { return 0 }
-    let size: u64 = if (control & 1024) == 0 { 2 } else { 4 }
-    let src = m.dma_src[channel]
-    let dst = m.dma_dst[channel]
-    let limit: u64 = if channel == 3 { 65536 } else { 16384 }
-    let count = load(m, base + 8, 2) & (limit - 1)
-    if count == 0 { count = limit }
-    let first = bus_cycles(m, src, size, false) + bus_cycles(m, dst, size, false)
-    let sequential = bus_cycles(m, src, size, true) + bus_cycles(m, dst, size, true)
-    m.busy += 2 + first + (count - 1) * sequential
-    m.nonseq = true
-    m.ahead = 0
-    if channel == 3 && size == 2 && eeprom_dma(mut m, src, dst, count) {
-        store(mut m, base + 10, 2, control & 0x7fff)
-        return if (control & 0x4000) != 0 { 2048 } else { 0 }
-    }
-    for _ in 0..count {
-        let data = load(m, src, size)
-        store(mut m, dst, size, data)
-        if dst >= 0x04000060 && dst < 0x040000a0 { tone_write(mut m, dst, size) }
-        src = advance(src, (control >> 7) & 3, size)
-        dst = advance(dst, (control >> 5) & 3, size)
-    }
-    m.dma_src[channel] = src
-    if ((control >> 5) & 3) != 3 { m.dma_dst[channel] = dst }
-    if timing == 0 || (control & 512) == 0 {
-        store(mut m, base + 10, 2, control & 0x7fff)
-    }
-    if (control & 0x4000) != 0 { 256 << channel } else { 0 }
-}
-
 priv fn transfer(mut m: Machine, addr: u64, reg: u64, size: u64, reading: bool) {
     let cost = bus_cycles(m, addr, size, false)
     occupy(mut m, addr, cost)
@@ -309,11 +268,18 @@ priv fn transfer(mut m: Machine, addr: u64, reg: u64, size: u64, reading: bool) 
 
 /// A bus access without its cost.
 priv fn move_data(mut m: Machine, addr: u64, reg: u64, size: u64, reading: bool) {
+    move_bytes(mut m, addr, reg, size, reading)
+    // Enabling an interrupt can let in one that already waits.
+    if !reading && addr >= 0x04000200 && addr < 0x0400020c { notice_irq(mut m, 0) }
+}
+
+priv fn move_bytes(mut m: Machine, addr: u64, reg: u64, size: u64, reading: bool) {
     if addr >= 0x04000100 && addr < 0x04000110 { sync_timers(mut m) }
-    if !reading && addr >= 0x04000200 && addr < 0x0400020c { m.irq_check = true }
     if addr >= 0x0e000000 && addr < 0x10000000 {
         if reading {
-            let value = load(m, addr, size)
+            // The eight-bit chip answers on every lane, before the usual rotation.
+            let raw = load(m, addr, size)
+            let value = shift32(mut m, raw, 3, (addr & (size - 1)) * 8, false, false)
             m.r[reg] = value
         } else {
             let value = m.r[reg]
@@ -322,7 +288,7 @@ priv fn move_data(mut m: Machine, addr: u64, reg: u64, size: u64, reading: bool)
         return
     }
     if reading {
-        let raw = load(m, addr & (MASK + 1 - size), size)
+        let raw = visible(m, addr & (MASK + 1 - size), size)
         let data = shift32(mut m, raw, 3, (addr & (size - 1)) * 8, false, false)
         m.r[reg] = data
     } else {
@@ -590,13 +556,16 @@ test "ARM demo fills the entire mode 3 screen" {
 }
 
 test "DMA3 fills the second mode 4 page from a fixed halfword" {
-    let m = boot([1, 2])
+    let m = boot([])
     store(mut m, 0x05000002, 2, 31)
     store(mut m, 0x05000004, 2, 0x7c00)
-    store(mut m, 0x040000d4, 4, ROM)
+    store(mut m, 0x02000000, 2, 0x0201)
+    store(mut m, 0x040000d4, 4, 0x02000000)
     store(mut m, 0x040000d8, 4, VRAM + 0xa000)
     m.r[0] = 0x81000002
     transfer(mut m, 0x040000dc, 0, 4, false)
+    m.halted = true
+    assert run(mut m, 40)
     assert load(m, 0x040000de, 2) == 0x100
     assert pixel(m, 0x404, 0, 0) == 0
     assert pixel(m, 0x414, 0, 0) == 31
@@ -644,7 +613,7 @@ priv fn keypad(mut m: Machine, pressed: u64) {
     let wanted = load(m, 0x04000132, 2)
     let mask = wanted & 1023
     let hit = if wanted >= 0x8000 { mask != 0 && (held & mask) == mask } else { (held & mask) != 0 }
-    if hit && (wanted & 0x4000) != 0 { request_irq(mut m, 4096) }
+    if hit && (wanted & 0x4000) != 0 { request_irq(mut m, 4096, 0) }
 }
 
 /// Preserve unfinished bus cycles across arbitrary host budget boundaries.
@@ -666,7 +635,7 @@ priv fn run(mut m: Machine, budget: u64) -> bool {
             m.busy -= delta
         }
         m.ticks += delta
-        if m.ticks == m.timer_due { sync_timers(mut m) }
+        if m.ticks == m.timer_due { clock_events(mut m) }
         if m.ticks % 512 == 0 { sample(mut m) }
     }
     if m.timer_due != std.u64.MAX { sync_timers(mut m) }
