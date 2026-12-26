@@ -1,4 +1,4 @@
-// Gamepads for macOS and iOS. They fill the last 64 of the 256 input bits.
+// Gamepads for iOS. They fill the last 64 of the 256 input bits.
 // The order matches the names in src/controls.blood.
 #import "gamepad.h"
 #import <GameController/GameController.h>

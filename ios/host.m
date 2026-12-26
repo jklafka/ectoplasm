@@ -2,7 +2,7 @@
 // src/player.blood declares. UIKit stays on the main thread.
 // No cartridge or emulated hardware state lives here.
 #import "host.h"
-#import "../mac/gamepad.h"
+#import "gamepad.h"
 #import <QuartzCore/QuartzCore.h>
 #include <pthread.h>
 
@@ -11,7 +11,7 @@ extern uint8_t gba_player_run(const uint8_t *path, size_t length, uint64_t histo
 extern int32_t blood_last_trap_code(void);
 extern const char *blood_last_trap_msg(void);
 
-int64_t sound_waiting(void); // In mac/sound.m.
+int64_t sound_waiting(void); // In sound.m.
 void gba_window_stop_audio(void);
 
 enum { quit = 1, unfocused = 2, another = 4, save = 8, carryOn = 16, banks = 4 };
@@ -153,7 +153,7 @@ static void waitForFrame(void) {
     if (deadline > now) [NSThread sleepForTimeInterval:deadline - now];
 }
 
-// The bits are explained in src/player.blood and mac/window.m.
+// The bits are explained in src/player.blood and sdl/player.c.
 uint64_t gba_window_poll(void) {
     static BOOL saved; // The state was written since the app went out of sight.
     @autoreleasepool {

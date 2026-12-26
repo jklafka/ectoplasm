@@ -25,8 +25,8 @@
 		036ADCF9A5A60B2877550432 /* host.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = host.m; sourceTree = "<group>"; };
 		55AD3FD446EF0BC097ED4A33 /* controls.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = controls.m; sourceTree = "<group>"; };
 		8C3A17BAF52B6B0B72499141 /* library.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = library.m; sourceTree = "<group>"; };
-		92FBB87AD8600ED7EECBF751 /* gamepad.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = gamepad.m; path = ../mac/gamepad.m; sourceTree = "<group>"; };
-		7E0334631F4F9B0636CF0A3A /* sound.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = sound.m; path = ../mac/sound.m; sourceTree = "<group>"; };
+		92FBB87AD8600ED7EECBF751 /* gamepad.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = gamepad.m; sourceTree = "<group>"; };
+		7E0334631F4F9B0636CF0A3A /* sound.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = sound.m; sourceTree = "<group>"; };
 		D13FA1CFB2B62E61D49A0090 /* host.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = host.h; sourceTree = "<group>"; };
 		CAF9B6B99962BF5C22648242 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		AD97AC467382AAEE84670AC3 /* library.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = library.sh; sourceTree = "<group>"; };

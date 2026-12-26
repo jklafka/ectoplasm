@@ -5,10 +5,13 @@ Package {
     ffi: .Some { value: Ffi {
         symbols: ["gba_window_*", "gba_player_*", "gba_input_*", "gba_reference_*"]
         common: Link { c_sources: ["native/reference.c", "native/bar.c"] }
+        // SDL3 comes from mac/sdl.sh.
         macos: Link {
-            c_sources: ["mac/window.m", "mac/input.m", "mac/gamepad.m", "mac/sound.m"]
+            c_sources: ["sdl/player.c", "mac/menu.m"]
+            include_dirs: ["target/sdl3/include"]
+            lib_dirs: ["target/sdl3/lib"]
             c_flags: ["-fobjc-arc"]
-            frameworks: ["AppKit", "QuartzCore", "CoreGraphics", "AudioToolbox", "GameController"]
+            frameworks: ["AppKit"]
         }
         // Without SDL3 everything but the player still builds.
         linux: Link {
