@@ -49,7 +49,37 @@ static int differing(NSData *a, NSData *b) {
     return count;
 }
 
+// Every control is on the screen, big enough to press and clear of the others.
+- (void)checkLayout:(NSString *)when {
+    CGRect screen = app.windows.firstMatch.frame;
+    NSArray *names = @[@"Up", @"Down", @"Left", @"Right", @"A", @"B", @"L", @"R", @"Select", @"Start",
+                       @"Rewind", @"Fast forward", @"Games", @"Menu"];
+    NSMutableArray<NSValue *> *frames = [NSMutableArray array];
+    for (NSString *name in names) {
+        CGRect frame = [self control:name].frame;
+        NSLog(@"%@: %@ at %@", when, name, NSStringFromCGRect(frame));
+        XCTAssert(CGRectContainsRect(screen, frame), @"%@: %@ is off the screen", when, name);
+        XCTAssert(frame.size.width >= 36 && frame.size.height >= 36, @"%@: %@ is too small", when, name);
+        for (NSUInteger i = 0; i < frames.count; ++i)
+            XCTAssertFalse(CGRectIntersectsRect(CGRectInset(frame, 1, 1), frames[i].CGRectValue),
+                @"%@: %@ covers %@", when, name, names[i]);
+        // In portrait the picture has its own space.
+        if (screen.size.height > screen.size.width)
+            XCTAssertFalse(CGRectIntersectsRect(CGRectInset(frame, 1, 1), [self picture].frame), @"%@ covers the picture", name);
+        [frames addObject:[NSValue valueWithCGRect:frame]];
+    }
+    CGRect picture = [self picture].frame;
+    NSLog(@"%@: picture at %@", when, NSStringFromCGRect(picture));
+    XCTAssert(CGRectContainsRect(screen, picture), @"%@: the picture is cut off", when);
+    XCTAssertEqualWithAccuracy(picture.size.width / picture.size.height, 1.5, 0.02);
+}
+
 - (void)testTouchMovesThePaddle {
+    // The app may go on with a game whose paddle is already at the wall.
+    [app.buttons[@"Games"] tap];
+    [app.staticTexts[@"Built-in paddle game"] tap];
+    sleep(2);
+    [self checkLayout:@"Portrait"];
     NSData *before = [self look];
     [self keep:@"portrait"];
     const uint8_t *dots = before.bytes;
@@ -70,6 +100,7 @@ static int differing(NSData *a, NSData *b) {
     XCUIDevice.sharedDevice.orientation = UIDeviceOrientationLandscapeLeft;
     sleep(2);
     [self keep:@"landscape"];
+    [self checkLayout:@"Landscape"];
     NSData *wide = [self look];
     [[self control:@"Right"] pressForDuration:0.7];
     XCTAssertGreaterThan(differing(wide, [self look]), 10, @"The paddle ignored the touch in landscape");
