@@ -4,7 +4,7 @@ set -e
 cd "$(dirname "$0")/.."
 app=target/Ectoplasm.app
 mkdir -p "$app/Contents/MacOS"
-blood build ectoplasm.main -o "$app/Contents/MacOS/ectoplasm"
+blood build ectoplasm.main --lto=full -o "$app/Contents/MacOS/ectoplasm"
 cp mac/Info.plist "$app/Contents/Info.plist"
 codesign --force --sign - "$app"
 echo "Built $app"

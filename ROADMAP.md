@@ -1,6 +1,6 @@
 # Ectoplasm compatibility roadmap
 
-The [macOS player](README.md) runs external ROMs. These results describe
+The [macOS player](docs/GUIDE.md) runs external ROMs. These results describe
 specific builds and checkpoints. Replays start with fresh cartridge storage.
 
 ## Consoles
@@ -71,6 +71,8 @@ screenshots but use the same display table as demos that match.
 |---|---|
 | Mega Man X (USA, revision 1) | Plays the first stage. Running, jumping, charged shots, enemies and damage work. Start with `500:- 4:t 120:- 4:t 120:- 4:t 150:- 4:t 1000:-`. |
 | Super Castlevania IV (USA) | Enters a name and reaches block 1-1. Start with `600:- 4:t 120:- 4:t 200:- 4:j 30:- 4:t 60:- 4:t 1500:-`. |
+| Super Mario World (USA) | Plays Yoshi's House and the start of Yoshi's Island 2. The map, message boxes, running, jumping, stomping, losing a life and starting over work. Start with `900:- 6:t 90:- 6:j 90:- 6:j 90:- 6:j 1000:- 6:j 400:-`. |
+| A Link to the Past (USA) | Plays the opening up to walking and the item menu in Link's house. A new file is still there on a fresh start. Saving during play was not reached. |
 
 ### SNES follow-ups
 
@@ -179,7 +181,7 @@ checked by hand.
 
 ### Reproduction notes
 
-Use the [replay example](README.md#reproduce-a-game-session) for the score-12
+Use the [replay example](docs/GUIDE.md#reproduce-a-game-session) for the score-12
 board. Append six repetitions of `4:w 24:- 4:a 24:- 4:s 24:- 4:d 24:-` and
 then `60:-` for the longer session. For the English platform demo, start
 with `240:- 3:j 120:- 3:t 60:- 3:j 90:-`, repeat `4:j 30:-` 28 times and
@@ -238,7 +240,7 @@ emulators, so animations start a frame or two apart.
 
 ## Differential results
 
-Using the [documented reference build](README.md#compare-with-mgba), 25
+Using the [documented reference build](docs/GUIDE.md#compare-with-mgba), 25
 frames without input matched exactly for the hello, shades, memory and BIOS
 cartridges. Stripes differed on the first frame only. The ARM and Thumb ROMs
 reported success in Blood, but their results differed from the reference
@@ -246,7 +248,7 @@ on 24 of 25 frames. The reference displayed ARM failure 522, a block store
 with its base register in the list. Verify the behavior on hardware before
 changing the CPU to match another emulator.
 
-The same 715-frame sequence from the README was used for all three games.
+The same 715-frame sequence from the guide was used for all three games.
 The numbers include every mismatched frame, even when the screens later
 agree. They are reproducible checkpoints, not compatibility scores. mGBA
 blends at eight bits per channel, so some frames differ only by rounding.
@@ -279,6 +281,35 @@ have only synthetic coverage.
 In 900 Skyland frames with input, 149 snapshots used 7.1 MB. The run took
 2.50 seconds with rewind and 2.44 without. Fast forward has no sound yet.
 
+## Speed
+
+Seconds of processor time for 2,000 frames, about 33 seconds of play, on an
+Apple M4. The app is built with `--lto=full`.
+
+| Game | Before | Now | Times real speed |
+|---|---:|---:|---:|
+| Pokemon FireRed | 5.6 | 2.3 | 15 |
+| Skyland | 3.7 | 2.4 | 14 |
+| The Third Age | 2.7 | 1.7 | 20 |
+| Super Mario World | 2.5 | 2.2 | 15 |
+| A Link to the Past | 1.9 | 1.8 | 19 |
+| Mega Man X | 1.9 | 1.7 | 20 |
+| Mega Man 2 | 1.2 | 1.2 | 29 |
+
+A short loop that changes nothing is run twice. If both passes leave the same
+registers, the remaining whole passes before the next hardware event are
+skipped. In nine games, 468 pictures taken along the way were the same as in
+the slower build.
+
+## Tones
+
+A cartridge that plays 22 square, wave and noise settings was recorded here and
+in mGBA, on Game Boy Advance and Game Boy. Pitch, envelopes, sweep, length and
+relative loudness agree. So do the music of FireRed and Fire Emblem, within
+about 1 dB on average below 8 kHz. Overall this emulator is a third quieter. At some
+noise settings mGBA is quieter than at neighboring ones, which was taken for an
+error there. None of it was compared with a console.
+
 ## Linux player
 
 CI builds it on Debian 13 and runs the built-in game on an invisible X11
@@ -309,13 +340,9 @@ gamepad has been tested, alone or as a pair, including its reported name for a c
 1. Check the suite's remaining edge cases: the horizontal blank flag, the
    transfer count latch and serial registers.
 2. Play later battles in The Third Age. Keep ROMs, personal saves and external reference binaries outside source control.
-3. Compare the square, wave and noise channels with a reference recording.
-   They have synthetic register tests only. In 50-second runs of the sound
+3. In 50-second runs of the sound
    queue with the frame rate up to 0.2% off, 17 to 56 ms of sound waited and
    none ran out. The delay inside the sound device and a sustained session in
    the player are still unmeasured. Verify the same input replay
    yields identical game state with host audio enabled or muted.
-4. Exercise interrupted saves, focus changes and
-   sustained play. Profile before further optimization. The 715-frame headless
-   2048 replay takes about 0.44 seconds on the development Mac. 3,000 frames
-   of The Third Age take 2.8.
+4. Exercise interrupted saves, focus changes and sustained play.

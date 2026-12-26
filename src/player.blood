@@ -8,6 +8,7 @@ priv extern service Window {
     fn pointer() -> u64 = "gba_window_pointer"
     fn chosen(mut path: [u8]) -> u64 = "gba_window_chosen"
     fn tell(text: [u8]) = "gba_window_tell"
+    fn state(bits: u64) = "gba_window_state"
     fn title(text: [u8]) = "gba_window_title"
     fn has_time() -> u64 = "gba_window_has_time"
     fn present(pixels: [u8]) = "gba_window_present"
@@ -48,6 +49,14 @@ priv fn update<C: Console>(mut m: C, mut controls: Controls, keys: u64, cart: Ve
 /// commands, so move them next to the pad.
 priv fn pad_bits(keys: u64) -> u64 { (keys & 1023) | (((keys >> 24) & 0x3fffffff) << 10) }
 
+/// Clicks on the bar at the bottom of the window arrive as status bits 8 to 11.
+priv fn bar_actions(status: u64) -> u64 {
+    (if (status & 256) != 0 { PAUSE } else { 0 })
+        | (if (status & 512) != 0 { SAVE_STATE } else { 0 })
+        | (if (status & 1024) != 0 { LOAD_STATE } else { 0 })
+        | (if (status & 2048) != 0 { MUTE } else { 0 })
+}
+
 priv fn player<C: Console>(cart: Vec<u8>, rom_path: str, config: str, history: u64) -> u8 needs { Window, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
     let m = C.power_on(cart.clone())
     if Window.open(C.width(), C.height(), m.frame_clocks(), m.clock_rate(), if C.television() { 1 } else { 0 }) == 0 { return 1 }
@@ -67,6 +76,9 @@ priv fn player<C: Console>(cart: Vec<u8>, rom_path: str, config: str, history: u
     let gamepad = ""
     let map = load_controls(config, gamepad) catch { BadControls { .. } => return 2 }
     let shown = ""
+    // Sound of several fast frames, waiting to be squeezed into one.
+    let hurried = Vec.new<i16>()
+    let squeezed = Vec.new<i16>()
     let rewind = new_rewind(history)
     let pace = Pace { locked: false, speed: 1 }
     let turn: u64 = 0
@@ -93,7 +105,7 @@ priv fn player<C: Console>(cart: Vec<u8>, rom_path: str, config: str, history: u
             map = load_controls(config, gamepad) catch { BadControls { .. } => return 2 }
         }
         let inputs: [u64; 4] = [Window.inputs(0), Window.inputs(1), Window.inputs(2), Window.inputs(3)]
-        let keys = if (status & 2) != 0 { UNFOCUSED } else { actions(map, inputs) | (Window.pointer() << 38) }
+        let keys = if (status & 2) != 0 { UNFOCUSED } else { actions(map, inputs) | bar_actions(status) | (Window.pointer() << 38) }
         if (keys & QUIT) != 0 { break }
         let edge = keys & (keys ^ controls.previous)
         if (edge & MUTE) != 0 { muted = !muted }
@@ -124,11 +136,14 @@ priv fn player<C: Console>(cart: Vec<u8>, rom_path: str, config: str, history: u
                 // Stop early on a slow game, so the window keeps responding.
                 let target = frame_target(pace)
                 let done: u64 = 1
+                gather(m.sound(), mut hurried)
                 while ok && (target == 0 || done < target) && Window.has_time() != 0 {
                     ok = m.play(pad_bits(keys))
                     if ok { remember(mut rewind, mut m) }
+                    gather(m.sound(), mut hurried)
                     done += 1
                 }
+                squeeze(mut hurried, done, mut squeezed)
             }
             if !ok {
                 std.sys.Stdio.eprintln(m.explain())
@@ -140,10 +155,11 @@ priv fn player<C: Console>(cart: Vec<u8>, rom_path: str, config: str, history: u
         out.clear()
         paint(m.picture(), mut out, true)
         let paused = controls.paused || (keys & UNFOCUSED) != 0
-        if paused || muted || fast || rewinding {
+        if !fast { hurried.clear() }
+        if paused || muted || rewinding {
             Window.stop_audio()
         } else if available && m.heard() {
-            if Window.audio(m.sound().view_of()) == 0 {
+            if Window.audio(if fast { squeezed.view_of() } else { m.sound().view_of() }) == 0 {
                 std.sys.Stdio.eprintln("Audio output unavailable. Continuing silently.")
                 available = false
             }
@@ -156,12 +172,35 @@ priv fn player<C: Console>(cart: Vec<u8>, rom_path: str, config: str, history: u
             Window.title(std.bytes.of_str(caption).view_of())
             shown = caption
         }
+        Window.state((if controls.paused { 1 } else { 0 }) | (if muted { 2 } else { 0 }))
         Window.present(out.view_of())
     }
     // Rewinding leaves the older battery save unwritten until play resumes.
     flush_save_data(mut m, save_path)?
     if !auto_save(mut m, slots) { std.sys.Stdio.eprintln("Could not write the automatic save state.") }
     if another { OPEN_ANOTHER } else { 0 }
+}
+
+priv fn gather(from: view Vec<i16>, mut into: Vec<i16>) {
+    for i in 0..from.len() { into.push(from[i]) }
+}
+
+/// Play stereo sound `times` as fast by averaging, which also raises its pitch.
+/// Moments that do not fill a whole step stay in `from` for the next call.
+priv fn squeeze(mut from: Vec<i16>, times: u64, mut into: Vec<i16>) {
+    into.clear()
+    let count = from.len() / (2 * times)
+    for i in 0..count {
+        for side in 0..2 {
+            let sum: i64 = 0
+            for j in 0..times { sum += from[(i * times + j) * 2 + side].to_i64() }
+            into.push((sum / times.to_i64()).to_i16())
+        }
+    }
+    let used = count * times * 2
+    let left = from.len() - used
+    for i in 0..left { from[i] = from[used + i] }
+    from.truncate(left)
 }
 
 priv fn chosen_path() -> str needs { Window } {
@@ -239,6 +278,25 @@ test "focus loss, pause, single step and reset" {
     assert c.paused && m.ticks == FIRST_FRAME + 2 * FRAME_TICKS
     assert update(mut m, mut c, RESET, cart)
     assert !c.paused && m.ticks == FIRST_FRAME
+}
+
+test "fast sound keeps its sides apart and loses nothing between calls" {
+    let from: Vec<i16> = [10, -10, 20, -20, 30, -30, 50, -50, 7, 8]
+    let into = Vec.new<i16>()
+    squeeze(mut from, 2, mut into)
+    assert into == [15, -15, 40, -40] && from == [7, 8]
+    let more: Vec<i16> = [9, 10]
+    gather(more, mut from)
+    squeeze(mut from, 2, mut into)
+    assert into == [8, 9] && from.is_empty()
+    squeeze(mut from, 4, mut into)
+    assert into.is_empty()
+}
+
+test "each click on the bar is one player command" {
+    assert bar_actions(0) == 0 && bar_actions(31) == 0
+    assert bar_actions(256) == PAUSE && bar_actions(512) == SAVE_STATE
+    assert bar_actions(1024) == LOAD_STATE && bar_actions(2048) == MUTE
 }
 
 test "600 player frames match direct cartridge input and split execution" {

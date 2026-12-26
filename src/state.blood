@@ -152,6 +152,7 @@ priv fn visit(mut m: Machine, mut c: Codec) {
     word(mut c, mut m.sound.tone.sweep_pitch)
     word(mut c, mut m.sound.tone.divider)
     bytes(mut c, mut m.sound.tone.wave)
+    if c.loading && m.ram.len() == 0x60c00 { tune_waits(mut m) }
 }
 
 priv fn all_below(values: [u64], limit: u64) -> bool {

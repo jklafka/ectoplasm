@@ -1,22 +1,41 @@
 namespace ectoplasm
 
-/// Total bus clocks, including the access itself. A Game Pak word uses
-/// a second sequential halfword even when the first access is nonsequential.
+/// Total bus clocks, including the access itself. Only the cartridge's
+/// 128 KiB blocks interrupt a sequential run.
+@inline
 priv fn bus_cycles(m: Machine, addr: u64, width: u64, sequential: bool) -> u64 {
-    let area_id = addr >> 24
+    let area = addr >> 24
+    if area > 15 { return 1 }
+    let kind: u64 = if sequential && (addr & 0x1ffff) != 0 { 1 } else { 0 }
+    m.waits[area * 4 + (width & 4) / 2 + kind]
+}
+
+/// Work out the table again after a write to the wait control register.
+priv fn tune_waits(mut m: Machine) {
+    for area in 0..16 {
+        for kind in 0..4 {
+            m.waits[area * 4 + kind] = area_cycles(m, area, if kind >= 2 { 4 } else { 2 }, (kind & 1) != 0)
+        }
+    }
+}
+
+/// A Game Pak word uses a second sequential halfword even when the first
+/// access is nonsequential.
+priv fn area_cycles(m: Machine, area_id: u64, width: u64, sequential: bool) -> u64 {
     if area_id == 2 { return if width == 4 { 6 } else { 3 } }
     if area_id == 5 || area_id == 6 { return if width == 4 { 2 } else { 1 } }
-    if area_id < 8 || area_id > 15 { return 1 }
+    if area_id < 8 { return 1 }
     let wait = little_endian(m.ram, 0x48204, 2)
     let first: [u64; 4] = [5, 4, 3, 9]
     if area_id >= 14 { return first[wait & 3] }
     let area = (area_id - 8) / 2
     let config = wait >> (2 + area * 3)
     let next: u64 = if (config & 4) != 0 { 2 } else { 1 + (2 << area) }
-    let cost = if sequential && (addr & 0x1ffff) != 0 { next } else { first[config & 3] }
+    let cost = if sequential { next } else { first[config & 3] }
     cost + (if width == 4 { next } else { 0 })
 }
 
+@inline
 priv fn in_cartridge(addr: u64) -> bool { addr >= ROM && addr < 0x0e000000 }
 
 /// Fetch the opcode at the program counter and return its cost in clocks.
@@ -102,9 +121,45 @@ priv fn execute(mut m: Machine) -> bool {
     true
 }
 
+/// A loop is watched from its jump back. The first pass must write nothing,
+/// the second must also leave every register as it was.
+priv struct LoopWatch {
+    priv at: u64
+    priv passes: u64
+    priv start: u64
+    priv ahead: u64
+    priv status: u64
+    priv r: Vec<u64>
+}
+
+/// Games wait for the next picture in short loops that change nothing. All
+/// passes are then alike until something happens, so skip to the last whole
+/// pass before `end`.
+priv fn pass_time(mut m: Machine, pc: u64, end: u64) {
+    if m.spin.at != pc {
+        m.spin.at = pc
+        m.spin.passes = 0
+        return
+    }
+    m.spin.passes += 1
+    if m.spin.passes > 2 { return }
+    if m.spin.passes == 1 {
+        for i in 0..16 { m.spin.r[i] = m.r[i] }
+        m.spin.start = m.ticks
+        m.spin.ahead = m.ahead
+        m.spin.status = cpsr(m)
+        return
+    }
+    if m.spin.ahead != m.ahead || m.spin.status != cpsr(m) { return }
+    for i in 0..16 { if m.spin.r[i] != m.r[i] { return } }
+    let length = m.ticks - m.spin.start
+    m.ticks += (end - 1 - m.ticks) / length * length
+}
+
 /// Run whole instructions that end before the next event. What is left of
 /// a longer one stays in the busy count.
 priv fn hurry(mut m: Machine, end: u64) -> bool {
+    m.spin.at = NEVER
     while m.busy == 0 {
         if !m.fetched {
             if m.irq_check { deliver_irq(mut m) }
@@ -115,10 +170,12 @@ priv fn hurry(mut m: Machine, end: u64) -> bool {
             m.ticks += m.busy
             m.busy = 0
         }
+        let pc = m.r[15]
         if !execute(mut m) { return false }
         if m.busy != 0 && m.ticks + m.busy < std.num.min(end, m.timer_due) {
             m.ticks += m.busy
             m.busy = 0
+            if m.r[15] <= pc && pc - m.r[15] <= 32 { pass_time(mut m, pc, std.num.min(end, m.timer_due)) }
         }
     }
     true
