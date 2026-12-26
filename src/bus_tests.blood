@@ -104,3 +104,43 @@ test "square roots and arctangents cost what their loops take" {
     assert root_time(0x12345678) > root_time(0xff)
     assert arc_time(0xff) >= 45 && arc_time(0xff) <= 69
 }
+
+test "a waiting loop lands on the same clock as one run pass by pass" {
+    // ldr r1, [r0] / cmp r1, #0 / beq back, then count in r2.
+    let code = arm_bytes([0xe5901000, 0xe3510000, 0x0afffffc, 0xe2822001, 0xeafffffd])
+    let quick = boot(code.clone())
+    let slow = boot(move code)
+    quick.r[0] = 0x02000000
+    slow.r[0] = 0x02000000
+    assert run(mut quick, 100000)
+    for _ in 0..100000 { assert run(mut slow, 1) }
+    assert quick.ticks == slow.ticks && quick.busy == slow.busy && quick.r[15] == slow.r[15]
+    store(mut quick, 0x02000000, 4, 1)
+    store(mut slow, 0x02000000, 4, 1)
+    assert run(mut quick, 5000)
+    for _ in 0..5000 { assert run(mut slow, 1) }
+    assert quick.r[2] == slow.r[2] && quick.r[2] > 100 && quick.busy == slow.busy
+}
+
+test "a loop that reads a timer is never skipped" {
+    let code = arm_bytes([0xe1d010b0, 0xe3510c01, 0x3afffffc, 0xe2822001, 0xeafffffd])
+    let m = boot(move code)
+    m.r[0] = 0x04000100
+    timer_write(mut m, 0x04000100, 4, 0x00810000)
+    assert run(mut m, 256 * 64 - 200)
+    assert m.r[2] == 0
+    assert run(mut m, 400)
+    assert m.r[2] > 0
+}
+
+test "wait states follow the register, also in a loaded state" {
+    let m = boot([])
+    store(mut m, 0x04000204, 2, 0x4317)
+    assert bus_cycles(m, ROM, 2, false) == 4 && bus_cycles(m, ROM + 2, 2, true) == 2
+    let c = Codec { data: [], pos: 0, loading: false, ok: true }
+    visit(mut m, mut c)
+    let n = boot([])
+    let back = Codec { data: c.data.clone(), pos: 0, loading: true, ok: true }
+    visit(mut n, mut back)
+    assert back.ok && bus_cycles(n, ROM, 2, false) == 4 && bus_cycles(n, 0x0e000000, 1, false) == 9
+}

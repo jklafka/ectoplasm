@@ -239,3 +239,9 @@ test "SNES line DMA ends a general copy on the same channel" {
     dma_run(mut s.bus, 2)
     assert dma_word(s.bus, 0x15) > 0 && s.bus.copying == 0
 }
+
+test "tile rows unpack one pixel per byte in both directions" {
+    assert spread(0x80, false) == 1 && spread(0x80, true) == 1 << 56
+    assert spread(0x01, false) == 1 << 56 && spread(0xff, true) == 0x0101010101010101
+    assert spread(0xa0, false) == 0x10001 && spread(0, false) == 0
+}

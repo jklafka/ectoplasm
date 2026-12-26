@@ -59,6 +59,7 @@ priv fn multiple(mut m: Machine, base: u64, list: u64, user_bank: bool, up: bool
             } else if !reading && i == 15 {
                 let data = (m.r[15] + (if m.thumb { 4 } else { 8 })) & MASK
                 store(mut m, addr, 4, data)
+                m.spin.at = NEVER
             } else {
                 if !reading && writeback && i == base && !first { m.r[base] = end }
                 move_data(mut m, addr & 0xfffffffc, i, 4, reading)
@@ -80,6 +81,7 @@ priv fn signed_load(mut m: Machine, addr: u64, dst: u64, half: bool) {
     let cost = bus_cycles(m, addr, size, false)
     occupy(mut m, addr, cost)
     think(mut m, 1)
+    m.spin.at = NEVER
     let value = visible(m, addr, size)
     m.r[dst] = extend(value, size * 8)
 }

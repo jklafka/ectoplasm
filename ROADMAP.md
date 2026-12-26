@@ -279,6 +279,35 @@ have only synthetic coverage.
 In 900 Skyland frames with input, 149 snapshots used 7.1 MB. The run took
 2.50 seconds with rewind and 2.44 without. Fast forward has no sound yet.
 
+## Speed
+
+Seconds of processor time for 2,000 frames, about 33 seconds of play, on an
+Apple M4. The app is built with `--lto=full`.
+
+| Game | Before | Now | Times real speed |
+|---|---:|---:|---:|
+| Pokemon FireRed | 5.6 | 2.3 | 15 |
+| Skyland | 3.7 | 2.4 | 14 |
+| The Third Age | 2.7 | 1.7 | 20 |
+| Super Mario World | 2.5 | 2.2 | 15 |
+| A Link to the Past | 1.9 | 1.8 | 19 |
+| Mega Man X | 1.9 | 1.7 | 20 |
+| Mega Man 2 | 1.2 | 1.2 | 29 |
+
+A short loop that changes nothing is run twice. If both passes leave the same
+registers, the remaining whole passes before the next hardware event are
+skipped. In nine games, 468 pictures taken along the way were the same as in
+the slower build.
+
+## Tones
+
+A cartridge that plays 22 square, wave and noise settings was recorded here and
+in mGBA, on Game Boy Advance and Game Boy. Pitch, envelopes, sweep, length and
+relative loudness agree. So do the music of FireRed and Fire Emblem, within
+about 1 dB on average below 8 kHz. Overall this emulator is a third quieter. At some
+noise settings mGBA is quieter than at neighboring ones, which was taken for an
+error there. None of it was compared with a console.
+
 ## Linux player
 
 CI builds it on Debian 13 and runs the built-in game on an invisible X11
@@ -299,13 +328,9 @@ gamepad has been tested, alone or as a pair, including its reported name for a c
 1. Check the suite's remaining edge cases: the horizontal blank flag, the
    transfer count latch and serial registers.
 2. Play later battles in The Third Age. Keep ROMs, personal saves and external reference binaries outside source control.
-3. Compare the square, wave and noise channels with a reference recording.
-   They have synthetic register tests only. In 50-second runs of the sound
+3. In 50-second runs of the sound
    queue with the frame rate up to 0.2% off, 17 to 56 ms of sound waited and
    none ran out. The delay inside the sound device and a sustained session in
    the player are still unmeasured. Verify the same input replay
    yields identical game state with host audio enabled or muted.
-4. Exercise interrupted saves, focus changes and
-   sustained play. Profile before further optimization. The 715-frame headless
-   2048 replay takes about 0.44 seconds on the development Mac. 3,000 frames
-   of The Third Age take 2.8.
+4. Exercise interrupted saves, focus changes and sustained play.

@@ -318,13 +318,18 @@ priv fn tile_pixels(v: SnesVideo, place: u64, bits: u64, flip: bool) -> u64 {
         let low = v.vram[at].to_u64()
         let high = v.vram[at + 1].to_u64()
         if (low | high) == 0 { continue }
-        for i in 0..8 {
-            let bit = if flip { i } else { 7 - i }
-            let two = ((low >> bit) & 1) | (((high >> bit) & 1) << 1)
-            out = out | (two << (i * 8 + pair * 2))
-        }
+        out = out | ((spread(low, flip) | (spread(high, flip) << 1)) << (pair * 2))
     }
     out
+}
+
+/// One bit of `plane` per byte. The highest bit goes to the lowest byte, or
+/// the other way round when flipped.
+@inline
+@overflow(wrap)
+priv fn spread(plane: u64, flip: bool) -> u64 {
+    let picked = (plane * 0x0101010101010101) & (if flip { 0x8040201008040201 } else { 0x0102040810204080 })
+    ((picked + 0x7f7f7f7f7f7f7f7f) >> 7) & 0x0101010101010101
 }
 
 /// In direct color mode an 8-bit pixel is itself a color.
@@ -355,7 +360,10 @@ priv fn draw_background(mut v: SnesVideo, bg: u64, bits: u64, mode: u64, line: u
     let tag: u64 = 0
     let group: u64 = 0
     let count: u64 = if fine { 512 } else { 256 }
-    for dot in 0..count {
+    let next: u64 = 0
+    while next < count {
+        let dot = next
+        next += 1
         let place = dot - dot % grain
         let sx = place + scroll_x
         let sy = y + v.scroll_y[bg]
@@ -392,6 +400,11 @@ priv fn draw_background(mut v: SnesVideo, bg: u64, bits: u64, mode: u64, line: u
             pixels = tile_pixels(v, tiles + (tile & 1023) * bits * 8 + row * 2, bits, flip_x)
             tag = if (entry & 0x2000) != 0 { high_tag } else { low_tag }
             group = (entry >> 10) & 7
+        }
+        if pixels == 0 && grain == 1 && !shifts {
+            // Nothing in this tile's row.
+            next = dot + 8 - (sx & 7)
+            continue
         }
         let index = (pixels >> ((sx & 7) * 8)) & 255
         if index == 0 { continue }

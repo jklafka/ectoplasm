@@ -9,6 +9,7 @@ priv fn inside_window(bounds: u64, point: u64) -> bool {
 
 /// Each working dot holds two raw colors and their layer masks. Delay the
 /// effect until the front two visible layers are known.
+@inline
 priv fn overlay(mut row: Vec<u64>, x: u64, color: u64, layer: u64, translucent: bool) {
     let old = row[x]
     if ((old >> 48) & layer) == 0 { return }
