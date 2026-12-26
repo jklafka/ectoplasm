@@ -114,7 +114,8 @@ priv fn bios_time(mut m: Machine, number: u64) {
     } else if number == 14 || number == 15 {
         clocks += 100 * c
     }
-    m.busy += clocks
+    // A wait only starts here. Its interrupt comes once the CPU has stopped.
+    if number >= 2 && number <= 5 { m.busy += clocks } else { m.service += clocks }
 }
 
 /// The multiplier stops early on a small operand of either sign.
@@ -187,7 +188,7 @@ priv fn unpack_bits(mut m: Machine, src: u64, dst: u64, info: u64) -> bool {
     if from == 0 || from > 8 || (from & (from - 1)) != 0 { return false }
     if to == 0 || to > 32 || (to & (to - 1)) != 0 { return false }
     let bias = load(m, info + 4, 4)
-    m.busy += length * (8 / from) * 12
+    m.service += length * (8 / from) * 12
     let word: u64 = 0
     let used: u64 = 0
     let done: u64 = 0
@@ -215,7 +216,7 @@ priv fn unpack_huffman(mut m: Machine, src: u64, dst: u64) -> bool {
     let width = header & 15
     let length = header >> 8
     if (header & 0xf0) != 32 || (width != 4 && width != 8) || length > 0x40000 { return false }
-    m.busy += length * 40
+    m.service += length * 40
     let root = src + 5
     let stream = root + read_byte(m, src + 4) * 2 + 1
     let at = root
@@ -250,7 +251,7 @@ priv fn undo_differences(mut m: Machine, src: u64, dst: u64, wide: bool, video: 
     let header = load(m, src, 4)
     let length = header >> 8
     if (header & 0xf0) != 128 || length > 0x40000 { return false }
-    m.busy += length * 12
+    m.service += length * 12
     let total: u64 = 0
     let width: u64 = if wide { 2 } else { 1 }
     let pending: u64 = 0
@@ -282,6 +283,7 @@ priv fn soft_reset(mut m: Machine) {
     m.sp[3] = 0x03007fe0
     m.r[13] = 0x03007f00
     m.irq_waits.clear()
+    m.service = 0
     store(mut m, 0x04000208, 2, 0)
     m.thumb = false
     m.r[15] = if in_memory { 0x02000000 } else { ROM }

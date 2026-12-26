@@ -116,7 +116,11 @@ priv fn visit(mut m: Machine, mut c: Codec) {
     word_list(mut c, mut m.sp)
     word_list(mut c, mut m.lr)
     word(mut c, mut m.ticks)
-    word(mut c, mut m.busy)
+    // States from before calls could be interrupted hold only the busy clocks.
+    let work = m.busy | (m.service << 32)
+    word(mut c, mut work)
+    m.busy = work & MASK
+    m.service = work >> 32
     flag(mut c, mut m.nonseq)
     flag(mut c, mut m.fetched)
     word(mut c, mut m.ahead)
@@ -175,7 +179,7 @@ priv fn plausible(m: Machine) -> bool {
         && all_below(t.clock, 1 << 32) && all_below(t.phase, 64) && t.phase[0] < 8 && t.phase[1] < 8
         && t.shift < 32768 && t.sweep_wait < 9 && (t.sweep_wait > 0 || !t.sweep_on) && t.sweep_pitch < 2048 && t.divider < 512
     small && m.windows_open < 4 && bank_ok && tone_ok && m.flash_step < 8 && m.ahead <= 256 && all_below(m.hold, 3) && m.eeprom_block <= 8184 && m.bios_bus < limit && m.control < limit
-        && m.ticks < (1 << 60) && m.busy < (1 << 40) && m.timer_clock <= m.ticks && m.timer_due > m.ticks
+        && m.ticks < (1 << 60) && m.timer_clock <= m.ticks && m.timer_due > m.ticks
         && m.sound.frames < (1 << 60)
 }
 

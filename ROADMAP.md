@@ -310,12 +310,22 @@ about 1 dB on average below 8 kHz. Overall this emulator is a third quieter. At 
 noise settings mGBA is quieter than at neighboring ones, which was taken for an
 error there. None of it was compared with a console.
 
+## Interrupts during BIOS calls
+
+Interrupts can come in the middle of a long BIOS call, as on the console.
+Before, unpacking graphics held them back for up to five frames. The music
+interrupt came late, the sound hardware played on past the end of its buffer,
+and skipping a scene in Fire Emblem or FireRed made a tearing sound. In 4,184
+frames of Fire Emblem, 35 VBlank interrupts were late before and one at power on
+is now. The loud bursts at those moments are gone from the recording. The call's
+results still appear in memory at its start.
+
 ## Mac and Linux player
 
 Both use the same SDL3 code. In a real Mac window, made-up events tested the
 menus, keys, focus, the bar, the light gun and quitting. The finished app opened a
 cartridge from Finder, played it and saved its state on quit. The first release,
-v0.1, still has the older AppKit window.
+v0.1, still has the older AppKit window. v0.1.1 is the first with this one.
 
 CI builds it on Debian 13 and runs the built-in game on an invisible X11
 screen. The window appears, a held key moves the paddle and Escape quits. On a

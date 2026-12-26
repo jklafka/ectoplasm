@@ -45,6 +45,8 @@ priv struct Machine {
     priv lr: [u64; 6]
     priv ticks: u64
     priv busy: u64
+    /// Clocks left in a BIOS call. Unlike busy ones, interrupts can come between.
+    priv service: u64
     priv nonseq: bool
     /// Set between an instruction's fetch and its effect.
     priv fetched: bool
@@ -101,7 +103,7 @@ priv fn boot(move cart: Vec<u8>) -> Machine {
         dma_src: [0, 0, 0, 0], dma_dst: [0, 0, 0, 0], dma_at: [NEVER, NEVER, NEVER, NEVER], dma_latch: [0, 0, 0, 0], irq_due: NEVER,
         drawing: drawing, screen: screen,
         timers: [0, 0, 0, 0], reload: [0, 0, 0, 0], elapsed: [0, 0, 0, 0],
-        busy: 0, nonseq: true, fetched: false, ahead: 0, hold: [0, 0, 0, 0], timer_clock: 0, timer_due: std.u64.MAX, irq_check: false,
+        busy: 0, service: 0, nonseq: true, fetched: false, ahead: 0, hold: [0, 0, 0, 0], timer_clock: 0, timer_due: std.u64.MAX, irq_check: false,
         trace: false, history: [], cursor: 0, control: 31,
         saved: [0, 0, 0, 0, 0, 0], fiq: [0, 0, 0, 0, 0],
         sp: [0, 0, 0x03007fa0, 0x03007fe0, 0, 0], lr: [0, 0, 0, 0, 0, 0],
