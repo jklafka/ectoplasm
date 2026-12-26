@@ -22,7 +22,35 @@ test "rechecking IME during a scanline IRQ preserves the caller's VBlank wait" {
     assert m.halted && m.r[15] == 0x03000000
     request_irq(mut m, 1)
     deliver_irq(mut m)
-    assert !m.halted && m.wait_mask == 0
+    store(mut m, 0x03007ff8, 2, 3)
+    finish_irq(mut m)
+    assert !m.halted && m.wait_mask == 0 && load(m, 0x03007ff8, 2) == 2
+}
+
+test "VBlank served inside a scanline handler ends the caller's wait" {
+    let m = boot([])
+    store(mut m, 0x03007ffc, 4, ROM)
+    store(mut m, 0x04000200, 2, 5)
+    // An older report must not end a new wait.
+    store(mut m, 0x03007ff8, 2, 1)
+    assert bios(mut m, 5) && m.halted && m.wait_mask == 1
+    request_irq(mut m, 4)
+    deliver_irq(mut m)
+    let parent = m.saved[2]
+    write_status(mut m, 31, 1)
+    store(mut m, 0x04000202, 2, 1)
+    deliver_irq(mut m)
+    store(mut m, 0x03007ff8, 2, 1)
+    finish_irq(mut m)
+    write_status(mut m, 0x92, 1)
+    m.saved[2] = parent
+    finish_irq(mut m)
+    assert !m.halted && m.wait_mask == 0 && load(m, 0x03007ff8, 2) == 0
+    // The general wait can accept an older report and return at once.
+    store(mut m, 0x03007ff8, 2, 4)
+    m.r[0] = 0
+    m.r[1] = 4
+    assert bios(mut m, 4) && !m.halted && load(m, 0x03007ff8, 2) == 0
 }
 
 test "nested audio interrupt returns to an active scanline handler before VBlank" {

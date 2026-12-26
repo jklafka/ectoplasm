@@ -48,6 +48,8 @@ test "BIOS LZ supports overlapping copies and refuses invalid distances" {
 
 test "VBlank invokes a cartridge IRQ handler and restores the interrupted Thumb state" {
     let m = boot(arm_bytes([0xe3a0402a, 0xe12fff1e]))
+    // The handler below reports nothing itself.
+    store(mut m, 0x03007ff8, 2, 1)
     m.thumb = true
     m.r[15] = 0x03000000
     m.r[0] = 99

@@ -101,7 +101,9 @@ priv fn deliver_irq(mut m: Machine) {
     m.irq_check = false
     let enabled = load(m, 0x04000200, 2) & load(m, 0x04000202, 2)
     if enabled == 0 { return }
-    if (enabled & m.wait_mask) != 0 { m.wait_mask = 0 }
+    // Without a handler nothing can report the interrupt to the BIOS.
+    let alone = m.wait_mask >= STOPPED || load(m, 0x03007ffc, 4) == 0
+    if alone && (enabled & m.wait_mask) != 0 { m.wait_mask = 0 }
     if bank(m.control) != 2 {
         m.halted = m.wait_mask != 0
         interrupt(mut m)

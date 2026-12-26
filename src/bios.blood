@@ -60,7 +60,7 @@ priv fn bios(mut m: Machine, number: u64) -> bool {
     } else if number == 3 {
         // Stop ends with a button, the cartridge or the link cable.
         m.halted = true
-        m.wait_mask = 0x3080
+        m.wait_mask = STOPPED | 0x3080
     } else if number == 8 {
         let root: u64 = 0
         for i in 0..16 {
@@ -79,12 +79,31 @@ priv fn bios(mut m: Machine, number: u64) -> bool {
             store(mut m, dst + i * width, width, value)
             if (c & 0x1000000) == 0 { src += width }
         }
-    } else if number == 2 || number == 5 || number == 4 {
+    } else if number == 2 {
         m.halted = true
-        m.wait_mask = if number == 5 { 1 } else if number == 4 { b & 0x3fff } else { 0 }
+    } else if number == 5 || number == 4 {
+        // Only the wait for VBlank always forgets what came before it.
+        let mask = if number == 5 { 1 } else { b & 0x3fff }
+        store(mut m, 0x04000208, 2, 1)
+        if !acknowledged(mut m, mask) || number == 5 || a != 0 {
+            m.halted = true
+            m.wait_mask = mask
+        }
     } else {
         return false
     }
+    true
+}
+
+/// Marks a wait that the interrupt itself ends, without the game's handler.
+priv const STOPPED: u64 = 0x10000
+
+/// Handlers report what they served at 0x03007ff8. The BIOS waits for that
+/// report, so an interrupt served inside another one still counts.
+priv fn acknowledged(mut m: Machine, mask: u64) -> bool {
+    let served = load(m, 0x03007ff8, 2)
+    if (served & mask) == 0 { return false }
+    store(mut m, 0x03007ff8, 2, served & (65535 - (served & mask)))
     true
 }
 
@@ -133,7 +152,8 @@ priv fn finish_irq(mut m: Machine) {
     m.r[15] = advance(m.r[14], 1, 4)
     restore_status(mut m)
     m.busy += 10
-    m.wait_mask = m.irq_waits.pop() ?? 0
+    let wait = m.irq_waits.pop() ?? 0
+    m.wait_mask = if wait != 0 && acknowledged(mut m, wait) { 0 } else { wait }
     m.halted = m.wait_mask != 0
 }
 
