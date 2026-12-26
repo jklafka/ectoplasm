@@ -9,9 +9,9 @@ compiler repository is not part of the project.
 - Keep emulated hardware in Blood under `src/`. Start with `machine.blood`
   for the bus, `cpu.blood` for instructions, and `timing.blood` for scheduling.
   Fix hardware behavior across cartridges. Avoid game-specific patches.
-- Keep native window and sound code in `mac/` for macOS and `sdl/` for Linux.
-  Both have the functions that `src/player.blood` declares. The bar at the
-  bottom of the window is in `native/bar.c`, which both use. The optional
+- Keep native window and sound code in `sdl/player.c`, for macOS and Linux. It
+  has the functions that `src/player.blood` declares. The bar at the bottom of
+  the window is in `native/bar.c` and the Mac menus are in `mac/menu.m`. The optional
   reference emulator is in `native/`. Normal builds and tests must work without mGBA.
 - Preserve WASD for the D-pad, J/K for A/B, U/I for L/R and Return/Shift
   for Start/Select. Document input and CLI changes in docs/GUIDE.md.
@@ -23,6 +23,7 @@ changes using synthetic instructions or original cartridge data. For code
 changes run the following checks and compare the two demo frames.
 
 ```sh
+sh mac/sdl.sh # On a Mac, once.
 blood test
 blood check
 blood lint

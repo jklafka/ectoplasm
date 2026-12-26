@@ -86,7 +86,7 @@ jobs:
           path: target/smoke
           if-no-files-found: ignore
 
-  # Only a Mac can compile the window, input and sound code in mac/.
+  # The player on a Mac, with the SDL3 that the app carries.
   mac-app:
     runs-on: macos-15
     timeout-minutes: 20
@@ -105,6 +105,7 @@ jobs:
           mkdir "$RUNNER_TEMP/blood"
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/blood"
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: sh mac/sdl.sh
       - run: blood load .
       - name: Build and compare the demo frames
         run: |
@@ -114,3 +115,8 @@ jobs:
           ./target/ectoplasm --demo-rom > target/demo.gba
           ./target/ectoplasm target/demo.gba 4000000 > target/replay.ppm
           cmp target/frame.ppm target/replay.ppm
+      - name: Build the app and run it from elsewhere
+        run: |
+          sh mac/bundle.sh
+          mv target/Ectoplasm.app "$RUNNER_TEMP/" && mv target/sdl3 target/moved
+          "$RUNNER_TEMP/Ectoplasm.app/Contents/MacOS/ectoplasm" | cmp - target/frame.ppm

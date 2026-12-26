@@ -5,9 +5,8 @@ Play the built-in paddle game or load an external `.gba`, `.nes` or `.sfc` file.
 
 The [cartridge](../src/paddle.blood) contains
 original ARM instructions for input, movement, collisions and drawing. The
-[Blood interpreter](../src/machine.blood) executes them. The [AppKit binding](../mac/window.m)
-handles window events, pacing and pixel presentation on macOS, and an
-[SDL3 one](../sdl/player.c) does on Linux.
+[Blood interpreter](../src/machine.blood) executes them. The window, input and
+sound go through [SDL3](https://libsdl.org) in [one file](../sdl/player.c) for both systems.
 
 ## Install on a Mac
 
@@ -27,9 +26,10 @@ in a browser instead, macOS blocks the first launch. Allow it under
 ## Build and play
 
 From the repository root, with [Blood 0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19) and the macOS developer tools installed,
-run the following commands.
+run the following commands. The first one downloads SDL3 into `target`, on a Mac only.
 
 ```sh
+sh mac/sdl.sh
 blood load .
 blood test
 blood check
@@ -56,7 +56,7 @@ also use H for X and L for Y. These are the defaults. See [Controls](#controls) 
 
 Move the pointer over the window to bring up a see-through bar at the bottom.
 It pauses, saves and loads the current state slot, mutes, and sets the volume.
-It disappears two seconds after the pointer stops. The Mac app remembers the volume.
+It disappears two seconds after the pointer stops. The player remembers the volume.
 Once a light gun is in use, only the bottom edge of the window brings it up.
 
 **M** toggles sound, **P** pauses or resumes, **N** advances a single paused frame, **R** resets
@@ -81,9 +81,8 @@ sh mac/bundle.sh
 
 ### Linux
 
-The Linux player is new and uses [SDL3](https://libsdl.org). On Debian 13,
-install `clang`, `lld` and `libsdl3-dev`, then use the build commands above.
-Without the SDL3 development files the build still makes replays, but
+On Debian 13, install `clang`, `lld` and `libsdl3-dev`, then use the build
+commands above. Without the SDL3 development files the build still makes replays, but
 `--play` stops with a message.
 
 There is no menu bar. These shortcuts take its place, and dropping a cartridge
@@ -93,7 +92,7 @@ file on the window opens it.
 |---|---|
 | Control-O | Open another cartridge |
 | Control-F | Full screen |
-| Control-T | Television pixel shape, until you quit |
+| Control-T | Television pixel shape |
 | Control-Q or Control-W | Quit |
 
 The open dialog needs a desktop portal or `zenity`.
@@ -142,7 +141,7 @@ while that gamepad is the one used most recently. Comments start with `#` on
 their own line. The player refuses to start if a name is unknown or one input
 is bound to two actions. Shortcuts with Command always belong to the menu.
 
-Gamepads use Apple's GameController framework. By default A, B, L1, R1, Menu
+By default A, B, L1, R1, Menu
 and Options act as A, B, L, R, Start and Select. Replay letters never change.
 
 NES and Super Nintendo games can have two players. A second gamepad works at
@@ -342,7 +341,7 @@ The Blood mixer combines timer-driven Direct Sound A/B FIFOs with the two
 square channels, wave channel and noise channel in a 32,768 Hz stereo stream.
 Length, volume envelope and pitch sweep are included. Tones are sampled once
 per output step, so very high notes can sound harsher than on hardware. The
-player queues the stream through Core Audio or SDL3 and changes speed by at most
+player queues the stream through SDL3 and changes speed by at most
 half a percent to keep the queue level steady. Mute affects only playback.
 Headless diagnostics include stereo sample count and peak.
 
