@@ -26,6 +26,10 @@ priv struct Machine {
     /// When a requested transfer begins, and the last value each channel moved.
     priv dma_at: [u64; 4]
     priv dma_latch: [u64; 4]
+    /// Clocks of each access, by area, word size and order.
+    priv waits: Vec<u64>
+    /// The short loop being watched, see `pass_time`.
+    priv spin: LoopWatch
     /// When the CPU notices a requested interrupt.
     priv irq_due: u64
     priv drawing: Vec<u16>
@@ -85,7 +89,10 @@ priv fn boot(move cart: Vec<u8>) -> Machine {
     let capacity = save_capacity(cart)
     let save_data = Vec.with_capacity<u8>(capacity)
     for _ in 0..capacity { save_data.push(255) }
-    return Machine {
+    let waits = Vec.with_capacity<u64>(64)
+    for _ in 0..64 { waits.push(1) }
+    let m = Machine {
+        waits: waits, spin: LoopWatch { at: NEVER, passes: 0, start: 0, ahead: 0, status: 0, r: r.clone() },
         sound: new_sound(), row: Vec.with_capacity<u64>(480),
         r: r, ram: ram, cart: cart, save_data: save_data, dirty: false,
         flash_step: 0, eeprom_block: 0, flash_bank: 0, flash_id: false,
@@ -100,9 +107,12 @@ priv fn boot(move cart: Vec<u8>) -> Machine {
         sp: [0, 0, 0x03007fa0, 0x03007fe0, 0, 0], lr: [0, 0, 0, 0, 0, 0],
         negative: false, zero: false, carry: false, overflow: false,
     }
+    tune_waits(mut m)
+    m
 }
 
 /// Pack the separate memory banks into one buffer, preserving address mirrors.
+@inline
 priv fn offset(addr: u64) -> u64 {
     match addr >> 24 {
         2 => addr & 0x3ffff,
@@ -134,6 +144,7 @@ priv fn read_byte(m: Machine, addr: u64) -> u64 {
     m.ram[i].to_u64()
 }
 
+@inline
 priv fn little_endian(data: Vec<u8>, at: u64, size: u64) -> u64 {
     if size == 1 { return data[at].to_u64() }
     let low = data[at].to_u64() | (data[at + 1].to_u64() << 8)
@@ -179,10 +190,19 @@ priv fn store(mut m: Machine, addr: u64, size: u64, value: u64) {
         return
     }
     let start = offset(addr)
-    for i in 0..size {
+    if (addr & (size - 1)) == 0 && start + size <= m.ram.len() {
+        m.ram[start] = (value & 255).to_u8()
+        if size >= 2 { m.ram[start + 1] = ((value >> 8) & 255).to_u8() }
+        if size == 4 {
+            m.ram[start + 2] = ((value >> 16) & 255).to_u8()
+            m.ram[start + 3] = ((value >> 24) & 255).to_u8()
+        }
+    } else { for i in 0..size {
         let j = if (addr & (size - 1)) == 0 { start + i } else { offset(addr + i) }
         if j < m.ram.len() { m.ram[j] = ((value >> (8 * i)) & 255).to_u8() }
-    }
+    } }
+    if (addr >> 24) != 4 { return }
+    if (addr & 0xfffffc) == 0x204 { tune_waits(mut m) }
     if addr >= 0x04000028 && addr < 0x04000040 && (addr & 8) != 0 {
         load_origin(mut m, ((addr >> 2) & 1) + ((addr >> 4) & 1) * 2)
     }
@@ -268,6 +288,8 @@ priv fn transfer(mut m: Machine, addr: u64, reg: u64, size: u64, reading: bool) 
 
 /// A bus access without its cost.
 priv fn move_data(mut m: Machine, addr: u64, reg: u64, size: u64, reading: bool) {
+    // Timers count between events, and a write can change anything.
+    if !reading || (addr >= 0x04000100 && addr < 0x04000110) { m.spin.at = NEVER }
     move_bytes(mut m, addr, reg, size, reading)
     // Enabling an interrupt can let in one that already waits.
     if !reading && addr >= 0x04000200 && addr < 0x0400020c { notice_irq(mut m, 0) }
@@ -471,6 +493,13 @@ priv fn thumb_step(mut m: Machine, pc: u64, ins: u64) -> bool {
     true
 }
 
+/// The caller has checked that the address holds code.
+@inline
+priv fn opcode(m: Machine, pc: u64, size: u64) -> u64 {
+    if pc >= ROM { return little_endian(m.cart, pc & 0x1ffffff, size) }
+    little_endian(m.ram, offset(pc), size)
+}
+
 priv fn step(mut m: Machine) -> bool {
     if m.r[15] == 0x138 && bank(m.control) == 2 {
         finish_irq(mut m)
@@ -484,10 +513,10 @@ priv fn step(mut m: Machine) -> bool {
         if (pc & 0x1ffffff) + width > m.cart.len() { return false }
     }
     if m.thumb {
-        let ins = load(m, pc, 2)
+        let ins = opcode(m, pc, 2)
         return thumb_step(mut m, pc, ins)
     }
-    let ins = load(m, pc, 4)
+    let ins = opcode(m, pc, 4)
     arm(mut m, pc, ins)
 }
 

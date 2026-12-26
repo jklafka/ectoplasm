@@ -8,6 +8,7 @@ priv fn magnitude(value: u64) -> u64 {
 /// stop at the calling instruction instead of returning fabricated results.
 priv fn bios(mut m: Machine, number: u64) -> bool {
     m.bios_bus = 0xe3a02004
+    m.spin.at = NEVER
     bios_time(mut m, number)
     let a = m.r[0]
     let b = m.r[1]

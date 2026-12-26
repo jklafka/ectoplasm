@@ -3,10 +3,12 @@ namespace ectoplasm
 /// Where video memory and the colors sit in the packed memory. The picture
 /// code reads them for every dot, so it skips the address translation.
 priv const VIDEO: u64 = 0x48800
+priv const SPRITES: u64 = 0x60800
 
 priv fn palette_color(m: Machine, index: u64) -> u64 { little_endian(m.ram, 0x48400 + index * 2, 2) }
 
 /// Bases of tiles are positions in the packed memory.
+@inline
 priv fn texel(m: Machine, base: u64, x: u64, y: u64, full: bool, palette: u64) -> u64 {
     if full { return m.ram[base + y * 8 + x].to_u64() }
     let packed = m.ram[base + y * 4 + x / 2].to_u64()
@@ -27,6 +29,26 @@ priv fn background(m: Machine, bg: u64, attr: u64, y: u64, mut row: Vec<u64>) {
     let sy = (y - y % (1 + (mosaic >> 4)) + (scroll >> 16)) & (if tall { 511 } else { 255 })
     let page = (sy >> 8) * (if wide { 2 } else { 1 })
     let line = map_base + page * 2048 + ((sy >> 3) & 31) * 64
+    if (mosaic & 15) == 0 {
+        let x: u64 = 0
+        while x < 240 {
+            let sx = (x + (scroll & 511)) & (if wide { 511 } else { 255 })
+            let entry = little_endian(m.ram, line + (sx >> 8) * 2048 + ((sx >> 3) & 31) * 2, 2)
+            let ty = (sy & 7) ^ (if (entry & 2048) != 0 { 7 } else { 0 })
+            let tile = tiles + (entry & 1023) * (if full { 64 } else { 32 })
+            let end = std.num.min(240, x + 8 - (sx & 7))
+            // Many tiles are empty, so look at the whole row first.
+            if tile < VIDEO + 0x10000 && (full || little_endian(m.ram, tile + ty * 4, 4) != 0) {
+                let flip: u64 = if (entry & 1024) != 0 { 7 } else { 0 }
+                for i in x..end {
+                    let index = texel(m, tile, ((sx + i - x) & 7) ^ flip, ty, full, entry >> 12)
+                    if index != 0 { overlay(mut row, i, palette_color(m, index), 1 << bg, false) }
+                }
+            }
+            x = end
+        }
+        return
+    }
     for x in 0..240 {
         let sx = (x - x % (1 + (mosaic & 15)) + (scroll & 511)) & (if wide { 511 } else { 255 })
         let entry = little_endian(m.ram, line + (sx >> 8) * 2048 + ((sx >> 3) & 31) * 2, 2)
@@ -56,10 +78,10 @@ priv fn sprites_reached(m: Machine, control: u64, y: u64) -> u64 {
     for n in 0..128 {
         if n > 0 { left -= 2 }
         if left <= 0 { return n }
-        let addr = 0x07000000 + n * 8
-        let a = load(m, addr, 2)
+        let addr = SPRITES + n * 8
+        let a = little_endian(m.ram, addr, 2)
         if (a & 0x300) == 512 || (a >> 14) == 3 { continue }
-        let b = load(m, addr + 2, 2)
+        let b = little_endian(m.ram, addr + 2, 2)
         let shape = (a >> 14) * 4 + (b >> 14)
         let scale: u64 = if (a & 512) != 0 { 2 } else { 1 }
         if ((y + 256 - (a & 255)) & 255) >= OBJ_HEIGHTS[shape] * scale { continue }
@@ -78,12 +100,12 @@ priv fn sprites_reached(m: Machine, control: u64, y: u64) -> u64 {
 /// clipping rectangle, not the source tile dimensions.
 priv fn objects(m: Machine, control: u64, y: u64, mut row: Vec<u64>) {
     for n in 0..sprites_reached(m, control, y) {
-        let addr = 0x07000000 + n * 8
-        let a = load(m, addr, 2)
+        let addr = SPRITES + n * 8
+        let a = little_endian(m.ram, addr, 2)
         if (a & 0x300) == 512 || (a >> 14) == 3 || (a & 0xc00) == 0xc00 { continue }
         let window = (a & 0xc00) == 0x800
         if window && (control & 0x8000) == 0 { continue }
-        let b = load(m, addr + 2, 2)
+        let b = little_endian(m.ram, addr + 2, 2)
         let shape = (a >> 14) * 4 + (b >> 14)
         let height = OBJ_HEIGHTS[shape]
         let width = OBJ_WIDTHS[shape]
@@ -93,7 +115,7 @@ priv fn objects(m: Machine, control: u64, y: u64, mut row: Vec<u64>) {
         if dy >= height * scale { continue }
         // Mosaic blocks line up with the screen, not with the sprite.
         let rise = std.num.min(y % (1 + (mosaic >> 4)), dy)
-        let c = load(m, addr + 4, 2)
+        let c = little_endian(m.ram, addr + 4, 2)
         let priority = (c >> 10) & 3
         // A bitmap covers the first half of the sprite tiles.
         if (control & 7) >= 3 && (c & 1023) < 512 { continue }
