@@ -10,11 +10,13 @@ priv fn timer_write(mut m: Machine, addr: u64, size: u64, data: u64) {
         m.reload[index] = value
     }
     let control = load(m, base + 2, 2)
-    if (old & 7) != (control & 7) { m.elapsed[index] = 0 }
+    // All timers divide one clock that never stops.
+    let divisors: [u64; 4] = [1, 64, 256, 1024]
+    if (old & 7) != (control & 7) { m.elapsed[index] = m.ticks % divisors[control & 3] }
     if (old & 128) == 0 && (control & 128) != 0 {
         m.hold[index] = 2
         m.timers[index] = m.reload[index]
-        m.elapsed[index] = 0
+        m.elapsed[index] = (m.ticks + 2) % divisors[control & 3]
     }
     let count = m.timers[index]
     store(mut m, base, 2, count)
@@ -85,14 +87,22 @@ priv fn display_event(mut m: Machine, phase: u64) {
         let timing: u64 = if phase == 0 { 1 } else { 2 }
         for i in 0..4 { requests = requests | dma_transfer(mut m, i, timing) }
     }
-    request_irq(mut m, requests)
+    request_irq(mut m, requests, 0)
 }
 
-priv fn request_irq(mut m: Machine, requests: u64) {
+/// The CPU takes some clocks to notice, but the request shows at once.
+priv fn notice_irq(mut m: Machine, after: u64) {
+    if m.irq_due != NEVER || (load(m, 0x04000200, 2) & load(m, 0x04000202, 2)) == 0 { return }
+    m.irq_due = m.ticks + after + 4
+    m.timer_due = std.num.min(m.timer_due, m.irq_due)
+}
+
+/// Raise interrupts that happen some clocks from now.
+priv fn request_irq(mut m: Machine, requests: u64, after: u64) {
     if requests == 0 { return }
     let pending = load(m, 0x04000202, 2)
     store(mut m, 0x04000202, 2, pending | requests)
-    m.irq_check = true
+    notice_irq(mut m, after)
 }
 
 /// Delivery waits for the instruction or DMA transfer to finish. HALT can
@@ -116,7 +126,8 @@ priv fn deliver_irq(mut m: Machine) {
 priv fn schedule_timers(mut m: Machine) {
     let divisors: [u64; 4] = [1, 64, 256, 1024]
     m.timer_clock = m.ticks
-    m.timer_due = std.u64.MAX
+    m.timer_due = m.irq_due
+    for i in 0..4 { m.timer_due = std.num.min(m.timer_due, m.dma_at[i]) }
     for i in 0..4 {
         let control = load(m, 0x04000102 + i * 4, 2)
         if (control & 128) == 0 || (i != 0 && (control & 4) != 0) { continue }
@@ -125,10 +136,21 @@ priv fn schedule_timers(mut m: Machine) {
     }
 }
 
+/// Something is due now: a timer, a transfer or an interrupt.
+priv fn clock_events(mut m: Machine) {
+    sync_timers(mut m)
+    if m.irq_due <= m.ticks {
+        m.irq_due = NEVER
+        m.irq_check = true
+    }
+    dma_begin(mut m)
+    schedule_timers(mut m)
+}
+
 priv fn sync_timers(mut m: Machine) {
     if m.timer_clock == m.ticks { return }
     let delta = m.ticks - m.timer_clock
     let requests = advance_timers(mut m, delta)
-    request_irq(mut m, requests)
+    request_irq(mut m, requests, 0)
     schedule_timers(mut m)
 }

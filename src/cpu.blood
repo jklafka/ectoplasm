@@ -42,7 +42,6 @@ priv fn multiple(mut m: Machine, base: u64, list: u64, user_bank: bool, up: bool
     let addr = if up { start } else { end }
     if before == up { addr = (addr + 4) & MASK }
     let first = true
-    if reading { think(mut m, 1) }
     for i in 0..16 {
         if (regs & (1 << i)) != 0 {
             let cost = bus_cycles(m, addr, 4, !first)
@@ -68,6 +67,7 @@ priv fn multiple(mut m: Machine, base: u64, list: u64, user_bank: bool, up: bool
             first = false
         }
     }
+    if reading { think(mut m, 1) }
     if writeback && (!reading || (regs & (1 << base)) == 0) { m.r[base] = end }
     if reading && (regs & 32768) != 0 {
         m.r[15] = m.r[15] & (if m.thumb { 0xfffffffe } else { 0xfffffffc })
@@ -80,7 +80,7 @@ priv fn signed_load(mut m: Machine, addr: u64, dst: u64, half: bool) {
     let cost = bus_cycles(m, addr, size, false)
     occupy(mut m, addr, cost)
     think(mut m, 1)
-    let value = load(m, addr, size)
+    let value = visible(m, addr, size)
     m.r[dst] = extend(value, size * 8)
 }
 

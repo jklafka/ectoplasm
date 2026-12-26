@@ -33,7 +33,13 @@ priv fn bios(mut m: Machine, number: u64) -> bool {
     if number == 6 || number == 7 {
         let x = if number == 6 { a } else { b }
         let y = if number == 6 { b } else { a }
-        if y == 0 { return false }
+        if y == 0 {
+            // The BIOS hangs unless the dividend is -1, 0 or 1.
+            m.r[0] = if x >= 0x80000000 { MASK } else { 1 }
+            m.r[1] = x
+            m.r[3] = 1
+            return true
+        }
         let q = magnitude(x) / magnitude(y)
         let rem = magnitude(x) % magnitude(y)
         m.r[0] = if (x ^ y) >= 0x80000000 { (MASK + 1 - q) & MASK } else { q }
@@ -44,6 +50,7 @@ priv fn bios(mut m: Machine, number: u64) -> bool {
         m.r[0] = low32(angle)
     } else if number == 10 {
         let angle = arc_tangent2(mut m, signed32(a), signed32(b))
+        m.r[3] = 0x170
         m.r[0] = angle
     } else if number == 14 {
         background_matrices(mut m, a, b, c)
@@ -72,10 +79,15 @@ priv fn bios(mut m: Machine, number: u64) -> bool {
         let width: u64 = if number == 12 || (c & 0x4000000) != 0 { 4 } else { 2 }
         let count = c & 0x1fffff
         if number == 12 { count = (count + 7) & 0xfffff8 }
-        let src = a & (MASK + 1 - width)
-        let dst = b & (MASK + 1 - width)
+        // The BIOS refuses to copy itself out.
+        if (a & 0x0e000000) == 0 { return true }
+        // Only the eight-bit chip on the cartridge sees the lowest bits.
+        let src = if in_save_chip(a) { a } else { a & (MASK + 1 - width) }
+        let dst = if in_save_chip(b) { b } else { b & (MASK + 1 - width) }
         for i in 0..count {
+            // An odd halfword address reads the upper byte alone.
             let value = load(m, src, width)
+            if width == 2 { value = value >> (8 * (a & 1)) }
             store(mut m, dst + i * width, width, value)
             if (c & 0x1000000) == 0 { src += width }
         }
@@ -136,7 +148,7 @@ priv fn interrupt(mut m: Machine) {
     m.bios_bus = 0xe25ef004
     m.r[15] = handler & 0xfffffffc
     // The exception, saving six registers and the jump through memory.
-    m.busy += 20
+    m.busy += 19
     refill_pipeline(mut m)
 }
 
@@ -151,10 +163,15 @@ priv fn finish_irq(mut m: Machine) {
     m.r[13] = (sp + 24) & MASK
     m.r[15] = advance(m.r[14], 1, 4)
     restore_status(mut m)
-    m.busy += 10
+    m.busy += 7
     let wait = m.irq_waits.pop() ?? 0
     m.wait_mask = if wait != 0 && acknowledged(mut m, wait) { 0 } else { wait }
     m.halted = m.wait_mask != 0
+    // The wait returns to the game through the end of the call handler.
+    if wait != 0 && !m.halted {
+        m.bios_bus = 0xe3a02004
+        m.busy += 44
+    }
 }
 
 priv fn reset_memory(mut m: Machine, flags: u64) {

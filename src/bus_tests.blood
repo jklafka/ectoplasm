@@ -1,0 +1,106 @@
+namespace ectoplasm
+
+test "registers answer with their readable bits and leave the rest to the bus" {
+    let m = boot(arm_bytes([0xe1d100b0, 0xe1a00000, 0x12345678]))
+    let offsets: [u64; 4] = [0x08, 0x48, 0x50, 0x10]
+    for at in offsets { store(mut m, 0x04000000 + at, 2, 0xffff) }
+    // Two instructions ahead of the current one.
+    m.r[15] = ROM + 4
+    assert visible(m, 0x04000008, 2) == 0xdfff
+    assert visible(m, 0x04000048, 2) == 0x3f3f
+    assert visible(m, 0x04000050, 2) == 0x3fff
+    assert visible(m, 0x04000066, 2) == 0
+    assert visible(m, 0x04000010, 2) == 0x5678
+    assert visible(m, 0x04000012, 1) == 0x34
+    assert visible(m, 0x10000000, 4) == 0x12345678
+    m.thumb = true
+    assert visible(m, 0x04000010, 4) == 0xe1a0e1a0
+}
+
+test "a transfer from below work memory repeats the last value moved" {
+    let m = boot([])
+    store(mut m, 0x02000000, 4, 0xfeedface)
+    store(mut m, 0x040000b0, 4, 0x02000000)
+    store(mut m, 0x040000b4, 4, 0x03000000)
+    store(mut m, 0x040000b8, 4, 0x84000001)
+    dma_start(mut m, 0)
+    m.halted = true
+    assert run(mut m, 40)
+    assert load(m, 0x03000000, 4) == 0xfeedface
+    store(mut m, 0x040000b0, 4, 0)
+    store(mut m, 0x040000b4, 4, 0x03000010)
+    store(mut m, 0x040000b8, 4, 0x84000002)
+    dma_start(mut m, 0)
+    assert run(mut m, 40)
+    assert load(m, 0x03000010, 4) == 0xfeedface && load(m, 0x03000014, 4) == 0xfeedface
+}
+
+test "cartridge sources count upward whatever the channel asks" {
+    let m = boot([1, 0, 2, 0, 3, 0, 4, 0])
+    store(mut m, 0x040000d4, 4, ROM)
+    store(mut m, 0x040000d8, 4, 0x03000000)
+    store(mut m, 0x040000dc, 4, 0x81000002)
+    dma_start(mut m, 3)
+    m.halted = true
+    assert run(mut m, 60)
+    assert load(m, 0x03000000, 4) == 0x00020001
+}
+
+test "a state saved between a request and its transfer holds the moved data" {
+    let m = boot([])
+    store(mut m, 0x02000000, 4, 0x12345678)
+    store(mut m, 0x040000d4, 4, 0x02000000)
+    store(mut m, 0x040000d8, 4, 0x03000000)
+    store(mut m, 0x040000dc, 4, 0x84000001)
+    dma_start(mut m, 3)
+    let c = Codec { data: [], pos: 0, loading: false, ok: true }
+    visit(mut m, mut c)
+    assert load(m, 0x03000000, 4) == 0x12345678 && m.dma_at[3] == NEVER
+}
+
+test "the save chip keeps the lowest address bits of a wide access" {
+    let m = boot([])
+    m.r[0] = 0x44332211
+    transfer(mut m, 0x0e000001, 0, 4, false)
+    assert load(m, 0x0e000001, 1) == 0x22
+    transfer(mut m, 0x0e000001, 1, 2, true)
+    assert m.r[1] == 0x22000022
+}
+
+test "an interrupt shows at once but reaches the CPU four clocks later" {
+    let m = boot([])
+    store(mut m, 0x03007ffc, 4, ROM)
+    store(mut m, 0x04000200, 2, 8)
+    store(mut m, 0x04000208, 2, 1)
+    m.halted = true
+    request_irq(mut m, 8, 0)
+    assert load(m, 0x04000202, 2) == 8 && m.halted
+    assert run(mut m, 3)
+    assert m.halted
+    assert run(mut m, 2)
+    assert !m.halted && bank(m.control) == 2
+}
+
+test "dividing by zero returns what the BIOS leaves behind" {
+    let m = boot([])
+    m.r[0] = 0xfffffff0
+    m.r[1] = 0
+    assert bios(mut m, 6)
+    assert m.r[0] == MASK && m.r[1] == 0xfffffff0 && m.r[3] == 1
+}
+
+test "the BIOS copies nothing out of itself" {
+    let m = boot([])
+    store(mut m, 0x03000000, 4, 5)
+    m.r[0] = 0
+    m.r[1] = 0x03000000
+    m.r[2] = 0x04000001
+    assert bios(mut m, 11)
+    assert load(m, 0x03000000, 4) == 5
+}
+
+test "square roots and arctangents cost what their loops take" {
+    assert root_time(0) == 53
+    assert root_time(0x12345678) > root_time(0xff)
+    assert arc_time(0xff) >= 45 && arc_time(0xff) <= 69
+}
