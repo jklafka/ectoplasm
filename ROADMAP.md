@@ -1,6 +1,6 @@
 # Ectoplasm compatibility roadmap
 
-The [macOS player](README.md) runs external ROMs. These results describe
+The [macOS player](docs/GUIDE.md) runs external ROMs. These results describe
 specific builds and checkpoints. Replays start with fresh cartridge storage.
 
 ## Consoles
@@ -179,7 +179,7 @@ checked by hand.
 
 ### Reproduction notes
 
-Use the [replay example](README.md#reproduce-a-game-session) for the score-12
+Use the [replay example](docs/GUIDE.md#reproduce-a-game-session) for the score-12
 board. Append six repetitions of `4:w 24:- 4:a 24:- 4:s 24:- 4:d 24:-` and
 then `60:-` for the longer session. For the English platform demo, start
 with `240:- 3:j 120:- 3:t 60:- 3:j 90:-`, repeat `4:j 30:-` 28 times and
@@ -238,7 +238,7 @@ emulators, so animations start a frame or two apart.
 
 ## Differential results
 
-Using the [documented reference build](README.md#compare-with-mgba), 25
+Using the [documented reference build](docs/GUIDE.md#compare-with-mgba), 25
 frames without input matched exactly for the hello, shades, memory and BIOS
 cartridges. Stripes differed on the first frame only. The ARM and Thumb ROMs
 reported success in Blood, but their results differed from the reference
@@ -246,7 +246,7 @@ on 24 of 25 frames. The reference displayed ARM failure 522, a block store
 with its base register in the list. Verify the behavior on hardware before
 changing the CPU to match another emulator.
 
-The same 715-frame sequence from the README was used for all three games.
+The same 715-frame sequence from the guide was used for all three games.
 The numbers include every mismatched frame, even when the screens later
 agree. They are reproducible checkpoints, not compatibility scores. mGBA
 blends at eight bits per channel, so some frames differ only by rounding.
