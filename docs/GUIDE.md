@@ -266,8 +266,8 @@ Each state includes its picture.
 | Choose 2x, 4x or maximum speed | V |
 | Rewind while held | ` (backquote) |
 
-Fast forward starts at 4x and is silent. A demanding game may run slower than
-the chosen speed. Rewind goes back at about three times normal speed, also
+Fast forward starts at 4x. Its sound is faster and higher too. A demanding game may run slower than
+the chosen speed. Rewind goes back at about three times normal speed,
 silently, in steps of six frames. It crosses resets and loaded states, and
 play continues from wherever you let go. Battery saves are not written while
 rewinding. When play resumes, the save file goes back to match that moment.

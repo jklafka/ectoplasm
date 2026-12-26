@@ -76,6 +76,9 @@ priv fn player<C: Console>(cart: Vec<u8>, rom_path: str, config: str, history: u
     let gamepad = ""
     let map = load_controls(config, gamepad) catch { BadControls { .. } => return 2 }
     let shown = ""
+    // Sound of several fast frames, waiting to be squeezed into one.
+    let hurried = Vec.new<i16>()
+    let squeezed = Vec.new<i16>()
     let rewind = new_rewind(history)
     let pace = Pace { locked: false, speed: 1 }
     let turn: u64 = 0
@@ -123,11 +126,14 @@ priv fn player<C: Console>(cart: Vec<u8>, rom_path: str, config: str, history: u
                 // Stop early on a slow game, so the window keeps responding.
                 let target = frame_target(pace)
                 let done: u64 = 1
+                gather(m.sound(), mut hurried)
                 while ok && (target == 0 || done < target) && Window.has_time() != 0 {
                     ok = m.play(pad_bits(keys))
                     if ok { remember(mut rewind, mut m) }
+                    gather(m.sound(), mut hurried)
                     done += 1
                 }
+                squeeze(mut hurried, done, mut squeezed)
             }
             if !ok {
                 std.sys.Stdio.eprintln(m.explain())
@@ -139,10 +145,11 @@ priv fn player<C: Console>(cart: Vec<u8>, rom_path: str, config: str, history: u
         out.clear()
         paint(m.picture(), mut out, true)
         let paused = controls.paused || (keys & UNFOCUSED) != 0
-        if paused || muted || fast || rewinding {
+        if !fast { hurried.clear() }
+        if paused || muted || rewinding {
             Window.stop_audio()
         } else if available && m.heard() {
-            if Window.audio(m.sound().view_of()) == 0 {
+            if Window.audio(if fast { squeezed.view_of() } else { m.sound().view_of() }) == 0 {
                 std.sys.Stdio.eprintln("Audio output unavailable. Continuing silently.")
                 available = false
             }
@@ -162,6 +169,28 @@ priv fn player<C: Console>(cart: Vec<u8>, rom_path: str, config: str, history: u
     flush_save_data(mut m, save_path)?
     if !auto_save(mut m, slots) { std.sys.Stdio.eprintln("Could not write the automatic save state.") }
     if another { OPEN_ANOTHER } else { 0 }
+}
+
+priv fn gather(from: view Vec<i16>, mut into: Vec<i16>) {
+    for i in 0..from.len() { into.push(from[i]) }
+}
+
+/// Play stereo sound `times` as fast by averaging, which also raises its pitch.
+/// Moments that do not fill a whole step stay in `from` for the next call.
+priv fn squeeze(mut from: Vec<i16>, times: u64, mut into: Vec<i16>) {
+    into.clear()
+    let count = from.len() / (2 * times)
+    for i in 0..count {
+        for side in 0..2 {
+            let sum: i64 = 0
+            for j in 0..times { sum += from[(i * times + j) * 2 + side].to_i64() }
+            into.push((sum / times.to_i64()).to_i16())
+        }
+    }
+    let used = count * times * 2
+    let left = from.len() - used
+    for i in 0..left { from[i] = from[used + i] }
+    from.truncate(left)
 }
 
 priv fn chosen_path() -> str needs { Window } {
@@ -239,6 +268,19 @@ test "focus loss, pause, single step and reset" {
     assert c.paused && m.ticks == FIRST_FRAME + 2 * FRAME_TICKS
     assert update(mut m, mut c, RESET, cart)
     assert !c.paused && m.ticks == FIRST_FRAME
+}
+
+test "fast sound keeps its sides apart and loses nothing between calls" {
+    let from: Vec<i16> = [10, -10, 20, -20, 30, -30, 50, -50, 7, 8]
+    let into = Vec.new<i16>()
+    squeeze(mut from, 2, mut into)
+    assert into == [15, -15, 40, -40] && from == [7, 8]
+    let more: Vec<i16> = [9, 10]
+    gather(more, mut from)
+    squeeze(mut from, 2, mut into)
+    assert into == [8, 9] && from.is_empty()
+    squeeze(mut from, 4, mut into)
+    assert into.is_empty()
 }
 
 test "each click on the bar is one player command" {
