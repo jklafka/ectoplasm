@@ -1,5 +1,5 @@
-// Window, input and sound through SDL3, for systems other than macOS. It has
-// the same functions as the files in mac/, which src/player.blood declares.
+// Window, input and sound through SDL3 on macOS and Linux. It has the
+// functions that src/player.blood declares.
 // No cartridge or emulated hardware state lives here.
 #include <stddef.h>
 #include <stdint.h>
@@ -7,11 +7,19 @@
 #if __has_include(<SDL3/SDL.h>)
 #include <SDL3/SDL.h>
 #include "../native/bar.h"
+#ifdef __APPLE__
+#include "../mac/menu.h"
+#define COMMAND SDL_KMOD_GUI
+#else
+#define COMMAND SDL_KMOD_CTRL
+#endif
 
-#ifdef __ELF__
 // Ask for the library only when its headers were there to compile against, so
 // that the tests build without SDL3.
+#ifdef __ELF__
 __asm__(".section .deplibs,\"MS\",%0x6fff4c04,1\n.asciz \"SDL3\"\n.previous");
+#elifdef __APPLE__
+__asm__(".linker_option \"-lSDL3\"");
 #endif
 
 // Input numbers match the names in src/controls.blood.
@@ -38,6 +46,33 @@ static SDL_Gamepad *pads[2]; // In the order they came, so players keep their pl
 
 static void set(Uint64 *bits, unsigned code) { bits[code / 64] |= 1ULL << (code % 64); }
 
+// The volume and the pixel shape are kept in a small text file.
+static char *settingsPath(void) {
+    char *folder = SDL_GetPrefPath(NULL, "Ectoplasm"), *path = NULL;
+    if (folder) SDL_asprintf(&path, "%splayer.conf", folder);
+    SDL_free(folder);
+    return path;
+}
+
+static void loadSettings(void) {
+    char *path = settingsPath(), *text = path ? SDL_LoadFile(path, NULL) : NULL;
+    float volume = 1;
+    int shape = 1;
+    if (text && SDL_sscanf(text, "volume %f\ntelevision %d", &volume, &shape) == 2) {
+        bar_set_volume(volume);
+        television = shape;
+    }
+    SDL_free(text);
+    SDL_free(path);
+}
+
+static void saveSettings(void) {
+    char text[64], *path = settingsPath();
+    int length = SDL_snprintf(text, sizeof text, "volume %.3f\ntelevision %d\n", bar_volume(), television);
+    if (!path || !SDL_SaveFile(path, text, (size_t)length)) SDL_Log("Settings not saved: %s", SDL_GetError());
+    SDL_free(path);
+}
+
 static bool ready(void) {
     if (SDL_WasInit(SDL_INIT_VIDEO)) return true;
     SDL_SetAppMetadata("Ectoplasm", NULL, "ectoplasm");
@@ -47,11 +82,14 @@ static bool ready(void) {
     }
     // Playing without a gamepad is better than not playing.
     if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) SDL_Log("No gamepads: %s", SDL_GetError());
+    loadSettings();
     return true;
 }
 
 // Televisions stretched each dot of these consoles to 8:7.
 static float pixelWidth(void) { return narrowPixels && television ? 8.0f / 7 : 1; }
+
+static bool televisionShape(void) { return television; }
 
 // Where the picture goes, in pixels of the window.
 static SDL_FRect place(void) {
@@ -127,6 +165,10 @@ uint64_t gba_window_open(uint64_t width, uint64_t height, uint64_t clocks, uint6
     SDL_SetRenderVSync(renderer, 0);
     SDL_SetWindowMinimumSize(window, (int)width, (int)height);
     fillPads();
+    SDL_RaiseWindow(window);
+#ifdef __APPLE__
+    menu_open(tv ? televisionShape : NULL);
+#endif
     deadline = SDL_GetTicksNS();
     return 1;
 }
@@ -165,14 +207,26 @@ static void SDLCALL dialogDone(void *ctx, const char *const *files, int filter) 
     else if (files[0]) choose(files[0]);
 }
 
-// Commands that a menu bar would hold. True when the key was one of them.
-static bool shortcut(const SDL_KeyboardEvent *key) {
+static void openDialog(void) {
     static const SDL_DialogFileFilter kinds[] = {{"Cartridges", "gba;gb;gbc;nes;sfc;smc"}, {"All files", "*"}};
-    if (!(key->mod & SDL_KMOD_CTRL)) return false;
+    SDL_ShowOpenFileDialog(dialogDone, NULL, window, kinds, 2, NULL, false);
+}
+
+static void changeShape(void) {
+    television = !television;
+    saveSettings();
+}
+
+// Commands that a menu bar would hold. True when the game should not see the key.
+static bool shortcut(const SDL_KeyboardEvent *key) {
+    if (!(key->mod & COMMAND)) return false;
+#ifdef __APPLE__
+    return true; // The menu bar has them.
+#endif
     switch (SDL_GetKeyFromScancode(key->scancode, SDL_KMOD_NONE, false)) {
-        case SDLK_O: SDL_ShowOpenFileDialog(dialogDone, NULL, window, kinds, 2, NULL, false); return true;
+        case SDLK_O: openDialog(); return true;
         case SDLK_F: SDL_SetWindowFullscreen(window, !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN)); return true;
-        case SDLK_T: television = !television; return true;
+        case SDLK_T: changeShape(); return true;
         case SDLK_Q: case SDLK_W: closing = true; return true;
         default: return false;
     }
@@ -245,6 +299,7 @@ static void handle(const SDL_Event *event) {
             if (event->button.button != SDL_BUTTON_LEFT || !bar_held()) break;
             followPointer();
             bar_release();
+            saveSettings();
             break;
         case SDL_EVENT_GAMEPAD_ADDED: fillPads(); break;
         case SDL_EVENT_GAMEPAD_REMOVED:
@@ -326,6 +381,13 @@ uint64_t gba_window_poll(void) {
             SDL_DelayPrecise(left);
         }
     }
+#ifdef __APPLE__
+    switch (menu_take()) {
+        case menuOpen: openDialog(); break;
+        case menuShape: changeShape(); break;
+        case menuNothing: break;
+    }
+#endif
     if (closing) return 1;
     if (SDL_GetAtomicPointer(&chosen)) return 4;
     if (!(SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)) {
@@ -437,7 +499,13 @@ fail:
 // Built without SDL3. Replays and tests still work.
 uint64_t gba_window_open(uint64_t width, uint64_t height, uint64_t clocks, uint64_t hertz, uint64_t tv) {
     (void)width, (void)height, (void)clocks, (void)hertz, (void)tv;
-    fputs("This build has no player. Install the SDL3 development files and build again.\n", stderr);
+    fputs("This build has no player. "
+#ifdef __APPLE__
+          "Run sh mac/sdl.sh and build again.\n",
+#else
+          "Install the SDL3 development files and build again.\n",
+#endif
+          stderr);
     return 0;
 }
 uint64_t gba_window_poll(void) { return 1; }
