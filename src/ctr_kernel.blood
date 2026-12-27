@@ -1,0 +1,759 @@
+namespace ectoplasm
+
+// The part of the Nintendo 3DS operating system that programs call directly:
+// threads, waiting, handles and memory.
+priv const CTR_CLOCK: u64 = 268111856
+/// Processor clocks from one picture to the next.
+priv const CTR_FRAME: u64 = 4481136
+priv const FOREVER: u64 = 0xffffffffffffffff
+priv const LINEAR: u32 = 0x14000000
+priv const MAIN_THREAD: u32 = 0xffff8000
+priv const THIS_PROCESS: u32 = 0xffff8001
+
+priv const OK: u32 = 0
+priv const TIMED_OUT: u32 = 0x09401bfe
+priv const BAD_HANDLE: u32 = 0xd8e007f7
+priv const NO_MEMORY: u32 = 0xd86007f3
+priv const NOT_OWNER: u32 = 0xd8e0041f
+
+@derive(Copy, Eq)
+priv enum Kind { Thread, Mutex, Semaphore, Event, Timer, Block, Arbiter, Session, File, Process }
+
+/// Something that a handle stands for.
+priv struct Thing {
+    priv kind: Kind
+    /// An event or timer was signalled, or a thread has ended.
+    priv set: bool
+    /// Stays set until it is cleared, instead of letting one thread go.
+    priv sticky: bool
+    /// Uses left of a semaphore, or how often its owner holds a mutex.
+    priv count: i64
+    priv most: i64
+    /// The thread that holds a mutex plus one, or the thread that this is.
+    priv owner: u64
+    /// When a timer goes off next and how far apart, in clocks.
+    priv due: u64
+    priv every: u64
+    /// Pages of shared memory.
+    priv page: u64
+    priv pages: u64
+    /// The service of a session, or the path of a file.
+    priv name: str
+    /// Where a file from the cartridge starts, and its size.
+    priv at: u64
+    priv size: u64
+}
+
+@derive(Copy, Eq)
+priv enum State { Ready, Asleep, Waiting, Arbiter, Ended }
+
+@derive(Copy)
+priv struct Registers {
+    priv r: [u32; 16]
+    priv s: [u32; 32]
+    priv next: u32
+    priv status: u32
+    priv fpscr: u32
+}
+
+priv struct Thread {
+    priv saved: Registers
+    priv tls: u32
+    priv priority: u32
+    priv state: State
+    /// What it waits for, whether for all, and until when.
+    priv waits: Vec<u64>
+    priv all: bool
+    priv many: bool
+    priv until: u64
+    priv addr: u32
+    /// Its turn among threads of the same priority.
+    priv turn: u64
+    priv thing: u64
+}
+
+priv struct Ctr {
+    priv cpu: Arm
+    priv things: Vec<Thing>
+    /// The thing behind each handle plus one.
+    priv handles: Vec<u64>
+    priv threads: Vec<Thread>
+    priv running: u64
+    priv turns: u64
+    priv ticks: u64
+    priv frame_at: u64
+    priv frames: u64
+    /// Main memory is handed out from both ends: linear memory from the start.
+    priv linear: u64
+    priv heap: u64
+    priv used: u64
+    priv program: Program
+    priv path: str
+    priv system: System
+    priv gpu: Pica
+    /// Why the program cannot go on. Empty while it can.
+    priv stopped: str
+    priv log: Vec<str>
+    priv logging: bool
+}
+
+priv fn blank_thing(kind: Kind) -> Thing {
+    Thing { kind: kind, set: false, sticky: false, count: 0, most: 0, owner: 0, due: FOREVER, every: 0, page: 0, pages: 0, name: "", at: 0, size: 0 }
+}
+
+priv fn blank_registers() -> Registers { Registers { r: [0; 16], s: [0; 32], next: 0, status: 16, fpscr: 0x03c00000 } }
+
+priv fn start_program(move program: Program, path: str) -> Ctr {
+    let c = Ctr { cpu: new_arm(), things: [], handles: [], threads: [], running: 0, turns: 0, ticks: 0, frame_at: CTR_FRAME, frames: 0,
+        linear: 0, heap: 16384, used: 0, program: move program, path: path.clone(), system: new_system(), gpu: new_pica(), stopped: "", log: [], logging: false }
+    // The program goes to the end of the memory for applications.
+    let at: u64 = 0
+    for i in 0..3 {
+        let part = c.program.segments[i]
+        let pages = part.pages.to_u64()
+        if i == 2 { pages = (part.size.to_u64() + c.program.bss.to_u64() + 4095) / 4096 }
+        c.heap -= pages
+        let page = MAIN_FIRST + c.heap
+        map_range(mut c.cpu.memory, part.addr, page, pages)
+        let end = std.num.min(at + part.pages.to_u64() * 4096, c.program.code.len())
+        if at < end { fill_pages(mut c.cpu.memory, page, c.program.code.view_of()[at..end]) }
+        at += part.pages.to_u64() * 4096
+        c.used += pages
+    }
+    let stack = (c.program.stack.to_u64() + 4095) / 4096
+    c.heap -= stack
+    c.used += stack
+    map_range(mut c.cpu.memory, 0x10000000 - (stack * 4096).to_u32(), MAIN_FIRST + c.heap, stack)
+    map_range(mut c.cpu.memory, 0x1f000000, VIDEO_FIRST, VIDEO_PAGES)
+    open_system(mut c)
+    let entry = c.program.segments[0].addr
+    let _ = new_thread(mut c, entry, 0, 0x10000000, 0x30)
+    let first = c.threads[0].saved
+    resume(mut c.cpu, first)
+    c.cpu.tls = c.threads[0].tls
+    c
+}
+
+priv fn hold(a: Arm) -> Registers { Registers { r: a.r, s: a.s, next: a.next, status: arm_status(a), fpscr: a.fpscr } }
+
+priv fn resume(mut a: Arm, saved: Registers) {
+    a.r = saved.r
+    a.s = saved.s
+    a.next = saved.next
+    a.fpscr = saved.fpscr
+    set_status(mut a, saved.status)
+    a.thumb = bit(saved.status, 5)
+    a.claimed = 1
+}
+
+priv fn note(mut c: Ctr, text: str) {
+    if c.logging { c.log.push("${c.frames}.${c.ticks % CTR_FRAME / 1000} t${c.running} $text") }
+}
+
+priv fn stop(mut c: Ctr, why: str) {
+    if c.stopped.is_empty() { c.stopped = why.clone() }
+}
+
+// Handles.
+
+priv fn add_thing(mut c: Ctr, move thing: Thing) -> u64 {
+    c.things.push(thing)
+    c.things.len() - 1
+}
+
+priv fn new_handle(mut c: Ctr, thing: u64) -> u32 {
+    c.handles.push(thing + 1)
+    (c.handles.len() - 1).to_u32() + 0x10000
+}
+
+priv fn hand_out(mut c: Ctr, move thing: Thing) -> u32 {
+    let at = add_thing(mut c, move thing)
+    new_handle(mut c, at)
+}
+
+/// The thing behind a handle, or NEVER.
+priv fn thing_of(c: Ctr, handle: u32) -> u64 {
+    if handle == MAIN_THREAD { return c.threads[c.running].thing }
+    if handle == THIS_PROCESS { return 0 }
+    if handle < 0x10000 || (handle - 0x10000).to_u64() >= c.handles.len() { return NEVER }
+    let at = c.handles[(handle - 0x10000).to_u64()]
+    if at == 0 { NEVER } else { at - 1 }
+}
+
+priv fn thing_of_kind(c: Ctr, handle: u32, kind: Kind) -> u64 {
+    let at = thing_of(c, handle)
+    if at != NEVER && c.things[at].kind == kind { at } else { NEVER }
+}
+
+// Threads.
+
+priv fn new_thread(mut c: Ctr, entry: u32, arg: u32, stack: u32, priority: u32) -> u64 {
+    let saved = blank_registers()
+    saved.r[0] = arg
+    saved.r[13] = stack & 0xfffffff8
+    saved.next = entry & 0xfffffffe
+    if (entry & 1) != 0 { saved.status = 48 }
+    let index = c.threads.len()
+    // Each has 512 bytes of its own, eight in a page.
+    let tls = 0x1ff82000 + index.to_u32() * 512
+    if index % 8 == 0 {
+        let page = spare_pages(mut c.cpu.memory, 1)
+        map_range(mut c.cpu.memory, tls, page, 1)
+    }
+    let thing = blank_thing(.Thread)
+    thing.owner = index
+    let at = add_thing(mut c, move thing)
+    c.turns += 1
+    c.threads.push(Thread { saved: saved, tls: tls, priority: priority, state: .Ready, waits: [], all: false, many: false, until: FOREVER, addr: 0, turn: c.turns, thing: at })
+    at
+}
+
+priv fn end_thread(mut c: Ctr, index: u64) {
+    c.threads[index].state = .Ended
+    c.things[c.threads[index].thing].set = true
+    for thing in mut c.things {
+        if thing.kind == .Mutex && thing.owner == index + 1 {
+            thing.owner = 0
+            thing.count = 0
+        }
+    }
+}
+
+priv fn clocks(nanoseconds: u64) -> u64 {
+    if nanoseconds >= 0x7fffffffffffffff { return FOREVER }
+    // Good for about two years before the product would not fit.
+    if nanoseconds > 60000000000 { return nanoseconds / 1000000 * (CTR_CLOCK / 1000) }
+    nanoseconds * (CTR_CLOCK / 1000) / 1000000
+}
+
+priv fn until(c: Ctr, nanoseconds: u64) -> u64 {
+    let length = clocks(nanoseconds)
+    if length == FOREVER { FOREVER } else { c.ticks + length }
+}
+
+priv fn is_open(c: Ctr, at: u64, thread: u64) -> bool {
+    let thing = c.things.get_view(at) ?? return false
+    match thing.kind {
+        .Mutex => thing.owner == 0 || thing.owner == thread + 1,
+        .Semaphore => thing.count > 0,
+        .Process => false,
+        .Session | .File | .Block | .Arbiter => true,
+        _ => thing.set,
+    }
+}
+
+priv fn pass(mut c: Ctr, at: u64, thread: u64) {
+    match c.things[at].kind {
+        .Mutex => {
+            c.things[at].owner = thread + 1
+            c.things[at].count += 1
+        },
+        .Semaphore => c.things[at].count -= 1,
+        .Event | .Timer => if !c.things[at].sticky { c.things[at].set = false },
+        _ => {},
+    }
+}
+
+/// Take what a thread asks for if it can have it. Returns which, or NEVER.
+priv fn take(mut c: Ctr, thread: u64, waits: Vec<u64>, all: bool) -> u64 {
+    if all {
+        for at in waits { if !is_open(c, at, thread) { return NEVER } }
+        for at in waits { pass(mut c, at, thread) }
+        return 0
+    }
+    for i in 0..waits.len() {
+        if is_open(c, waits[i], thread) {
+            pass(mut c, waits[i], thread)
+            return i
+        }
+    }
+    NEVER
+}
+
+priv fn wake(mut c: Ctr, index: u64, result: u32, which: u32) {
+    c.turns += 1
+    c.threads[index].turn = c.turns
+    c.threads[index].state = .Ready
+    c.threads[index].until = FOREVER
+    c.threads[index].saved.r[0] = result
+    if c.threads[index].many { c.threads[index].saved.r[1] = which }
+    c.threads[index].many = false
+}
+
+/// Let go every thread that has what it waits for, most urgent first.
+priv fn let_go(mut c: Ctr) {
+    while true {
+        let best = NEVER
+        for i in 0..c.threads.len() {
+            if c.threads[i].state != .Waiting { continue }
+            if best != NEVER && !comes_before(c, i, best) { continue }
+            let ready = c.threads[i].all
+            for at in c.threads[i].waits {
+                let opened = is_open(c, at, i)
+                if c.threads[i].all { ready = ready && opened } else { ready = ready || opened }
+            }
+            if ready { best = i }
+        }
+        if best == NEVER { return }
+        let waits = c.threads[best].waits.clone()
+        let which = take(mut c, best, waits, c.threads[best].all)
+        wake(mut c, best, OK, which.to_u32())
+    }
+}
+
+priv fn comes_before(c: Ctr, i: u64, j: u64) -> bool {
+    c.threads[i].priority < c.threads[j].priority || (c.threads[i].priority == c.threads[j].priority && c.threads[i].turn < c.threads[j].turn)
+}
+
+/// Hand the processor to the most urgent thread that can run. False if none can.
+priv fn schedule(mut c: Ctr) -> bool {
+    let best = NEVER
+    for i in 0..c.threads.len() {
+        if c.threads[i].state == .Ready && (best == NEVER || comes_before(c, i, best)) { best = i }
+    }
+    if best == NEVER { return false }
+    if best != c.running {
+        c.threads[c.running].saved = hold(c.cpu)
+        c.running = best
+        let saved = c.threads[best].saved
+        resume(mut c.cpu, saved)
+        c.cpu.tls = c.threads[best].tls
+    }
+    true
+}
+
+/// Stop the running thread. Its registers must be saved first, since waking
+/// it writes the results there.
+priv fn park(mut c: Ctr, state: State, wait_until: u64) {
+    let i = c.running
+    c.threads[i].saved = hold(c.cpu)
+    c.threads[i].state = state
+    c.threads[i].until = wait_until
+}
+
+/// After waking the thread that is still loaded, load the results as well.
+priv fn reload(mut c: Ctr) {
+    if c.threads[c.running].state == .Ready {
+        let saved = c.threads[c.running].saved
+        resume(mut c.cpu, saved)
+    }
+}
+
+priv fn signal(mut c: Ctr, at: u64) {
+    if at == NEVER { return }
+    let parked = c.threads[c.running].state != .Ready
+    c.things[at].set = true
+    let_go(mut c)
+    if parked { reload(mut c) }
+}
+
+/// Everything that is due by now: sleepers, timers and the end of a picture.
+priv fn run_events(mut c: Ctr) needs { std.tasks.Tasks } {
+    let parked = c.threads[c.running].state != .Ready
+    for i in 0..c.threads.len() {
+        if c.threads[i].until > c.ticks { continue }
+        let result = if c.threads[i].state == .Asleep { OK } else { TIMED_OUT }
+        wake(mut c, i, result, 0xffffffff)
+    }
+    let rang = false
+    for thing in mut c.things {
+        if thing.due > c.ticks { continue }
+        thing.set = true
+        rang = true
+        thing.due = if thing.every == 0 { FOREVER } else { thing.due + thing.every }
+    }
+    if rang { let_go(mut c) }
+    run_later(mut c)
+    if parked { reload(mut c) }
+    if c.ticks >= c.frame_at {
+        c.frame_at += CTR_FRAME
+        c.frames += 1
+        end_picture(mut c)
+    }
+}
+
+priv fn next_event(c: Ctr) -> u64 {
+    let soon = c.frame_at
+    for thread in c.threads { if thread.until < soon { soon = thread.until } }
+    for thing in c.things { if thing.due < soon { soon = thing.due } }
+    for job in c.system.later { if job.due < soon { soon = job.due } }
+    std.num.min(soon, c.system.sound_at)
+}
+
+/// Run until the next picture ends. False when the program has stopped.
+priv fn ctr_frame(mut c: Ctr) -> bool needs { std.tasks.Tasks, std.sys.Fs } {
+    let frame = c.frames
+    while c.frames == frame && c.stopped.is_empty() {
+        let soon = next_event(c)
+        if !schedule(mut c) { c.ticks = std.num.max(c.ticks, soon) }
+        while c.ticks < soon && c.cpu.call == 0 && !c.cpu.unknown {
+            arm_step(mut c.cpu)
+            c.ticks += 1
+        }
+        if c.cpu.unknown {
+            let at = c.cpu.next - (if c.cpu.thumb { 2 } else { 4 })
+            stop(mut c, "Unknown instruction ${hex(read32(mut c.cpu.memory, at).to_u64())} at ${hex(at.to_u64())}")
+        }
+        if c.cpu.memory.missed {
+            c.cpu.memory.missed = false
+            let from = c.cpu.r[15]
+            let at = c.cpu.memory.missed_at
+            note(mut c, "nothing at ${hex(at.to_u64())}, used before ${hex(from.to_u64())}")
+            if c.cpu.next < 0x100000 { stop(mut c, "The program ran off to ${hex(c.cpu.next.to_u64())}") }
+        }
+        if c.cpu.call != 0 {
+            let number = c.cpu.call - 1
+            c.cpu.call = 0
+            c.ticks += 100
+            system_call(mut c, number)
+        }
+        if c.ticks >= soon { run_events(mut c) }
+    }
+    c.stopped.is_empty()
+}
+
+@overflow(wrap)
+priv fn wide(low: u32, high: u32) -> u64 { low.to_u64() | (high.to_u64() << 32) }
+
+priv fn answer_call(mut c: Ctr, result: u32) { c.cpu.r[0] = result }
+
+@overflow(wrap)
+priv fn system_call(mut c: Ctr, number: u32) needs { std.tasks.Tasks, std.sys.Fs } {
+    let r = c.cpu.r
+    match number {
+        0x01 => control_memory(mut c, r[0], r[1], r[2], r[3]),
+        0x02 => {
+            let there = is_mapped(c.cpu.memory, r[2])
+            c.cpu.r[0] = OK
+            c.cpu.r[1] = r[2] & 0xfffff000
+            c.cpu.r[2] = 4096
+            c.cpu.r[3] = if there { 3 } else { 0 }
+            c.cpu.r[4] = if there { 5 } else { 0 }
+            c.cpu.r[5] = 0
+        },
+        0x03 => stop(mut c, "The program ended."),
+        0x08 => {
+            let at = new_thread(mut c, r[1], r[2], r[3], r[0])
+            let handle = new_handle(mut c, at)
+            note(mut c, "thread ${c.threads.len() - 1} at ${hex(r[1].to_u64())} priority ${r[0]}")
+            c.cpu.r[0] = OK
+            c.cpu.r[1] = handle
+        },
+        0x09 => {
+            let i = c.running
+            park(mut c, .Ended, FOREVER)
+            end_thread(mut c, i)
+            let_go(mut c)
+        },
+        0x0a => {
+            let length = wide(r[0], r[1])
+            let end = if length == 0 { c.ticks } else { until(c, length) }
+            park(mut c, .Asleep, end)
+            if length == 0 {
+                let i = c.running
+                wake(mut c, i, OK, 0)
+            }
+        },
+        0x0b => {
+            let at = thing_of_kind(c, r[1], .Thread)
+            c.cpu.r[0] = if at == NEVER { BAD_HANDLE } else { OK }
+            if at != NEVER { c.cpu.r[1] = c.threads[c.things[at].owner].priority }
+        },
+        0x0c => {
+            let at = thing_of_kind(c, r[0], .Thread)
+            if at != NEVER { c.threads[c.things[at].owner].priority = r[1] }
+            answer_call(mut c, if at == NEVER { BAD_HANDLE } else { OK })
+        },
+        0x10 | 0x0e | 0x05 | 0x07 => answer_call(mut c, OK),
+        0x0f | 0x06 => {
+            c.cpu.r[0] = OK
+            c.cpu.r[1] = 0
+        },
+        0x11 => answer_call(mut c, 0),
+        0x13 => {
+            let thing = blank_thing(.Mutex)
+            if r[1] != 0 {
+                thing.owner = c.running + 1
+                thing.count = 1
+            }
+            give(mut c, move thing)
+        },
+        0x14 => {
+            let at = thing_of_kind(c, r[0], .Mutex)
+            if at == NEVER {
+                answer_call(mut c, BAD_HANDLE)
+            } else if c.things[at].owner != c.running + 1 {
+                answer_call(mut c, NOT_OWNER)
+            } else {
+                c.things[at].count -= 1
+                if c.things[at].count == 0 { c.things[at].owner = 0 }
+                answer_call(mut c, OK)
+                let_go(mut c)
+            }
+        },
+        0x15 => {
+            let thing = blank_thing(.Semaphore)
+            thing.count = signed(r[1])
+            thing.most = signed(r[2])
+            give(mut c, move thing)
+        },
+        0x16 => {
+            let at = thing_of_kind(c, r[1], .Semaphore)
+            if at == NEVER {
+                answer_call(mut c, BAD_HANDLE)
+            } else {
+                c.cpu.r[0] = OK
+                c.cpu.r[1] = c.things[at].count.to_u32()
+                c.things[at].count += signed(r[2])
+                let_go(mut c)
+            }
+        },
+        0x17 | 0x1a => {
+            let thing = blank_thing(if number == 0x17 { .Event } else { .Timer })
+            thing.sticky = r[1] == 1
+            give(mut c, move thing)
+        },
+        0x18 => {
+            let at = thing_of_kind(c, r[0], .Event)
+            answer_call(mut c, if at == NEVER { BAD_HANDLE } else { OK })
+            signal(mut c, at)
+        },
+        0x19 | 0x1d => {
+            let at = thing_of(c, r[0])
+            if at != NEVER { c.things[at].set = false }
+            answer_call(mut c, if at == NEVER { BAD_HANDLE } else { OK })
+        },
+        0x1b => {
+            let at = thing_of_kind(c, r[0], .Timer)
+            if at != NEVER {
+                c.things[at].due = until(c, wide(r[2], r[3]))
+                c.things[at].every = clocks(wide(r[1], r[4]))
+            }
+            answer_call(mut c, if at == NEVER { BAD_HANDLE } else { OK })
+        },
+        0x1c => {
+            let at = thing_of_kind(c, r[0], .Timer)
+            if at != NEVER { c.things[at].due = FOREVER }
+            answer_call(mut c, if at == NEVER { BAD_HANDLE } else { OK })
+        },
+        0x1e => {
+            // Memory that the program already has, to be shared.
+            let thing = blank_thing(.Block)
+            thing.page = c.cpu.memory.table[(r[1] >> 12).to_u64()].to_u64()
+            thing.pages = ((r[2] + 4095) >> 12).to_u64()
+            give(mut c, move thing)
+        },
+        0x1f => {
+            let at = thing_of_kind(c, r[0], .Block)
+            if at == NEVER {
+                answer_call(mut c, BAD_HANDLE)
+            } else {
+                let page = c.things[at].page
+                let pages = c.things[at].pages
+                map_range(mut c.cpu.memory, r[1], page, pages)
+                note(mut c, "shares $pages pages at ${hex(r[1].to_u64())}")
+                answer_call(mut c, OK)
+            }
+        },
+        0x20 => {
+            let at = thing_of_kind(c, r[0], .Block)
+            if at != NEVER {
+                let pages = c.things[at].pages
+                unmap_range(mut c.cpu.memory, r[1], pages)
+            }
+            answer_call(mut c, if at == NEVER { BAD_HANDLE } else { OK })
+        },
+        0x21 => give(mut c, blank_thing(.Arbiter)),
+        0x22 => arbitrate(mut c, r[1], r[2], r[3], wide(r[4], r[5])),
+        0x23 => {
+            let at = thing_of(c, r[0])
+            if at != NEVER && r[0] < MAIN_THREAD { c.handles[(r[0] - 0x10000).to_u64()] = 0 }
+            answer_call(mut c, if at == NEVER { BAD_HANDLE } else { OK })
+        },
+        0x24 => {
+            let at = thing_of(c, r[0])
+            if at == NEVER { answer_call(mut c, BAD_HANDLE) } else { wait_for(mut c, [at], false, false, wide(r[2], r[3])) }
+        },
+        0x25 => {
+            let waits: Vec<u64> = []
+            for i in 0..r[2] {
+                let handle = read32(mut c.cpu.memory, r[1] + i * 4)
+                let at = thing_of(c, handle)
+                if at == NEVER {
+                    answer_call(mut c, BAD_HANDLE)
+                    return
+                }
+                waits.push(at)
+            }
+            wait_for(mut c, waits, (r[3] & 255) != 0, true, wide(r[0], r[4]))
+        },
+        0x27 => {
+            let at = thing_of(c, r[1])
+            if at == NEVER {
+                answer_call(mut c, BAD_HANDLE)
+            } else {
+                let handle = new_handle(mut c, at)
+                c.cpu.r[0] = OK
+                c.cpu.r[1] = handle
+            }
+        },
+        0x28 => {
+            c.cpu.r[0] = c.ticks.to_u32()
+            c.cpu.r[1] = (c.ticks >> 32).to_u32()
+        },
+        0x2a | 0x2b => {
+            note(mut c, "asks about ${if number == 0x2a { "the system" } else { "the process" }}: ${r[1]} ${r[2]}")
+            c.cpu.r[0] = OK
+            c.cpu.r[1] = if number == 0x2b && r[2] == 20 { 0x20000000 - LINEAR } else { (c.used * 4096).to_u32() }
+            c.cpu.r[2] = 0
+        },
+        0x2d => {
+            let name = read_name(mut c, r[1], 12)
+            note(mut c, "port $name")
+            let thing = blank_thing(.Session)
+            thing.name = name
+            give(mut c, move thing)
+        },
+        0x32 => {
+            let at = thing_of(c, r[0])
+            if at == NEVER || (c.things[at].kind != .Session && c.things[at].kind != .File) {
+                answer_call(mut c, BAD_HANDLE)
+            } else {
+                answer_call(mut c, OK)
+                serve_request(mut c, at)
+            }
+        },
+        0x35 => {
+            c.cpu.r[0] = OK
+            c.cpu.r[1] = 32
+        },
+        0x37 => {
+            let at = thing_of_kind(c, r[1], .Thread)
+            c.cpu.r[0] = if at == NEVER { BAD_HANDLE } else { OK }
+            if at != NEVER { c.cpu.r[1] = c.things[at].owner.to_u32() + 1 }
+        },
+        0x38 => give(mut c, blank_thing(.Process)),
+        0x39 | 0x3a => {
+            for i in 0..r[3] {
+                let which = read32(mut c.cpu.memory, r[2] + i * 4)
+                let value = resource(c, which, number == 0x39)
+                write32(mut c.cpu.memory, r[0] + i * 8, value)
+                write32(mut c.cpu.memory, r[0] + i * 8 + 4, 0)
+            }
+            answer_call(mut c, OK)
+        },
+        0x3c => stop(mut c, "The program gave up, reason ${r[0]}, called from ${hex(r[14].to_u64())}"),
+        0x3d => {
+            let text = read_name(mut c, r[0], r[1])
+            note(mut c, "says $text")
+            answer_call(mut c, OK)
+        },
+        _ => stop(mut c, "System call ${hex(number.to_u64())} is not known"),
+    }
+}
+
+/// The result of a call that makes something: its handle.
+priv fn give(mut c: Ctr, move thing: Thing) {
+    let handle = hand_out(mut c, move thing)
+    c.cpu.r[0] = OK
+    c.cpu.r[1] = handle
+}
+
+priv fn resource(c: Ctr, which: u32, limit: bool) -> u32 {
+    match which {
+        1 => if limit { 0x04000000 } else { (c.used * 4096).to_u32() },
+        2 => if limit { 32 } else { c.threads.len().to_u32() },
+        3 | 4 => if limit { 32 } else { 4 },
+        _ => if limit { 16 } else { 0 },
+    }
+}
+
+priv fn read_name(mut c: Ctr, addr: u32, most: u32) -> str {
+    let out = ""
+    for i in 0..std.num.min(most, 256u32) {
+        let byte = read8(mut c.cpu.memory, addr + i)
+        if byte == 0 { break }
+        if byte > 31 && byte < 127 { out.push_byte(byte.to_u8()) }
+    }
+    out
+}
+
+priv fn wait_for(mut c: Ctr, waits: Vec<u64>, all: bool, many: bool, nanoseconds: u64) {
+    let i = c.running
+    let which = take(mut c, i, waits, all)
+    if which != NEVER || nanoseconds == 0 {
+        c.cpu.r[0] = if which == NEVER { TIMED_OUT } else { OK }
+        if many { c.cpu.r[1] = which.to_u32() }
+        // Taking something can only close it, so nobody else can go on.
+        return
+    }
+    let end = until(c, nanoseconds)
+    park(mut c, .Waiting, end)
+    c.threads[i].waits = waits.clone()
+    c.threads[i].all = all
+    c.threads[i].many = many
+}
+
+/// Threads sleep on an address until another one calls them by it.
+priv fn arbitrate(mut c: Ctr, addr: u32, kind: u32, value: u32, nanoseconds: u64) {
+    if kind == 0 {
+        let left = signed(value)
+        while left != 0 {
+            let best = NEVER
+            for i in 0..c.threads.len() {
+                if c.threads[i].state == .Arbiter && c.threads[i].addr == addr && (best == NEVER || comes_before(c, i, best)) { best = i }
+            }
+            if best == NEVER { break }
+            wake(mut c, best, OK, 0)
+            left -= 1
+        }
+        answer_call(mut c, OK)
+        return
+    }
+    let now = signed(read32(mut c.cpu.memory, addr))
+    let less = now < signed(value)
+    if less && (kind == 2 || kind == 4) { write32(mut c.cpu.memory, addr, (now - 1).to_u32()) }
+    if !less {
+        answer_call(mut c, OK)
+        return
+    }
+    let end = if kind > 2 { until(c, nanoseconds) } else { FOREVER }
+    park(mut c, .Arbiter, end)
+    c.threads[c.running].addr = addr
+}
+
+@overflow(wrap)
+priv fn control_memory(mut c: Ctr, op: u32, addr: u32, from: u32, size: u32) {
+    let pages = ((size + 4095) >> 12).to_u64()
+    let kind = op & 255
+    c.cpu.r[0] = OK
+    c.cpu.r[1] = addr
+    note(mut c, "memory ${hex(op.to_u64())} at ${hex(addr.to_u64())} from ${hex(from.to_u64())} size ${hex(size.to_u64())}")
+    if kind == 3 {
+        if c.used + pages > 16384 || c.linear + pages > c.heap {
+            c.cpu.r[0] = NO_MEMORY
+            return
+        }
+        c.used += pages
+        if (op & 0x10000) != 0 {
+            let to = LINEAR + (c.linear * 4096).to_u32()
+            map_range(mut c.cpu.memory, to, MAIN_FIRST + c.linear, pages)
+            c.linear += pages
+            c.cpu.r[1] = to
+        } else {
+            c.heap -= pages
+            map_range(mut c.cpu.memory, addr, MAIN_FIRST + c.heap, pages)
+        }
+        // Programs count on empty memory.
+        let first = place(mut c.cpu.memory, c.cpu.r[1])
+        for i in 0..pages * 1024 { c.cpu.memory.words[first + i] = 0 }
+    } else if kind == 1 {
+        // The pages are not handed out again, only the count goes down.
+        unmap_range(mut c.cpu.memory, addr, pages)
+        c.used -= std.num.min(c.used, pages)
+    } else if kind == 4 {
+        for i in 0..pages { c.cpu.memory.table[(addr >> 12).to_u64() + i] = c.cpu.memory.table[(from >> 12).to_u64() + i] }
+    } else if kind == 5 {
+        unmap_range(mut c.cpu.memory, addr, pages)
+    }
+}

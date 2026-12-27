@@ -2,13 +2,25 @@ namespace ectoplasm
 
 /// Play on a system where an app hosts the emulator, such as iOS. The host owns
 /// the main thread and calls this from another one. An empty path is the
-/// built-in game. Returns the player's exit code, or 3 when a file failed.
+/// built-in game. `games` is the folder that holds the cartridges and what
+/// other devices send. Returns the player's exit code, or 3 when a file failed.
 @export("gba_player_run")
-pub fn player_run(path: [u8], history: u64) -> u8 {
+pub fn player_run(path: [u8], games: [u8], history: u64) -> u8 {
     let text = std.text.from_utf8_slice(path) ?? ""
-    provide { std.os.Libc, Window } {
-        provide { std.sys.SystemFs, std.sys.SystemStdio } {
-            play_all(text, "", "", history) catch { std.sys.IoError { .. } => 3 }
+    provide { std.os.Libc, Window, Nearby } {
+        provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Clock.Live, std.tasks.PoolTasks } {
+            play_all(.Some(text), std.text.from_utf8_slice(games) ?? "", "", history) catch { std.sys.IoError { .. } => 3 }
+        }
+    }
+}
+
+/// Measure how fast this device runs a Nintendo 3DS cartridge, and print it.
+@export("gba_player_speed")
+pub fn speed_run(path: [u8]) -> u8 {
+    let text = std.text.from_utf8_slice(path) ?? ""
+    provide { std.os.Libc } {
+        provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, std.tasks.PoolTasks } {
+            try_speed(text) catch { std.sys.IoError { .. } => 3 }
         }
     }
 }

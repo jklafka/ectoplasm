@@ -1,14 +1,34 @@
 // Adds Ectoplasm's own commands to the menu bar that SDL makes.
 #import <AppKit/AppKit.h>
 #include "menu.h"
+#include "../native/bar.h"
+
+enum { lastSlot = 10 }; // As in src/slots.blood.
 
 static MenuCommand waiting;
 static bool (*shapeOn)(void); // Null when the console has no other shape.
-static NSString *games;
+static NSString *games, *cartridge = @"";
+static NSMenu *control, *states, *saveTo, *loadFrom;
+static NSSlider *volume;
 static void (*playGame)(const char *path);
 
 @interface PlayerMenu : NSObject <NSMenuItemValidation, NSMenuDelegate>
 @end
+
+static PlayerMenu *menu;
+
+// When the state in a slot was saved, or nil if there is none.
+static NSDate *stateDate(NSInteger slot) {
+    if (!cartridge.length) return nil;
+    NSString *path = [NSString stringWithFormat:@"%@.blood.state%d", cartridge, (int)slot];
+    return [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil].fileModificationDate;
+}
+
+static void add(NSMenu *list, NSString *command, NSString *key, NSInteger tag) {
+    NSMenuItem *item = [list addItemWithTitle:command action:@selector(choose:) keyEquivalent:key];
+    item.target = menu;
+    item.tag = tag;
+}
 
 @implementation PlayerMenu
 - (void)choose:(NSMenuItem *)item { waiting = (MenuCommand)item.tag; }
@@ -18,9 +38,46 @@ static void (*playGame)(const char *path);
     [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:games isDirectory:YES]];
 }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
-    if (item.action != @selector(choose:) || item.tag != menuShape) return YES;
-    item.state = shapeOn && shapeOn();
-    return shapeOn != NULL;
+    if (item.action != @selector(choose:)) return YES;
+    if (item.tag == menuShape) {
+        item.state = shapeOn && shapeOn();
+        return shapeOn != NULL;
+    }
+    if (item.tag == menuPause) item.title = bar_paused() ? @"Resume" : @"Pause";
+    if (item.tag == menuMute) item.state = bar_muted();
+    if (item.tag == menuUndo) return cartridge.length > 0;
+    if (item.tag >= menuLoad) return stateDate(item.tag - menuLoad) != nil;
+    if (item.tag == menuSave) return NO; // The automatic slot is not for saving.
+    if (item.tag >= menuSave) return cartridge.length > 0;
+    return YES;
+}
+
+- (void)slide:(NSSlider *)slider {
+    bar_set_volume(slider.doubleValue);
+    waiting = menuVolume;
+}
+
+- (void)list:(NSMenu *)list from:(int)first command:(MenuCommand)command {
+    [list removeAllItems];
+    NSDateFormatter *form = [NSDateFormatter new];
+    form.dateStyle = NSDateFormatterMediumStyle;
+    form.timeStyle = NSDateFormatterShortStyle;
+    form.doesRelativeDateFormatting = YES; // Today and Yesterday.
+    for (int slot = first; slot <= lastSlot; ++slot) {
+        NSDate *date = stateDate(slot);
+        NSString *name = slot ? [NSString stringWithFormat:@"Slot %d", slot] : @"Automatic";
+        add(list, [NSString stringWithFormat:@"%@  –  %@", name, date ? [form stringFromDate:date] : @"Empty"], @"", command + slot);
+        list.itemArray.lastObject.state = slot == bar_slot();
+    }
+}
+
+// The first two commands use the slot that the keys use.
+- (void)nameSlot {
+    int slot = bar_slot();
+    states.itemArray[0].title = slot ? [NSString stringWithFormat:@"Save State to Slot %d", slot] : @"Save State";
+    states.itemArray[1].title = slot ? [NSString stringWithFormat:@"Load State from Slot %d", slot] : @"Load Automatic State";
+    states.itemArray[0].tag = menuSave + slot;
+    states.itemArray[1].tag = menuLoad + slot;
 }
 
 - (void)add:(NSString *)title path:(NSString *)path to:(NSMenu *)list {
@@ -31,21 +88,28 @@ static void (*playGame)(const char *path);
 
 // Read the folder each time the menu opens, since games can come from Finder too.
 - (void)menuNeedsUpdate:(NSMenu *)list {
+    if (list == saveTo) return [self list:list from:1 command:menuSave];
+    if (list == loadFrom) return [self list:list from:0 command:menuLoad];
+    if (list == control) {
+        volume.doubleValue = bar_volume();
+        return;
+    }
+    if (list == states) return [self nameSlot];
     [list removeAllItems];
+    add(list, @"Library…", @"g", menuLibrary);
     NSArray *files = [[NSFileManager.defaultManager contentsOfDirectoryAtPath:games error:nil]
         sortedArrayUsingSelector:@selector(localizedStandardCompare:)];
     for (NSString *name in files) {
         if ([name hasPrefix:@"."] || [name containsString:@".blood."]) continue; // Not saves.
         [self add:name.stringByDeletingPathExtension path:[games stringByAppendingPathComponent:name] to:list];
     }
-    if (list.numberOfItems) [list addItem:NSMenuItem.separatorItem];
+    [list addItem:NSMenuItem.separatorItem];
     [self add:@"Built-in Paddle Game" path:@"" to:list];
     [list addItem:NSMenuItem.separatorItem];
     [list addItemWithTitle:@"Show Games in Finder" action:@selector(showFolder:) keyEquivalent:@""].target = self;
 }
 @end
 
-static PlayerMenu *menu;
 
 static NSMenu *addMenu(NSString *title, NSInteger place) {
     NSMenuItem *holder = [NSMenuItem new];
@@ -54,10 +118,24 @@ static NSMenu *addMenu(NSString *title, NSInteger place) {
     return holder.submenu;
 }
 
-static void add(NSString *title, NSString *command, NSString *key, MenuCommand tag, NSInteger place) {
-    NSMenuItem *item = [addMenu(title, place) addItemWithTitle:command action:@selector(choose:) keyEquivalent:key];
-    item.target = menu;
-    item.tag = tag;
+static NSMenu *addList(NSMenu *to, NSString *title) {
+    NSMenu *list = [[NSMenu alloc] initWithTitle:title];
+    list.delegate = menu;
+    [to addItemWithTitle:title action:nil keyEquivalent:@""].submenu = list;
+    return list;
+}
+
+static NSView *volumeRow(void) {
+    NSView *row = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 220, 28)];
+    NSTextField *label = [NSTextField labelWithString:@"Volume"];
+    label.font = [NSFont menuFontOfSize:0];
+    label.frame = NSMakeRect(24, 5, 56, 18);
+    volume = [NSSlider sliderWithValue:bar_volume() minValue:0 maxValue:1 target:menu action:@selector(slide:)];
+    volume.frame = NSMakeRect(84, 3, 120, 22);
+    volume.accessibilityLabel = @"Volume";
+    [row addSubview:label];
+    [row addSubview:volume];
+    return row;
 }
 
 void menu_open(bool (*shape)(void), const char *folder, void (*play)(const char *path)) {
@@ -66,10 +144,33 @@ void menu_open(bool (*shape)(void), const char *folder, void (*play)(const char 
     menu = [PlayerMenu new];
     games = @(folder ?: "");
     playGame = play;
-    add(@"File", @"Open…", @"o", menuOpen, 1);
+    add(addMenu(@"File", 1), @"Open…", @"o", menuOpen);
+    add(NSApp.mainMenu.itemArray.firstObject.submenu, @"Settings…", @",", menuSettings);
     addMenu(@"Games", 2).delegate = menu;
-    add(@"View", @"Television Pixel Shape", @"", menuShape, 3);
+    control = addMenu(@"Control", 3);
+    control.delegate = menu;
+    add(control, @"Pause", @"p", menuPause);
+    [control addItem:NSMenuItem.separatorItem];
+    add(control, @"Mute", @"", menuMute);
+    [control addItemWithTitle:@"Volume" action:nil keyEquivalent:@""].view = volumeRow();
+    states = addMenu(@"States", 4);
+    states.delegate = menu;
+    add(states, @"Save State", @"s", menuSave);
+    add(states, @"Load State", @"l", menuLoad);
+    add(states, @"Undo Load", @"z", menuUndo);
+    [states addItem:NSMenuItem.separatorItem];
+    saveTo = addList(states, @"Save To");
+    loadFrom = addList(states, @"Load From");
+    [menu nameSlot];
+    add(addMenu(@"View", 5), @"Television Pixel Shape", @"", menuShape);
+    NSMenu *devices = addMenu(@"Devices", 6);
+    add(devices, @"Pair with Other Device…", @"", menuPair);
+    add(devices, @"Forget Paired Devices", @"", menuForget);
 }
+
+bool menu_reduce_motion(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion; }
+
+void menu_game(const char *path) { cartridge = @(path); }
 
 MenuCommand menu_take(void) {
     MenuCommand command = waiting;

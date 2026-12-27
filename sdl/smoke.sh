@@ -5,6 +5,10 @@
 set -eu
 out=$1
 mkdir -p "$out"
+clang native/controller_test.c -o target/controller-test
+target/controller-test
+clang native/valley_test.c -lSDL3 -lm -o target/valley-test
+target/valley-test
 # A new, empty home, so that no real games or settings are used.
 HOME=$(mktemp -d)
 export HOME
@@ -28,6 +32,12 @@ xdotool windowfocus --sync "$window"
 sleep 1
 shot() { import -window root "$out/$1.png"; }
 same() { [ "$(compare -metric AE "$out/$1.png" "$out/$2.png" null: 2>&1 | cut -d' ' -f1)" = 0 ]; }
+shot library
+xdotool key Return # Built-in paddle game
+sleep 2
+window=$(xdotool search --onlyvisible --class ectoplasm | head -1)
+xdotool windowfocus --sync "$window"
+sleep 2
 shot before
 sleep 1
 shot still
@@ -58,7 +68,7 @@ xdotool key Escape
 sleep 2
 kill -0 $game 2>/dev/null && fail "Escape did not quit"
 wait $game || fail "the player ended with an error"
-# The next start goes on with the last game where it was closed.
+# Pick the cartridge by system, then continue it from Recently Played.
 games="$HOME/.local/share/ectoplasm/games"
 mkdir -p "$games"
 ./target/ectoplasm --paddle-rom > "$games/paddle.gba"
@@ -67,22 +77,24 @@ again() {
     game=$!
     window=$(xdotool search --sync --onlyvisible --class ectoplasm | head -1)
     xdotool windowfocus --sync "$window"
+    xdotool key --delay 150 "$@"
+    sleep 1
+    window=$(xdotool search --onlyvisible --class ectoplasm | head -1)
+    xdotool windowfocus --sync "$window"
 }
 leave() {
     xdotool key Escape
     wait $game || fail "the player ended with an error"
 }
-printf paddle.gba > "$games/.last"
-again
+again Down Down Return Return
 sleep 2
 xdotool keydown d
 sleep 1
 xdotool keyup d
 shot left
 leave
-[ "$(cat "$games/.last")" = paddle.gba ] || fail "the last game was not noted"
-again
-sleep 1
+[ -s "$games/paddle.gba.blood.state0" ] || fail "missing automatic save"
+again Return Return Return
 name=$(xdotool getwindowname "$window")
 echo "window: $name"
 case "$name" in *"Continued where you left off"*) ;; *) fail "the game did not continue" ;; esac
@@ -90,4 +102,72 @@ sleep 3 # The bar shows for a moment in a new window.
 shot continued
 same left continued || fail "the game continued somewhere else"
 leave
-echo "window, picture, input, bar, quit and continuing work"
+
+# Two players pair by typing a code, and the second takes over the first's game.
+# This needs avahi-daemon, which finds devices on the network.
+if ! avahi-daemon --check 2>/dev/null; then
+    echo "window, picture, input, bar, quit and continuing work. No avahi-daemon, so pairing was not tried"
+    exit 0
+fi
+first=$HOME
+second=$(mktemp -d)
+twin=
+trap 'kill $game $twin $screen 2>/dev/null || true' EXIT
+start() { # Start a player with this home and set $process and $window.
+    before=$(xdotool search --onlyvisible --class ectoplasm 2>/dev/null || true)
+    HOME=$1 ./target/ectoplasm --play "$2" >>"$out/player.txt" 2>&1 &
+    process=$!
+    window=
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        sleep 0.5
+        for each in $(xdotool search --onlyvisible --class ectoplasm 2>/dev/null || true); do
+            case " $(echo $before) " in *" $each "*) ;; *) window=$each ;; esac
+        done
+        [ -z "$window" ] || return 0
+    done
+    fail "no window appeared"
+}
+start "$first" "$games/paddle.gba"
+game=$process
+one=$window
+start "$second" ""
+twin=$process
+two=$window
+sleep 1
+xdotool windowfocus --sync "$one"
+xdotool key ctrl+p
+sleep 1
+code=$(xdotool getwindowname "$one" | sed -n 's/^This device: \([A-Z0-9-]*\) .*/\1/p')
+[ -n "$code" ] || fail "no code was shown"
+xdotool windowfocus --sync "$two"
+xdotool key ctrl+p
+sleep 1
+xdotool type --delay 60 "$(echo "$code" | tr A-Z a-z)"
+xdotool key Return
+games="$second/.local/share/ectoplasm/games"
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    sleep 1
+    [ -z "$(ls "$games/.incoming" 2>/dev/null)" ] || break
+done
+grep -q '^peer ' "$games/.devices" || fail "the players did not pair"
+[ -n "$(ls "$games/.incoming")" ] || fail "the game did not arrive"
+sleep 2
+shot asked
+# This screen has no window manager to give the question the keyboard.
+question=$(xdotool search --onlyvisible --name '^Another device$' | head -1)
+[ -n "$question" ] || fail "nothing was asked"
+xdotool windowfocus --sync "$question"
+xdotool key Return # Continue.
+# The game opens in a new window.
+taken=
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    sleep 0.5
+    taken=$(xdotool search --onlyvisible --name 'Continued where you left off' 2>/dev/null | head -1 || true)
+    [ -z "$taken" ] || break
+done
+shot taken
+[ -n "$taken" ] || fail "the second player did not continue the game"
+cmp "$games/paddle.gba" "$first/.local/share/ectoplasm/games/paddle.gba" || fail "the game was not taken over"
+kill $twin $game
+wait $twin $game || fail "a player ended with an error"
+echo "window, picture, input, bar, quit, continuing and pairing work"
