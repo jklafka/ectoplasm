@@ -42,7 +42,7 @@ Back up **On My iPhone → Ectoplasm** in Files before removing the app.
 
 1. Right-click the ZIP and choose **Extract All**.
 2. Open the extracted **Ectoplasm** folder and double-click **Ectoplasm.exe**.
-   Keep **SDL3.dll** and **valley.bmp** beside it. The executable is unsigned.
+   Keep both DLLs and **valley.bmp** beside it. The executable is unsigned.
 
 This experimental build supports local play. Device pairing is unavailable.
 To update, close the app and extract the new ZIP into a fresh folder.
