@@ -53,6 +53,8 @@ of Git. Check the staged diff before committing.
 
 Use a topic branch and a pull request into `main`. Include checks run and
 any remaining verification gaps. Keep the repository's PR restrictions intact.
+Agents may merge a pull request without asking for further approval once it
+is ready to merge and all applicable checks have passed on the latest commit.
 
 ## Releases
 
