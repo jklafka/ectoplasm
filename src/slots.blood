@@ -1,6 +1,8 @@
 namespace ectoplasm
 
-/// Slot 0 belongs to the automatic save. The player uses 1 to 9.
+/// Slot 0 belongs to the automatic save. The player uses 1 to 10.
+priv const LAST_SLOT: u64 = 10
+
 priv struct Slots {
     priv rom_path: str
     priv rom: [u8; 32]
@@ -35,7 +37,7 @@ priv fn state_command<C: Console>(mut m: C, mut s: Slots, edge: u64) needs { std
         return
     }
     if (edge & (PREVIOUS_SLOT | NEXT_SLOT)) != 0 {
-        s.slot = (s.slot + (if (edge & NEXT_SLOT) != 0 { 1 } else { 9 })) % 10
+        s.slot = (s.slot + (if (edge & NEXT_SLOT) != 0 { 1 } else { LAST_SLOT })) % (LAST_SLOT + 1)
         let used = std.sys.Fs.exists(slot_path(s, s.slot)) ?? false
         let name = if s.slot == 0 { "Slot 0, automatic" } else { "Slot ${s.slot}" }
         notify(mut s, if used { name } else { "$name, empty" })
@@ -61,6 +63,16 @@ priv fn state_command<C: Console>(mut m: C, mut s: Slots, edge: u64) needs { std
         thaw(mut m, move previous, 0)
         notify(mut s, "Undid load")
     }
+}
+
+/// A menu names the slot itself. Status bit 18 saves, 19 loads, and bits 20 to
+/// 23 hold its number. The keys go on with that slot.
+priv fn slot_choice<C: Console>(mut m: C, mut s: Slots, status: u64) needs { std.sys.Fs } {
+    let slot = (status >> 20) & 15
+    let saving = (status & (1 << 18)) != 0
+    if (!saving && (status & (1 << 19)) == 0) || slot > LAST_SLOT { return }
+    s.slot = slot
+    state_command(mut m, mut s, if saving { SAVE_STATE } else { LOAD_STATE })
 }
 
 priv fn write_file(path: str, data: Vec<u8>) -> bool needs { std.sys.Fs } {

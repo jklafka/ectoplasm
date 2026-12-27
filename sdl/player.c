@@ -210,7 +210,7 @@ void gba_window_ask(const uint8_t *bytes, size_t length) {
 #else
     const SDL_MessageBoxButtonData buttons[] = {{SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Not Now"},
                                                 {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Continue"}};
-    const SDL_MessageBoxData box = {SDL_MESSAGEBOX_INFORMATION, window, "Ectoplasm", text, 2, buttons, NULL};
+    const SDL_MessageBoxData box = {SDL_MESSAGEBOX_INFORMATION, window, "Another device", text, 2, buttons, NULL};
     int button = 0;
     if (!SDL_ShowMessageBox(&box, &button)) SDL_Log("No question: %s", SDL_GetError());
     answers |= button == 1 ? 1 << 14 : 1 << 15;
@@ -475,7 +475,8 @@ static int waitingSamples(void) { return stream ? SDL_GetAudioStreamQueued(strea
 // Bit 2 reports that another cartridge was chosen. Bit 4 asks once for each
 // game to go on from its automatic state. Bits 8 to 11 are clicks on the bar:
 // pause, save state, load state and mute. Bits 12 to 16 are about other
-// devices: pair, stop pairing, yes, no and forget them all.
+// devices: pair, stop pairing, yes, no and forget them all. Bit 17 undoes a
+// load. Bit 18 saves a state and 19 loads one, in the slot that bits 20 to 23 name.
 uint64_t gba_window_poll(void) {
     SDL_zeroa(taps);
     Uint64 now = SDL_GetTicksNS();
@@ -498,12 +499,23 @@ uint64_t gba_window_poll(void) {
         }
     }
 #ifdef __APPLE__
-    switch (menu_take()) {
+    int command = menu_take();
+    switch (command) {
         case menuOpen: openDialog(); break;
         case menuShape: changeShape(); break;
         case menuPair: answers |= 1 << 12; break;
         case menuForget: answers |= 1 << 16; break;
+        case menuPause: answers |= 1 << 8; break;
+        case menuMute: answers |= 1 << 11; break;
+        case menuVolume:
+            if (bar_muted()) answers |= 1 << 11;
+            saveSettings();
+            break;
+        case menuUndo: answers |= 1 << 17; break;
         case menuNothing: break;
+        default: // Bit 18 saves and 19 loads, with the slot from bit 20.
+            if (command >= menuLoad) answers |= 1 << 19 | (Uint64)(command - menuLoad) << 20;
+            else answers |= 1 << 18 | (Uint64)(command - menuSave) << 20;
     }
     answers |= devices_take();
 #endif
@@ -515,7 +527,9 @@ uint64_t gba_window_poll(void) {
     if (!(SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)) {
         clearInput();
         bar_hide();
-        return also | 2;
+        // The player ignores these while another window has the keyboard.
+        answers = also & (15 << 8 | 1 << 17);
+        return (also ^ answers) | 2;
     }
     readInput();
     followPointer();
@@ -552,6 +566,17 @@ void gba_window_tell(const uint8_t *text, size_t length) {
     char *message = SDL_strndup((const char *)text, length);
     if (ready()) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "This cartridge cannot be played.", message, NULL);
     SDL_free(message);
+}
+
+// The menu lists the save states next to this cartridge.
+void gba_window_game(const uint8_t *path, size_t length) {
+#ifdef __APPLE__
+    char *text = SDL_strndup((const char *)path, length);
+    if (text) menu_game(text);
+    SDL_free(text);
+#else
+    (void)path, (void)length;
+#endif
 }
 
 // Leave part of the frame for drawing and events.
@@ -648,6 +673,7 @@ uint64_t gba_input_controller(uint8_t *out, size_t capacity) { (void)out, (void)
 uint64_t gba_window_chosen(uint8_t *out, size_t capacity) { (void)out, (void)capacity; return 0; }
 void gba_window_tell(const uint8_t *text, size_t length) { (void)text, (void)length; }
 void gba_window_games(const uint8_t *folder, size_t length) { (void)folder, (void)length; }
+void gba_window_game(const uint8_t *path, size_t length) { (void)path, (void)length; }
 void gba_window_pairing(const uint8_t *code, size_t length) { (void)code, (void)length; }
 uint64_t gba_window_code(uint8_t *out, size_t capacity) { (void)out, (void)capacity; return 0; }
 void gba_window_ask(const uint8_t *text, size_t length) { (void)text, (void)length; }
