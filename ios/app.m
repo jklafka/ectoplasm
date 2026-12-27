@@ -183,7 +183,7 @@ enum { sameSize, largeTop, oneScreen };
         : @[lock, press(@"Fast Forward Speed", @"speedometer", 'v'), [self speedSwitch]]);
     UIMenu *sound = group(@[press(@"Sound On or Off", @"speaker.wave.2", 'm')]);
     UIMenu *others = group(@[tell(@"Pair with Other Device", @"link", statusPair), tell(@"Forget Paired Devices", @"xmark.circle", statusForget)]);
-    // Nintendo 3DS games have no save states and cannot go to other devices yet.
+    // Nintendo 3DS games cannot go to other devices yet.
     // Their fast forward has one speed.
     __weak PlayerScreen *weak = self;
     UIMenu *screens = group(@[
@@ -191,7 +191,7 @@ enum { sameSize, largeTop, oneScreen };
             key:@"Screens" then:^(int way) { [weak useLayout:way]; }],
         [self choose:@"Drawing" symbol:@"square.stack.3d.forward.dottedline" from:@[@"Automatic", @"Every Picture", @"Save Battery"]
             key:@"Drawing" then:^(int way) { host_drawing(way); }]]);
-    return [UIMenu menuWithTitle:@"" children:two ? @[screens, speeds, sound, group(@[reset])]
+    return [UIMenu menuWithTitle:@"" children:two ? @[states, screens, speeds, sound, group(@[reset])]
         : @[states, speeds, sound, others, group(@[reset])]];
 }
 

@@ -26,6 +26,13 @@ priv fn notify(mut s: Slots, text: str) {
     s.frames_left = 240
 }
 
+priv fn turn_slot(mut s: Slots, next: bool) needs { std.sys.Fs } {
+    s.slot = (s.slot + (if next { 1 } else { LAST_SLOT })) % (LAST_SLOT + 1)
+    let used = std.sys.Fs.exists(slot_path(s, s.slot)) ?? false
+    let name = if s.slot == 0 { "Slot 0, automatic" } else { "Slot ${s.slot}" }
+    notify(mut s, if used { name } else { "$name, empty" })
+}
+
 priv fn state_command<C: Console>(mut m: C, mut s: Slots, edge: u64) needs { std.sys.Fs } {
     if s.frames_left > 0 {
         s.frames_left -= 1
@@ -37,10 +44,7 @@ priv fn state_command<C: Console>(mut m: C, mut s: Slots, edge: u64) needs { std
         return
     }
     if (edge & (PREVIOUS_SLOT | NEXT_SLOT)) != 0 {
-        s.slot = (s.slot + (if (edge & NEXT_SLOT) != 0 { 1 } else { LAST_SLOT })) % (LAST_SLOT + 1)
-        let used = std.sys.Fs.exists(slot_path(s, s.slot)) ?? false
-        let name = if s.slot == 0 { "Slot 0, automatic" } else { "Slot ${s.slot}" }
-        notify(mut s, if used { name } else { "$name, empty" })
+        turn_slot(mut s, (edge & NEXT_SLOT) != 0)
     } else if (edge & SAVE_STATE) != 0 {
         if s.slot == 0 {
             notify(mut s, "Slot 0 is kept for the automatic save")

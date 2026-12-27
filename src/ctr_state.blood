@@ -1,0 +1,491 @@
+namespace ectoplasm
+
+// Save states of the Nintendo 3DS. They have the same file layout as those of
+// the other consoles, but no picture, and hold only the pages of memory that
+// are in use. A state is always loaded into a new console, so a bad one can
+// never harm the game that runs.
+priv const CTR_STATE: u64 = 0x300
+priv const ALL_PAGES: u64 = 35329
+
+priv fn small(mut c: Codec, mut value: u32) {
+    let raw = value.to_u64()
+    word(mut c, mut raw)
+    if raw > MASK { c.ok = false } else { value = raw.to_u32() }
+}
+
+priv fn small_list(mut c: Codec, mut values: [u32]) { for value in mut values { small(mut c, mut value) } }
+
+priv fn real(mut c: Codec, mut value: f32) {
+    let raw = std.f32.to_bits(value)
+    small(mut c, mut raw)
+    value = std.f32.from_bits(raw)
+}
+
+priv fn real_list(mut c: Codec, mut values: [f32]) { for value in mut values { real(mut c, mut value) } }
+
+/// How many entries follow. Each takes at least `size` bytes.
+priv fn entries(mut c: Codec, have: u64, size: u64) -> u64 {
+    let count = have
+    word(mut c, mut count)
+    if c.loading && count > (c.data.len() - c.pos) / size {
+        c.ok = false
+        return 0
+    }
+    count
+}
+
+priv fn long_words(mut c: Codec, mut values: Vec<u64>) {
+    let count = entries(mut c, values.len(), 8)
+    if c.loading { values = Vec.filled(count, 0u64) }
+    for i in 0..count { word(mut c, mut values[i]) }
+}
+
+priv fn long_small(mut c: Codec, mut values: Vec<u32>) {
+    let count = entries(mut c, values.len(), 8)
+    if c.loading { values = Vec.filled(count, 0u32) }
+    for i in 0..count { small(mut c, mut values[i]) }
+}
+
+priv fn long_bytes(mut c: Codec, mut values: Vec<u8>) {
+    let count = entries(mut c, values.len(), 1)
+    if c.loading { values = Vec.filled(count, 0u8) }
+    bytes(mut c, mut values)
+}
+
+priv fn words_text(mut c: Codec, mut value: str) {
+    let raw = std.bytes.of_str(value)
+    long_bytes(mut c, mut raw)
+    if c.loading { value = block_text(raw) }
+}
+
+priv fn kind_number(kind: Kind) -> u64 {
+    match kind { .Thread => 0, .Mutex => 1, .Semaphore => 2, .Event => 3, .Timer => 4, .Block => 5, .Arbiter => 6, .Session => 7, .File => 8, .Process => 9 }
+}
+
+priv fn kind_of(number: u64) -> Kind {
+    match number { 0 => .Thread, 1 => .Mutex, 2 => .Semaphore, 3 => .Event, 4 => .Timer, 5 => .Block, 6 => .Arbiter, 7 => .Session, 8 => .File, _ => .Process }
+}
+
+priv fn state_number(state: State) -> u64 { match state { .Ready => 0, .Asleep => 1, .Waiting => 2, .Arbiter => 3, .Ended => 4 } }
+
+priv fn state_of(number: u64) -> State { match number { 0 => .Ready, 1 => .Asleep, 2 => .Waiting, 3 => .Arbiter, _ => .Ended } }
+
+priv fn visit_thing(mut t: Thing, mut c: Codec) {
+    let kind = kind_number(t.kind)
+    word(mut c, mut kind)
+    if kind > 9 { c.ok = false }
+    t.kind = kind_of(kind)
+    flag(mut c, mut t.set)
+    flag(mut c, mut t.sticky)
+    signed_word(mut c, mut t.count)
+    signed_word(mut c, mut t.most)
+    word(mut c, mut t.owner)
+    word(mut c, mut t.due)
+    word(mut c, mut t.every)
+    word(mut c, mut t.page)
+    word(mut c, mut t.pages)
+    words_text(mut c, mut t.name)
+    word(mut c, mut t.at)
+    word(mut c, mut t.size)
+}
+
+priv fn visit_thread(mut t: Thread, mut c: Codec) {
+    small_list(mut c, mut t.saved.r)
+    small_list(mut c, mut t.saved.s)
+    small(mut c, mut t.saved.next)
+    small(mut c, mut t.saved.status)
+    small(mut c, mut t.saved.fpscr)
+    small(mut c, mut t.tls)
+    small(mut c, mut t.priority)
+    let state = state_number(t.state)
+    word(mut c, mut state)
+    if state > 4 { c.ok = false }
+    t.state = state_of(state)
+    long_words(mut c, mut t.waits)
+    flag(mut c, mut t.all)
+    flag(mut c, mut t.many)
+    word(mut c, mut t.until)
+    small(mut c, mut t.addr)
+    word(mut c, mut t.turn)
+    word(mut c, mut t.thing)
+}
+
+priv fn visit_arm(mut a: Arm, mut c: Codec) {
+    small_list(mut c, mut a.r)
+    small(mut c, mut a.next)
+    flag(mut c, mut a.n)
+    flag(mut c, mut a.z)
+    flag(mut c, mut a.c)
+    flag(mut c, mut a.v)
+    flag(mut c, mut a.q)
+    flag(mut c, mut a.thumb)
+    small(mut c, mut a.ge)
+    small_list(mut c, mut a.s)
+    small(mut c, mut a.fpscr)
+    small(mut c, mut a.tls)
+    small(mut c, mut a.claimed)
+    flag(mut c, mut a.shifted)
+    small(mut c, mut a.call)
+}
+
+/// Which page is behind which, as runs: the first, what is there, how many.
+priv fn visit_table(mut table: Vec<u32>, mut c: Codec) {
+    let runs: Vec<u32> = []
+    if !c.loading {
+        let i: u64 = 0
+        while i < table.len() {
+            if table[i] == 0 {
+                i += 1
+                continue
+            }
+            let first = i
+            while i < table.len() && table[i] != 0 && table[i].to_u64() == table[first].to_u64() + i - first { i += 1 }
+            runs.push(first.to_u32())
+            runs.push(table[first])
+            runs.push((i - first).to_u32())
+        }
+    }
+    long_small(mut c, mut runs)
+    if !c.loading { return }
+    table = Vec.filled(1048576, 0u32)
+    for i in 0..runs.len() / 3 {
+        let first = runs[i * 3].to_u64()
+        let page = runs[i * 3 + 1].to_u64()
+        let count = runs[i * 3 + 2].to_u64()
+        if first + count > table.len() || page + count > ALL_PAGES {
+            c.ok = false
+            return
+        }
+        for j in 0..count { table[first + j] = (page + j).to_u32() }
+    }
+}
+
+priv fn page_empty(words: [u32]) -> bool {
+    for value in words { if value != 0 { return false } }
+    true
+}
+
+/// Pages that hold something, each after its number. Then the number of pages.
+priv fn visit_words(mut words: Vec<u32>, mut c: Codec) {
+    let last = words.len() / 1024
+    if !c.loading {
+        for page in 0..last {
+            let part = words.view_of()[page * 1024..(page + 1) * 1024]
+            if page_empty(part) { continue }
+            put_word(mut c.data, page)
+            for value in part {
+                c.data.push((value & 255).to_u8())
+                c.data.push(((value >> 8) & 255).to_u8())
+                c.data.push(((value >> 16) & 255).to_u8())
+                c.data.push((value >> 24).to_u8())
+            }
+        }
+        put_word(mut c.data, last)
+        return
+    }
+    let done: u64 = 0
+    while true {
+        let page = last
+        word(mut c, mut page)
+        if !c.ok || page < done || page > last || (page < last && c.pos + 4096 > c.data.len()) {
+            c.ok = false
+            return
+        }
+        for at in done * 1024..page * 1024 { if words[at] != 0 { words[at] = 0 } }
+        if page == last { return }
+        for i in 0..1024 { words[page * 1024 + i] = word_at(c.data.view_of(), c.pos + i * 4) }
+        c.pos += 4096
+        done = page + 1
+    }
+}
+
+priv fn visit_piece(mut p: Piece, mut c: Codec) {
+    small(mut c, mut p.at)
+    small(mut c, mut p.count)
+    flag(mut c, mut p.looping)
+    flag(mut c, mut p.known)
+    small(mut c, mut p.scale)
+    for i in 0..2 { signed_word(mut c, mut p.last[i]) }
+    small(mut c, mut p.id)
+}
+
+priv fn visit_speaker(mut s: Speaker, mut c: Codec) {
+    flag(mut c, mut s.on)
+    flag(mut c, mut s.paused)
+    small(mut c, mut s.sync)
+    flag(mut c, mut s.news)
+    small(mut c, mut s.ended)
+    visit_piece(mut s.piece, mut c)
+    let count = entries(mut c, s.queue.len(), 56)
+    if c.loading { s.queue = Vec.filled(count, no_piece()) }
+    for i in 0..count { visit_piece(mut s.queue[i], mut c) }
+    small(mut c, mut s.position)
+    real(mut c, mut s.part)
+    real(mut c, mut s.rate)
+    small(mut c, mut s.curve)
+    small(mut c, mut s.format)
+    small(mut c, mut s.scale)
+    for i in 0..2 { signed_word(mut c, mut s.last[i]) }
+    for i in 0..16 { signed_word(mut c, mut s.factors[i]) }
+    for i in 0..2 { real_list(mut c, mut s.recent[i]) }
+    real_list(mut c, mut s.loud)
+    small(mut c, mut s.filters)
+    real_list(mut c, mut s.simple)
+    real_list(mut c, mut s.double)
+    for i in 0..2 { real_list(mut c, mut s.kept[i]) }
+}
+
+priv fn visit_system(mut s: System, mut c: Codec) {
+    word(mut c, mut s.notified)
+    word(mut c, mut s.resumed)
+    word(mut c, mut s.lock)
+    word(mut c, mut s.graphics)
+    word(mut c, mut s.ready)
+    word_list(mut c, mut s.sensors)
+    word(mut c, mut s.sound)
+    word(mut c, mut s.sound_ready)
+    word(mut c, mut s.graphics_page)
+    word(mut c, mut s.button_page)
+    flag(mut c, mut s.woken)
+    let files = entries(mut c, s.files.len(), 16)
+    if c.loading {
+        s.files = []
+        for _ in 0..files { s.files.push(SaveFile { path: "", data: [] }) }
+    }
+    for i in 0..files {
+        words_text(mut c, mut s.files[i].path)
+        long_bytes(mut c, mut s.files[i].data)
+    }
+    flag(mut c, mut s.formatted)
+    small_list(mut c, mut s.format)
+    long_small(mut c, mut s.archives)
+    for i in 0..2 {
+        small(mut c, mut s.shown[i].at)
+        small(mut c, mut s.shown[i].stride)
+        small(mut c, mut s.shown[i].format)
+    }
+    small(mut c, mut s.updates)
+    let jobs = entries(mut c, s.later.len(), 16)
+    if c.loading { s.later = Vec.filled(jobs, Later { due: 0, what: 0 }) }
+    for i in 0..jobs {
+        word(mut c, mut s.later[i].due)
+        small(mut c, mut s.later[i].what)
+    }
+    flag(mut c, mut s.sound_on)
+    word(mut c, mut s.sound_at)
+    long_small(mut c, mut s.pipe)
+    word(mut c, mut s.sound_from)
+    for i in 0..VOICES { visit_speaker(mut s.speech.voices[i], mut c) }
+    real(mut c, mut s.speech.loud)
+    real_list(mut c, mut s.speech.extra)
+    for i in 0..2 { flag(mut c, mut s.speech.shared[i]) }
+}
+
+/// What is unpacked or worked out from the rest is made anew.
+priv fn visit_pica(mut g: Pica, mut c: Codec) {
+    small_list(mut c, mut g.regs)
+    word(mut c, mut g.lists)
+    small_list(mut c, mut g.shader.code)
+    small_list(mut c, mut g.shader.forms)
+    real_list(mut c, mut g.shader.values)
+    word(mut c, mut g.shader.top)
+    word(mut c, mut g.shader.code_at)
+    word(mut c, mut g.shader.form_at)
+    word(mut c, mut g.shader.constant_at)
+    flag(mut c, mut g.shader.singles)
+    long_small(mut c, mut g.shader.part)
+    real_list(mut c, mut g.fixed)
+    long_small(mut c, mut g.fixed_part)
+    word(mut c, mut g.fixed_count)
+    small_list(mut c, mut g.fog)
+    small_list(mut c, mut g.light)
+    for i in 0..3 { real_list(mut c, mut g.corners[i].v) }
+    word(mut c, mut g.held)
+    flag(mut c, mut g.odd)
+    word(mut c, mut g.triangles)
+    word(mut c, mut g.dots)
+    // How long lists take must not depend on whether a state was loaded.
+    flag(mut c, mut g.skips.now)
+    long_words(mut c, mut g.skips.screens)
+    long_words(mut c, mut g.skips.sources)
+    long_words(mut c, mut g.skips.missed)
+    long_words(mut c, mut g.skips.dots)
+    word(mut c, mut g.skips.turn)
+    if c.loading { g.shader.changed = true }
+}
+
+priv fn visit_ctr(mut m: Ctr, mut c: Codec) {
+    visit_arm(mut m.cpu, mut c)
+    let things = entries(mut c, m.things.len(), 104)
+    if c.loading {
+        m.things = []
+        for _ in 0..things { m.things.push(blank_thing(.Process)) }
+    }
+    for i in 0..things { visit_thing(mut m.things[i], mut c) }
+    long_words(mut c, mut m.handles)
+    let threads = entries(mut c, m.threads.len(), 480)
+    if c.loading {
+        m.threads = []
+        for _ in 0..threads {
+            m.threads.push(Thread { saved: blank_registers(), tls: 0, priority: 0, state: .Ended, waits: [], all: false, many: false, until: FOREVER, addr: 0, turn: 0, thing: 0 })
+        }
+    }
+    for i in 0..threads { visit_thread(mut m.threads[i], mut c) }
+    word(mut c, mut m.running)
+    word(mut c, mut m.turns)
+    word(mut c, mut m.ticks)
+    word(mut c, mut m.frame_at)
+    word(mut c, mut m.frames)
+    word(mut c, mut m.linear)
+    word(mut c, mut m.heap)
+    word(mut c, mut m.used)
+    visit_system(mut m.system, mut c)
+    visit_pica(mut m.gpu, mut c)
+    word(mut c, mut m.cpu.memory.spare)
+    visit_table(mut m.cpu.memory.table, mut c)
+    visit_words(mut m.cpu.memory.words, mut c)
+}
+
+/// Numbers that a game cannot reach would stop the emulator later.
+priv fn plausible_ctr(m: Ctr) -> bool {
+    let things = m.things.len()
+    if things == 0 || m.running >= m.threads.len() || m.threads.len() > 4096 { return false }
+    for at in m.handles { if at > things { return false } }
+    for t in m.threads {
+        if t.thing >= things { return false }
+        for at in t.waits { if at >= things { return false } }
+    }
+    for thing in m.things { if thing.page + thing.pages > ALL_PAGES { return false } }
+    let s = m.system
+    for at in [s.notified, s.resumed, s.lock, s.graphics, s.ready, s.sound, s.sound_ready] { if at != NEVER && at >= things { return false } }
+    for at in s.sensors { if at != NEVER && at >= things { return false } }
+    m.cpu.memory.spare <= ALL_PAGES && s.graphics_page < ALL_PAGES && s.button_page < ALL_PAGES && s.sound_from <= (ALL_PAGES - 128) * 4096
+        && m.linear <= MAIN_PAGES && m.heap <= MAIN_PAGES && m.gpu.held < 3 && m.gpu.shader.top <= 4096
+        && m.ticks < (1 << 60) && m.frame_at < (1 << 60) && m.turns < (1 << 60)
+}
+
+/// What a state belongs to. The whole cartridge is too large to look at.
+priv fn ctr_mark(p: Program) -> [u8; 32] {
+    let facts: Vec<u8> = []
+    put_word(mut facts, p.id)
+    put_word(mut facts, p.files_at)
+    put_word(mut facts, p.files_size)
+    let code = std.crypto.sha256(p.code.view_of())
+    for i in 0..32 { facts.push(code[i]) }
+    std.crypto.sha256(facts.view_of())
+}
+
+priv fn save_ctr_state(mut m: Ctr, mark: [u8; 32]) -> Vec<u8> {
+    let c = Codec { data: Vec.with_capacity<u8>(48000000), pos: 0, loading: false, ok: true }
+    put_word(mut c.data, STATE_MAGIC)
+    put_word(mut c.data, CTR_STATE)
+    for i in 0..32 { c.data.push(mark[i]) }
+    visit_ctr(mut m, mut c)
+    let sum = std.hash.xxh64(c.data.view_of(), 0)
+    put_word(mut c.data, sum)
+    std.mem.take(mut c.data)
+}
+
+/// Like load_state: an empty result means the state was loaded.
+priv fn load_ctr_state(mut m: Ctr, mark: [u8; 32], move file: Vec<u8>) -> str {
+    if file.len() < STATE_HEADER + 8 || get_word(file, 0) != STATE_MAGIC { return "not a save state" }
+    if get_word(file, 8) != CTR_STATE { return "made by another version" }
+    for i in 0..32 { if file[16 + i] != mark[i] { return "made with another ROM" } }
+    let end = file.len() - 8
+    if std.hash.xxh64(file.view_of()[0..end], 0) != get_word(file, end) { return "damaged" }
+    let c = Codec { data: move file, pos: STATE_HEADER, loading: true, ok: true }
+    let other = start_program(m.program.clone(), m.path)
+    visit_ctr(mut other, mut c)
+    if !c.ok || c.pos != end || !plausible_ctr(other) { return "damaged" }
+    other.gpu.skips.wanted = m.gpu.skips.wanted
+    other.gpu.skips.count = m.gpu.skips.count
+    other.logging = m.logging
+    // The save on the computer follows.
+    other.system.changed = true
+    other.system.changed_at = other.frames
+    m = other
+    ""
+}
+
+// The slots work like those in slots.blood.
+
+priv fn ctr_slots(c: Ctr) -> Slots { Slots { rom_path: c.path.clone(), rom: ctr_mark(c.program), slot: 1, undo: [], played: true, notice: "", frames_left: 0 } }
+
+priv fn ctr_state_command(mut m: Ctr, mut s: Slots, edge: u64) needs { std.sys.Fs } {
+    if (edge & (PREVIOUS_SLOT | NEXT_SLOT)) != 0 {
+        turn_slot(mut s, (edge & NEXT_SLOT) != 0)
+    } else if (edge & SAVE_STATE) != 0 {
+        if s.slot == 0 {
+            notify(mut s, "Slot 0 is kept for the automatic save")
+            return
+        }
+        let saved = write_file(slot_path(s, s.slot), save_ctr_state(mut m, s.rom))
+        notify(mut s, if saved { "Saved slot ${s.slot}" } else { "Could not write slot ${s.slot}" })
+    } else if (edge & LOAD_STATE) != 0 {
+        let message = load_ctr_slot(mut m, mut s)
+        notify(mut s, message)
+    } else if (edge & UNDO_LOAD) != 0 {
+        if s.undo.is_empty() {
+            notify(mut s, "No load to undo")
+            return
+        }
+        let current = save_ctr_state(mut m, s.rom)
+        let previous = std.mem.replace(mut s.undo, move current)
+        let problem = load_ctr_state(mut m, s.rom, move previous)
+        notify(mut s, if problem.is_empty() { "Undid load" } else { "Could not undo" })
+    }
+}
+
+priv fn load_ctr_slot(mut m: Ctr, mut s: Slots) -> str needs { std.sys.Fs } {
+    let path = slot_path(s, s.slot)
+    let found = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => return "Could not read slot ${s.slot}" }
+    if !found { return "Slot ${s.slot} is empty" }
+    let file = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return "Could not read slot ${s.slot}" }
+    let undo = save_ctr_state(mut m, s.rom)
+    let saves = pack_saves(m.system)
+    let problem = load_ctr_state(mut m, s.rom, move file)
+    if !problem.is_empty() { return "Slot ${s.slot} is $problem" }
+    if s.played && pack_saves(m.system) != saves {
+        let save_path = "${s.rom_path}.blood.sav"
+        let exists = std.sys.Fs.exists(save_path) ?? true
+        if exists && !write_file("$save_path.bak", saves) {
+            let _ = load_ctr_state(mut m, s.rom, move undo)
+            return "Not loaded, the save file could not be backed up"
+        }
+        s.played = false
+    }
+    s.undo = undo
+    "Loaded slot ${s.slot}"
+}
+
+priv fn auto_save_ctr(mut m: Ctr, s: Slots) -> bool needs { std.sys.Fs } {
+    if m.frames == 0 { return true }
+    let path = slot_path(s, 0)
+    let data = save_ctr_state(mut m, s.rom)
+    try {
+        if std.sys.Fs.exists(path)? { std.sys.Fs.rename(path, "$path.bak")? }
+    } catch { std.sys.IoError { .. } => return false }
+    write_file(path, data)
+}
+
+/// Go on from the automatic state unless the game's own save is newer.
+priv fn continue_ctr(mut m: Ctr, mut s: Slots) needs { std.sys.Fs } {
+    let path = slot_path(s, 0)
+    if !(std.sys.Fs.exists(path) ?? false) { return }
+    let file = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => [] }
+    let start = save_ctr_state(mut m, s.rom)
+    let saves = pack_saves(m.system)
+    let problem = load_ctr_state(mut m, s.rom, move file)
+    if !problem.is_empty() {
+        notify(mut s, "Started over, slot 0 is $problem")
+        return
+    }
+    let saved = std.sys.Fs.exists("${s.rom_path}.blood.sav") ?? true
+    if saved && pack_saves(m.system) != saves {
+        let _ = load_ctr_state(mut m, s.rom, move start)
+        notify(mut s, "Started from the newer save in the game")
+    } else {
+        notify(mut s, "Continued where you left off")
+    }
+    m.system.changed = false
+}

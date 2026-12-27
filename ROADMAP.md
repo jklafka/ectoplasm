@@ -380,7 +380,7 @@ gamepad has been tested, alone or as a pair, including its reported name for a c
 
 ## Nintendo 3DS plan
 
-Steps 1 to 4 are done, except for save states, and the iPhone can play as well. *Ocarina of Time 3D* (USA,
+Steps 1 to 4 are done, and the iPhone can play as well. *Ocarina of Time 3D* (USA,
 revision 1) is the first test game. *Majora's Mask 3D* comes later. Only decrypted
 cartridges are planned, so no keys or system files from a console are needed.
 
@@ -390,7 +390,9 @@ sound, so Ectoplasm provides those calls itself.
 1. **Start up.** Done. The cartridge, its memory, the processor, the system calls and the services.
 2. **First picture.** Done. The graphics chip's commands and vertex programs, drawn on the processor.
 3. **Playable on the Mac.** Done: both screens, touch by mouse, the circle pad and
-   saves on disk. Save states, rewind and sharing with other devices are missing.
+   saves on disk. Save states work: *Ocarina* went through one at every step in the title, the
+   house, a menu and the forest, and the machine stayed identical to a run without them. Rewind
+   and sharing with other devices are missing.
 4. **Sound.** Done: 24 voices, compressed samples, filters, and the echo that games add themselves.
 5. **Majora's Mask 3D.**
 6. **iPhone.** Playable: both screens, touch, a circle pad, all buttons, sound and
