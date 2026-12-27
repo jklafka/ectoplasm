@@ -543,6 +543,8 @@ priv fn run_queue(mut c: Ctr) {
         let first = (head & 255) % 15
         let w: [u32; 8] = [0; 8]
         for i in 0..8 { w[i] = c.cpu.memory.words[base + 8 + first.to_u64() * 8 + i] }
+        // Most commands ask not to run while another one does.
+        if (w[0] >> 24) != 0 && !c.system.later.is_empty() { return }
         c.cpu.memory.words[base] = (head & 0xffff0000) | ((count - 1) << 8) | ((first + 1) % 15)
         note(mut c, "graphics ${hex(w[0].to_u64())} ${hex(w[1].to_u64())} ${hex(w[2].to_u64())} ${hex(w[3].to_u64())} ${hex(w[4].to_u64())} ${hex(w[5].to_u64())} ${hex(w[6].to_u64())} ${hex(w[7].to_u64())}")
         match w[0] & 255 {
@@ -557,7 +559,8 @@ priv fn run_queue(mut c: Ctr) {
             },
             1 => {
                 let wait = run_list(mut c, w[1], w[2])
-                finish_after(mut c, wait, 5)
+                note(mut c, "list takes $wait")
+                if wait != 0 { finish_after(mut c, wait, 5) }
             },
             2 => {
                 if w[1] != 0 {
@@ -707,5 +710,6 @@ priv fn run_later(mut c: Ctr) {
     }
     c.system.later = left
     for what in now { graphics_event(mut c, what) }
+    if !now.is_empty() { run_queue(mut c) }
     if c.system.sound_at <= c.ticks { sound_step(mut c) }
 }

@@ -5,9 +5,26 @@ namespace ectoplasm
 priv struct Pica {
     priv regs: Vec<u32>
     priv lists: u64
+    priv shader: Shader
+    /// Values that are the same for every vertex, twelve of four numbers.
+    priv fixed: Vec<f32>
+    priv fixed_part: Vec<u32>
+    priv fixed_count: u64
+    priv fog: Vec<u32>
+    /// Tables for light, 24 of 256 entries.
+    priv light: Vec<u32>
+    /// The corners of a strip or fan so far.
+    priv corners: [Corner; 3]
+    priv held: u64
+    priv odd: bool
+    priv triangles: u64
+    priv dots: u64
 }
 
-priv fn new_pica() -> Pica { Pica { regs: Vec.filled(0x300, 0u32), lists: 0 } }
+priv fn new_pica() -> Pica {
+    Pica { regs: Vec.filled(0x400, 0u32), lists: 0, shader: new_shader(), fixed: Vec.filled(64, 0.0f32), fixed_part: [], fixed_count: 0,
+        fog: Vec.filled(128, 0u32), light: Vec.filled(8192, 0u32), corners: [Corner { v: [0.0; 24] }; 3], held: 0, odd: false, triangles: 0, dots: 0 }
+}
 
 /// The place in memory of an address as the graphics processor counts, or 0.
 priv fn picture_place(at: u32) -> u64 {
@@ -39,8 +56,100 @@ priv fn fill_memory(mut c: Ctr, from: u32, to: u32, value: u32, control: u32) {
     for i in 0..count { c.cpu.memory.words[first + i] = words[i % 3] }
 }
 
+/// Where a dot is in a picture made of tiles of 8 by 8, in dots.
+@inline
+priv fn tiled(x: u32, y: u32, width: u32) -> u32 {
+    let a = x & 7
+    let b = y & 7
+    let inside = (a & 1) | ((b & 1) << 1) | ((a & 2) << 1) | ((b & 2) << 2) | ((a & 4) << 2) | ((b & 4) << 3)
+    (y & 0xfffffff8) * width + (x & 0xfffffff8) * 8 + inside
+}
+
+@inline
+@overflow(wrap)
+priv fn read_dot(m: Memory, base: u64, at: u32, size: u32) -> u32 {
+    let word = base + (at >> 2).to_u64()
+    if size == 4 { return m.words[word] }
+    let shift = (at & 3) * 8
+    if size == 2 { return (m.words[word] >> shift) & 0xffff }
+    let low = m.words[word] >> shift
+    (if shift > 8 { low | (m.words[word + 1] << (32 - shift)) } else { low }) & 0xffffff
+}
+
+@inline
+@overflow(wrap)
+priv fn write_dot(mut m: Memory, base: u64, at: u32, size: u32, value: u32) {
+    let word = base + (at >> 2).to_u64()
+    if size == 4 {
+        m.words[word] = value
+        return
+    }
+    let shift = (at & 3) * 8
+    let mask: u32 = if size == 2 { 0xffff } else { 0xffffff }
+    m.words[word] = (m.words[word] & ~(mask << shift)) | (value << shift)
+    if shift > 8 && size == 3 { m.words[word + 1] = (m.words[word + 1] & ~(mask >> (32 - shift))) | (value >> (32 - shift)) }
+}
+
+/// The value in memory of a colour, red in the highest byte.
+@overflow(wrap)
+priv fn dot_value(color: u32, format: u32) -> u32 {
+    let r = color >> 24
+    let g = (color >> 16) & 255
+    let b = (color >> 8) & 255
+    let a = color & 255
+    match format {
+        0 => color,
+        1 => color >> 8,
+        2 => ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3),
+        3 => ((r >> 3) << 11) | ((g >> 3) << 6) | ((b >> 3) << 1) | (a >> 7),
+        _ => ((r >> 4) << 12) | ((g >> 4) << 8) | ((b >> 4) << 4) | (a >> 4),
+    }
+}
+
+/// Copy a picture between memory of the graphics and what the screens or
+/// textures want, with another order, size and kind of dot.
+@overflow(wrap)
 priv fn show_transfer(mut c: Ctr, from: u32, to: u32, size_in: u32, size_out: u32, flags: u32) {
-    note(mut c, "transfer ${hex(from.to_u64())} ${hex(to.to_u64())} ${hex(size_in.to_u64())} ${hex(size_out.to_u64())} ${hex(flags.to_u64())}")
+    let source = shown_place(from)
+    let target = shown_place(to)
+    if source == 0 || target == 0 { return }
+    let kind_in = (flags >> 8) & 7
+    let kind_out = (flags >> 12) & 7
+    let wide_in = size_in & 0xffff
+    let wide_out = size_out & 0xffff
+    let halves = (flags >> 24) & 3
+    let across: u32 = if halves > 0 { 2 } else { 1 }
+    let down: u32 = if halves == 2 { 2 } else { 1 }
+    let width = wide_out / across
+    let height = (size_out >> 16) / down
+    let bytes_in = dot_size(kind_in)
+    let bytes_out = dot_size(kind_out)
+    let to_tiles = (flags & 2) != 0
+    let both = (flags & 32) != 0
+    let last = (width * height * bytes_out / 4).to_u64()
+    let most = (wide_in * (size_in >> 16) * bytes_in / 4).to_u64()
+    if target + last >= SPARE_FIRST * 1024 || source + most >= SPARE_FIRST * 1024 { return }
+    for y in 0..height {
+        let line = if (flags & 1) != 0 { height - 1 - y } else { y }
+        for x in 0..width {
+            let color: u32 = 0
+            if across == 1 {
+                let at = if to_tiles { y * wide_in + x } else { tiled(x, y, wide_in) }
+                color = dot_color(read_dot(c.cpu.memory, source, at * bytes_in, bytes_in), kind_in)
+            } else {
+                // The middle of two or four dots.
+                let sums: [u32; 4] = [0; 4]
+                for i in 0..across * down {
+                    let part = dot_color(read_dot(c.cpu.memory, source, tiled(x * 2 + (i & 1), y * down + (i >> 1), wide_in) * bytes_in, bytes_in), kind_in)
+                    for j in 0..4 { sums[j] += (part >> (j.to_u32() * 8)) & 255 }
+                }
+                let count = across * down
+                color = (sums[0] / count) | ((sums[1] / count) << 8) | ((sums[2] / count) << 16) | ((sums[3] / count) << 24)
+            }
+            let at = if to_tiles || both { tiled(x, line, width) } else { line * width + x }
+            write_dot(mut c.cpu.memory, target, at * bytes_out, bytes_out, dot_value(color, kind_out))
+        }
+    }
 }
 
 /// Copy lines with gaps between them. Widths and gaps count 16 bytes.
@@ -61,15 +170,266 @@ priv fn copy_lines(mut c: Ctr, from: u32, to: u32, size: u32, lines_in: u32, lin
     }
 }
 
-/// Run a list of register writes. Returns about how long it takes, in clocks.
+/// Run a list of register writes. Returns about how long it takes, in clocks,
+/// or 0 if the list has no end mark, which is what raises the interrupt.
+@overflow(wrap)
 priv fn run_list(mut c: Ctr, from: u32, size: u32) -> u64 {
     c.gpu.lists += 1
-    if c.logging {
-        let line = "list"
-        for i in 0..std.num.min(size / 4, 16u32) { line.push(" ${hex(read32(mut c.cpu.memory, from + i * 4).to_u64())}") }
-        note(mut c, line)
+    let at = shown_place(from)
+    let end = at + (size / 4).to_u64()
+    let before = c.gpu.dots
+    let words: u64 = 0
+    if at == 0 { return 0 }
+    while at + 1 < end && words < 0x400000 {
+        let value = c.cpu.memory.words[at]
+        let head = c.cpu.memory.words[at + 1]
+        let more = ((head >> 20) & 255).to_u64()
+        let mask = (head >> 16) & 15
+        let reg = head & 0x3ff
+        at += 2
+        words += 2 + more
+        write_reg(mut c, reg, value, mask)
+        for i in 0..more {
+            if (head >> 31) != 0 { reg += 1 }
+            let next = c.cpu.memory.words[at + i]
+            write_reg(mut c, reg & 0x3ff, next, mask)
+        }
+        at += (more + 1) / 2 * 2
+        if (head & 0x3ff) == 0x10 {
+            c.gpu.regs[0x10] = 0
+            return 20000 + words * 2 + (c.gpu.dots - before)
+        }
+        if c.gpu.regs[0x23c] != 0 || c.gpu.regs[0x23d] != 0 {
+            // Go on in another list.
+            let which: u64 = if c.gpu.regs[0x23c] != 0 { 0 } else { 1 }
+            c.gpu.regs[0x23c] = 0
+            c.gpu.regs[0x23d] = 0
+            at = picture_place(c.gpu.regs[0x23a + which] << 3)
+            end = at + (c.gpu.regs[0x238 + which] & 0x1fffff).to_u64() * 2
+            if at == 0 { return 0 }
+        }
     }
-    20000 + (size / 4).to_u64()
+    0
+}
+
+@inline
+@overflow(wrap)
+priv fn write_reg(mut c: Ctr, reg: u32, value: u32, mask: u32) {
+    let keep = (if (mask & 1) != 0 { 255u32 } else { 0 }) | (if (mask & 2) != 0 { 0xff00u32 } else { 0 })
+        | (if (mask & 4) != 0 { 0xff0000u32 } else { 0 }) | (if (mask & 8) != 0 { 0xff000000u32 } else { 0 })
+    let now = (c.gpu.regs[reg.to_u64()] & ~keep) | (value & keep)
+    c.gpu.regs[reg.to_u64()] = now
+    if reg >= 0x2c0 && reg < 0x2de {
+        shader_write(mut c.gpu.shader, reg - 0x2b0, value)
+        return
+    }
+    if reg >= 0x1c8 && reg < 0x1d0 {
+        let at = c.gpu.regs[0x1c5]
+        c.gpu.light[(at & 0x1fff).to_u64()] = value
+        c.gpu.regs[0x1c5] = (at & 0xffffff00) | ((at + 1) & 255)
+        return
+    }
+    if reg >= 0xe8 && reg < 0xf0 {
+        let at = c.gpu.regs[0xe6]
+        c.gpu.fog[(at & 127).to_u64()] = value
+        c.gpu.regs[0xe6] = at + 1
+        return
+    }
+    match reg {
+        0x22e => if value != 0 { draw(mut c, false) },
+        0x22f => if value != 0 { draw(mut c, true) },
+        0x232 => {
+            c.gpu.fixed_part.clear()
+            c.gpu.fixed_count = 0
+        },
+        0x233 | 0x234 | 0x235 => fixed_value(mut c, value),
+        0x25f => {
+            c.gpu.held = 0
+            c.gpu.odd = false
+        },
+        _ => {},
+    }
+}
+
+/// One word of a value for all vertices, or of a vertex given right here.
+priv fn fixed_value(mut c: Ctr, value: u32) {
+    c.gpu.fixed_part.push(value)
+    if c.gpu.fixed_part.len() < 3 { return }
+    let v = unpack24(c.gpu.fixed_part[0], c.gpu.fixed_part[1], c.gpu.fixed_part[2])
+    c.gpu.fixed_part.clear()
+    let to = (c.gpu.regs[0x232] & 15).to_u64()
+    if to < 12 {
+        for i in 0..4 { c.gpu.fixed[to * 4 + i] = v[i] }
+        c.gpu.regs[0x232] += 1
+        return
+    }
+    if to != 15 { return }
+    let reg = input_register(c, c.gpu.fixed_count)
+    for i in 0..4 { c.gpu.shader.input[reg * 4 + i] = v[i] }
+    c.gpu.fixed_count += 1
+    if c.gpu.fixed_count > (c.gpu.regs[0x2b9] & 15).to_u64() {
+        c.gpu.fixed_count = 0
+        let corner = shade(mut c)
+        next_corner(mut c, corner)
+    }
+}
+
+/// Which input of the vertex program an attribute goes to.
+priv fn input_register(c: Ctr, index: u64) -> u64 {
+    ((c.gpu.regs[0x2bb + (index >> 3)] >> ((index & 7).to_u32() * 4)) & 15).to_u64()
+}
+
+/// Run the vertex program on its inputs and sort its results by meaning.
+priv fn shade(mut c: Ctr) -> Corner {
+    let entry = c.gpu.regs[0x2ba] & 0xffff
+    let flags = c.gpu.regs[0x2b0]
+    let counts: [u32; 4] = [c.gpu.regs[0x2b1], c.gpu.regs[0x2b2], c.gpu.regs[0x2b3], c.gpu.regs[0x2b4]]
+    run_shader(mut c.gpu.shader, entry, flags, counts)
+    let out = Corner { v: [0.0; 24] }
+    for i in 8..12 { out.v[i] = 1.0 }
+    let next: u64 = 0
+    let total = (c.gpu.regs[0x4f] & 7).to_u64()
+    for reg in 0..16 {
+        if next >= total { break }
+        if (c.gpu.regs[0x2bd] & (1u32 << reg.to_u32())) == 0 { continue }
+        let map = c.gpu.regs[0x50 + next]
+        for i in 0..4 {
+            let to = ((map >> (i.to_u32() * 8)) & 31).to_u64()
+            if to < 24 { out.v[to] = c.gpu.shader.output[reg * 4 + i] }
+        }
+        next += 1
+    }
+    // Colours are never above one or below zero.
+    for i in 8..12 { out.v[i] = pick_less(std.f32.abs(out.v[i]), 1.0) }
+    out
+}
+
+/// One of the arrays that vertices are gathered from.
+@derive(Copy)
+priv struct Part {
+    priv at: u64
+    priv kind: u32
+    priv count: u64
+    priv stride: u64
+    priv reg: u64
+}
+
+/// Draw what the registers describe, by number or by a list of numbers.
+@overflow(wrap)
+priv fn draw(mut c: Ctr, listed: bool) {
+    let base = (c.gpu.regs[0x200] & 0x1ffffffe) << 3
+    let kinds = c.gpu.regs[0x201].to_u64() | ((c.gpu.regs[0x202] & 0xffff).to_u64() << 32)
+    let parts: Vec<Part> = []
+    for i in 0..12 {
+        let shape = c.gpu.regs[0x203 + i * 3 + 1].to_u64() | (c.gpu.regs[0x203 + i * 3 + 2].to_u64() << 32)
+        let count = shape >> 60
+        if count == 0 { continue }
+        let at = (base + (c.gpu.regs[0x203 + i * 3] & 0xfffffff)).to_u64()
+        let stride = (shape >> 48) & 255
+        let used: u64 = 0
+        for j in 0..std.num.min(count, 12) {
+            let which = (shape >> (j * 4)) & 15
+            if which > 11 {
+                used = (used + 3) / 4 * 4 + (which - 11) * 4
+                continue
+            }
+            let kind = ((kinds >> (which * 4)) & 3).to_u32()
+            let size: u64 = if kind < 2 { 1 } else if kind == 2 { 2 } else { 4 }
+            let numbers = ((kinds >> (which * 4 + 2)) & 3) + 1
+            used = (used + size - 1) / size * size
+            parts.push(Part { at: at + used, kind: kind, count: numbers, stride: stride, reg: input_register(c, which) })
+            used += size * numbers
+        }
+    }
+    // Attributes without an array keep one value.
+    let fixed = c.gpu.regs[0x202] >> 16
+    for i in 0..12 {
+        if (fixed & (1u32 << i.to_u32())) == 0 { continue }
+        let reg = input_register(c, i)
+        for j in 0..4 { c.gpu.shader.input[reg * 4 + j] = c.gpu.fixed[i * 4 + j] }
+    }
+    let total = c.gpu.regs[0x228].to_u64()
+    if total > 0x100000 { return }
+    let list = base + (c.gpu.regs[0x227] & 0xfffffff)
+    let halves = (c.gpu.regs[0x227] >> 31) != 0
+    let first = c.gpu.regs[0x22a].to_u64()
+    let known: Vec<u64> = Vec.filled(64, NEVER)
+    let kept: Vec<Corner> = Vec.filled(64, Corner { v: [0.0; 24] })
+    for i in 0..total {
+        let number = first + i
+        if listed {
+            let at = list + i.to_u32() * (if halves { 2 } else { 1 })
+            let word = picture_place(at & 0xfffffffc)
+            if word == 0 { return }
+            number = ((c.cpu.memory.words[word] >> ((at & 3) * 8)) & (if halves { 0xffff } else { 255 })).to_u64()
+        }
+        let slot = number & 63
+        if known[slot] != number || !listed {
+            for part in parts { fetch_part(mut c, part, number) }
+            kept[slot] = shade(mut c)
+            known[slot] = number
+        }
+        next_corner(mut c, kept[slot])
+    }
+}
+
+/// Read one attribute of a vertex from memory.
+@inline
+@overflow(wrap)
+priv fn fetch_part(mut c: Ctr, part: Part, number: u64) {
+    let at = (part.at + number * part.stride).to_u32()
+    let to = part.reg * 4
+    let place = picture_place(at & 0xfffffffc)
+    if place == 0 { return }
+    for i in 0..4 { c.gpu.shader.input[to + i] = if i == 3 { 1.0 } else { 0.0 } }
+    for i in 0..part.count {
+        let size: u32 = if part.kind < 2 { 1 } else if part.kind == 2 { 2 } else { 4 }
+        let near = (at & 3) + i.to_u32() * size
+        let word = c.cpu.memory.words[place + (near >> 2).to_u64()] >> ((near & 3) * 8)
+        c.gpu.shader.input[to + i] = match part.kind {
+            0 => byte_signed(word).to_f32(),
+            1 => (word & 255).to_f32(),
+            2 => half_signed(word).to_f32(),
+            _ => std.f32.from_bits(word),
+        }
+    }
+}
+
+@inline
+priv fn byte_signed(value: u32) -> i32 {
+    let v = (value & 255).cast_signed()
+    if v > 127 { v - 256 } else { v }
+}
+
+@inline
+priv fn half_signed(value: u32) -> i32 {
+    let v = (value & 0xffff).cast_signed()
+    if v > 32767 { v - 65536 } else { v }
+}
+
+/// Take the next corner and draw a triangle when there are enough.
+priv fn next_corner(mut c: Ctr, corner: Corner) {
+    let kind = (c.gpu.regs[0x25e] >> 8) & 3
+    let held = c.gpu.held
+    if held < 2 {
+        c.gpu.corners[held] = corner
+        c.gpu.held = held + 1
+        return
+    }
+    let a = c.gpu.corners[0]
+    let b = c.gpu.corners[1]
+    if kind == 1 {
+        if c.gpu.odd { triangle(mut c, b, a, corner) } else { triangle(mut c, a, b, corner) }
+        c.gpu.odd = !c.gpu.odd
+        c.gpu.corners[0] = b
+        c.gpu.corners[1] = corner
+    } else if kind == 2 {
+        triangle(mut c, a, b, corner)
+        c.gpu.corners[1] = corner
+    } else {
+        triangle(mut c, a, b, corner)
+        c.gpu.held = 0
+    }
 }
 
 /// The size of a dot in memory, in bytes, by its format.

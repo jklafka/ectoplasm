@@ -1,0 +1,317 @@
+namespace ectoplasm
+
+// The vertex programs of the PICA200. Numbers are kept as ordinary singles,
+// which hold more digits than the 24 bits of the real thing.
+
+priv struct Shader {
+    priv code: Vec<u32>
+    /// Which parts of its operands an instruction takes, and in what order.
+    priv forms: Vec<u32>
+    /// 96 constants of four numbers.
+    priv constants: Vec<f32>
+    priv input: [f32; 64]
+    priv temp: [f32; 64]
+    priv output: [f32; 64]
+    /// Two address registers and the counter of loops.
+    priv index: [i64; 4]
+    priv more: bool
+    priv less: bool
+    priv code_at: u64
+    priv form_at: u64
+    priv constant_at: u64
+    /// Constants come as singles instead of 24 bits.
+    priv singles: bool
+    priv part: Vec<u32>
+    /// Instructions that are not known, for reports.
+    priv strange: u64
+}
+
+priv fn new_shader() -> Shader {
+    Shader { code: Vec.filled(4096, 0u32), forms: Vec.filled(256, 0u32), constants: Vec.filled(384, 0.0f32), input: [0.0; 64], temp: [0.0; 64], output: [0.0; 64],
+        index: [0; 4], more: false, less: false, code_at: 0, form_at: 0, constant_at: 0, singles: false, part: [], strange: 0 }
+}
+
+/// A number of 1 sign, `exponent` and `digits` bits as a single.
+@overflow(wrap)
+priv fn small_float(value: u32, exponent: u32, digits: u32) -> f32 {
+    let size = value & ((1u32 << (exponent + digits)) - 1)
+    let sign = ((value >> (exponent + digits)) & 1) << 31
+    if (size >> digits) == 0 { return std.f32.from_bits(sign) }
+    let power = (size >> digits) + 127 - ((1u32 << (exponent - 1)) - 1)
+    let rest = (size & ((1u32 << digits) - 1)) << (23 - digits)
+    if (size >> digits) == (1u32 << exponent) - 1 { return std.f32.from_bits(sign | 0x7f800000 | rest) }
+    std.f32.from_bits(sign | (power << 23) | rest)
+}
+
+@inline
+priv fn float24(value: u32) -> f32 { small_float(value, 7, 16) }
+
+/// Four numbers of 24 bits in three words, last one first.
+@overflow(wrap)
+priv fn unpack24(a: u32, b: u32, c: u32) -> [f32; 4] {
+    [float24(c & 0xffffff), float24(((b & 0xffff) << 8) | (c >> 24)), float24(((a & 255) << 16) | (b >> 16)), float24(a >> 8)]
+}
+
+@overflow(wrap)
+priv fn shader_write(mut s: Shader, reg: u32, value: u32) {
+    if reg == 0x10 {
+        s.constant_at = (value & 127).to_u64()
+        s.singles = (value >> 31) != 0
+        s.part.clear()
+    } else if reg > 0x10 && reg < 0x19 {
+        s.part.push(value)
+        if s.part.len() < (if s.singles { 4 } else { 3 }) { return }
+        let v = if s.singles {
+            [std.f32.from_bits(s.part[3]), std.f32.from_bits(s.part[2]), std.f32.from_bits(s.part[1]), std.f32.from_bits(s.part[0])]
+        } else { unpack24(s.part[0], s.part[1], s.part[2]) }
+        s.part.clear()
+        if s.constant_at < 96 {
+            for i in 0..4 { s.constants[s.constant_at * 4 + i] = v[i] }
+            s.constant_at += 1
+        }
+    } else if reg == 0x1b {
+        s.code_at = (value & 4095).to_u64()
+    } else if reg > 0x1b && reg < 0x24 {
+        s.code[s.code_at & 4095] = value
+        s.code_at += 1
+    } else if reg == 0x25 {
+        s.form_at = (value & 255).to_u64()
+    } else if reg > 0x25 && reg < 0x2e {
+        s.forms[s.form_at & 255] = value
+        s.form_at += 1
+    }
+}
+
+/// Zero wins over infinity here.
+@inline
+priv fn times(a: f32, b: f32) -> f32 { if a == 0.0 || b == 0.0 { 0.0 } else { a * b } }
+
+@inline
+@overflow(wrap)
+priv fn source(s: Shader, reg: u32, step: u32, parts: u32) -> [f32; 4] {
+    let a = ((parts >> 7) & 3).to_u64()
+    let b = ((parts >> 5) & 3).to_u64()
+    let c = ((parts >> 3) & 3).to_u64()
+    let d = ((parts >> 1) & 3).to_u64()
+    let out = if reg < 16 {
+        let at = reg.to_u64() * 4
+        [s.input[at + a], s.input[at + b], s.input[at + c], s.input[at + d]]
+    } else if reg < 32 {
+        let at = (reg - 16).to_u64() * 4
+        [s.temp[at + a], s.temp[at + b], s.temp[at + c], s.temp[at + d]]
+    } else {
+        let to = (reg - 32).to_i64()
+        if step != 0 {
+            let far = s.index[step.to_u64()]
+            if far >= -128 && far < 128 { to = (to + far) & 127 }
+        }
+        if to > 95 { return if (parts & 1) != 0 { [-1.0, -1.0, -1.0, -1.0] } else { [1.0, 1.0, 1.0, 1.0] } }
+        let at = to.to_u64() * 4
+        [s.constants[at + a], s.constants[at + b], s.constants[at + c], s.constants[at + d]]
+    }
+    if (parts & 1) != 0 { [-out[0], -out[1], -out[2], -out[3]] } else { out }
+}
+
+@inline
+priv fn keep(mut s: Shader, reg: u32, form: u32, v: [f32; 4]) {
+    if reg < 16 {
+        let at = reg.to_u64() * 4
+        if (form & 8) != 0 { s.output[at] = v[0] }
+        if (form & 4) != 0 { s.output[at + 1] = v[1] }
+        if (form & 2) != 0 { s.output[at + 2] = v[2] }
+        if (form & 1) != 0 { s.output[at + 3] = v[3] }
+    } else {
+        let at = (reg & 15).to_u64() * 4
+        if (form & 8) != 0 { s.temp[at] = v[0] }
+        if (form & 4) != 0 { s.temp[at + 1] = v[1] }
+        if (form & 2) != 0 { s.temp[at + 2] = v[2] }
+        if (form & 1) != 0 { s.temp[at + 3] = v[3] }
+    }
+}
+
+priv fn compares(kind: u32, a: f32, b: f32) -> bool {
+    match kind {
+        0 => a == b,
+        1 => a != b,
+        2 => a < b,
+        3 => a <= b,
+        4 => a > b,
+        5 => a >= b,
+        6 => a < b || a > b,
+        _ => a <= b || a >= b,
+    }
+}
+
+priv fn holds_for(s: Shader, ins: u32) -> bool {
+    let x = s.more == bit(ins, 25)
+    let y = s.less == bit(ins, 24)
+    match (ins >> 22) & 3 {
+        0 => x || y,
+        1 => x && y,
+        2 => x,
+        _ => y,
+    }
+}
+
+/// A block of a vertex program that ends when execution reaches a place.
+@derive(Copy)
+priv struct Block {
+    priv end: u64
+    priv then: u64
+    /// More rounds of a loop, and how far the counter goes each time.
+    priv left: u32
+    priv step: i64
+    priv loops: bool
+}
+
+/// Run a program from its start for one vertex.
+@overflow(wrap)
+priv fn run_shader(mut s: Shader, entry: u32, flags: u32, counts: [u32; 4]) {
+    let at = entry.to_u64() & 4095
+    let blocks: Vec<Block> = []
+    let steps: u64 = 0
+    while steps < 65536 {
+        steps += 1
+        // Leave every block that ends here.
+        while blocks.len() > 0 && blocks[blocks.len() - 1].end == at {
+            let last = blocks.len() - 1
+            let b = blocks[last]
+            if b.loops && b.left > 0 {
+                s.index[3] += b.step
+                blocks[last].left -= 1
+                at = b.then
+                break
+            }
+            if b.loops { s.index[3] += b.step } else { at = b.then }
+            blocks.truncate(last)
+            // A loop that ran out goes on after its end, where another may end.
+        }
+        let ins = s.code[at & 4095]
+        at += 1
+        let op = ins >> 26
+        if op >= 0x30 {
+            let form = s.forms[(ins & 31).to_u64()]
+            let step = (ins >> 22) & 3
+            let swapped = op < 0x38
+            let a = source(s, (ins >> 17) & 31, 0, (form >> 4) & 0x1ff)
+            let b = if swapped { source(s, (ins >> 12) & 31, 0, (form >> 13) & 0x1ff) } else { source(s, (ins >> 10) & 127, step, (form >> 13) & 0x1ff) }
+            let c = if swapped { source(s, (ins >> 5) & 127, step, (form >> 22) & 0x1ff) } else { source(s, (ins >> 5) & 31, 0, (form >> 22) & 0x1ff) }
+            keep(mut s, (ins >> 24) & 31, form, [times(a[0], b[0]) + c[0], times(a[1], b[1]) + c[1], times(a[2], b[2]) + c[2], times(a[3], b[3]) + c[3]])
+            continue
+        }
+        if op < 0x20 || op >= 0x2e {
+            let form = s.forms[(ins & 127).to_u64()]
+            let step = (ins >> 19) & 3
+            let swapped = op >= 0x18 && op < 0x1c
+            let a = if swapped { source(s, (ins >> 14) & 31, 0, (form >> 4) & 0x1ff) } else { source(s, (ins >> 12) & 127, step, (form >> 4) & 0x1ff) }
+            let b = if swapped { source(s, (ins >> 7) & 127, step, (form >> 13) & 0x1ff) } else { source(s, (ins >> 7) & 31, 0, (form >> 13) & 0x1ff) }
+            if op >= 0x2e {
+                s.more = compares((ins >> 24) & 7, a[0], b[0])
+                s.less = compares((ins >> 21) & 7, a[1], b[1])
+                continue
+            }
+            let to = (ins >> 21) & 31
+            match op {
+                0x00 => keep(mut s, to, form, [a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]]),
+                0x01 => {
+                    let v = times(a[0], b[0]) + times(a[1], b[1]) + times(a[2], b[2])
+                    keep(mut s, to, form, [v, v, v, v])
+                },
+                0x02 => {
+                    let v = times(a[0], b[0]) + times(a[1], b[1]) + times(a[2], b[2]) + times(a[3], b[3])
+                    keep(mut s, to, form, [v, v, v, v])
+                },
+                0x03 | 0x18 => {
+                    let v = times(a[0], b[0]) + times(a[1], b[1]) + times(a[2], b[2]) + b[3]
+                    keep(mut s, to, form, [v, v, v, v])
+                },
+                0x04 | 0x19 => keep(mut s, to, form, [1.0, times(a[1], b[1]), a[2], b[3]]),
+                0x05 => {
+                    let v = std.f32.exp2(a[0])
+                    keep(mut s, to, form, [v, v, v, v])
+                },
+                0x06 => {
+                    let v = std.f32.log2(a[0])
+                    keep(mut s, to, form, [v, v, v, v])
+                },
+                0x07 => {
+                    s.more = a[0] >= 0.0
+                    s.less = a[3] >= 0.0
+                    keep(mut s, to, form, [pick_more(a[0], 0.0), pick_less(pick_more(a[1], -127.9961), 127.9961), 0.0, pick_more(a[3], 0.0)])
+                },
+                0x08 => keep(mut s, to, form, [times(a[0], b[0]), times(a[1], b[1]), times(a[2], b[2]), times(a[3], b[3])]),
+                0x09 | 0x1a => keep(mut s, to, form, [yes(a[0] >= b[0]), yes(a[1] >= b[1]), yes(a[2] >= b[2]), yes(a[3] >= b[3])]),
+                0x0a | 0x1b => keep(mut s, to, form, [yes(a[0] < b[0]), yes(a[1] < b[1]), yes(a[2] < b[2]), yes(a[3] < b[3])]),
+                0x0b => keep(mut s, to, form, [std.f32.floor(a[0]), std.f32.floor(a[1]), std.f32.floor(a[2]), std.f32.floor(a[3])]),
+                0x0c => keep(mut s, to, form, [pick_more(a[0], b[0]), pick_more(a[1], b[1]), pick_more(a[2], b[2]), pick_more(a[3], b[3])]),
+                0x0d => keep(mut s, to, form, [pick_less(a[0], b[0]), pick_less(a[1], b[1]), pick_less(a[2], b[2]), pick_less(a[3], b[3])]),
+                0x0e => {
+                    let v = 1.0 / (a[0] + 0.0)
+                    keep(mut s, to, form, [v, v, v, v])
+                },
+                0x0f => {
+                    let v = 1.0 / std.f32.sqrt(a[0] + 0.0)
+                    keep(mut s, to, form, [v, v, v, v])
+                },
+                0x12 => {
+                    if (form & 8) != 0 { s.index[1] = near_whole(a[0]) }
+                    if (form & 4) != 0 { s.index[2] = near_whole(a[1]) }
+                },
+                0x13 => keep(mut s, to, form, a),
+                _ => s.strange += 1,
+            }
+            continue
+        }
+        let to = ((ins >> 10) & 4095).to_u64()
+        let count = (ins & 255).to_u64()
+        let id = (ins >> 22) & 15
+        match op {
+            0x21 => {},
+            0x22 => return,
+            0x20 | 0x23 => {
+                if op == 0x20 || holds_for(s, ins) {
+                    // Out of the innermost loop.
+                    while blocks.len() > 0 {
+                        let b = blocks[blocks.len() - 1]
+                        blocks.truncate(blocks.len() - 1)
+                        if b.loops {
+                            at = b.end
+                            break
+                        }
+                    }
+                }
+            },
+            0x24 | 0x25 | 0x26 => {
+                if op == 0x24 || (op == 0x25 && holds_for(s, ins)) || (op == 0x26 && bit(flags, id)) {
+                    if blocks.len() > 64 { return }
+                    blocks.push(Block { end: to + count, then: at, left: 0, step: 0, loops: false })
+                    at = to
+                }
+            },
+            0x27 | 0x28 => {
+                if (op == 0x27 && bit(flags, id)) || (op == 0x28 && holds_for(s, ins)) {
+                    if blocks.len() > 64 { return }
+                    blocks.push(Block { end: to, then: to + count, left: 0, step: 0, loops: false })
+                } else { at = to }
+            },
+            0x29 => {
+                let value = counts[(id & 3).to_u64()]
+                s.index[3] = ((value >> 8) & 255).to_i64()
+                if blocks.len() > 64 { return }
+                blocks.push(Block { end: to + 1, then: at, left: value & 255, step: ((value >> 16) & 255).to_i64(), loops: true })
+            },
+            0x2c => if holds_for(s, ins) { at = to },
+            0x2d => if bit(flags, id) != bit(ins, 0) { at = to },
+            _ => s.strange += 1,
+        }
+    }
+}
+
+@inline
+priv fn yes(value: bool) -> f32 { if value { 1.0 } else { 0.0 } }
+@inline
+priv fn pick_more(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+@inline
+priv fn pick_less(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+
+priv fn near_whole(value: f32) -> i64 { if value > -32768.0 && value < 32768.0 { std.f32.trunc(value).to_i64() } else { 0 } }

@@ -147,7 +147,7 @@ priv fn resume(mut a: Arm, saved: Registers) {
 }
 
 priv fn note(mut c: Ctr, text: str) {
-    if c.logging { c.log.push("${c.frames} t${c.running} $text") }
+    if c.logging { c.log.push("${c.frames}.${c.ticks % CTR_FRAME / 1000} t${c.running} $text") }
 }
 
 priv fn stop(mut c: Ctr, why: str) {
