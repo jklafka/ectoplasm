@@ -13,6 +13,8 @@ priv struct Pica {
     priv fog: Vec<u32>
     /// Tables for light, 24 of 256 entries.
     priv light: Vec<u32>
+    /// They have changed since the last copy for triangles that wait.
+    priv light_new: bool
     /// The corners of a strip or fan so far.
     priv corners: [Corner; 3]
     priv held: u64
@@ -33,6 +35,11 @@ priv struct Pica {
     priv paints: Vec<Paint>
     priv queued: bool
     priv fogs: Vec<Vec<u32>>
+    /// For triangles with light: the lights, their tables, and the way that
+    /// each triangle faces. The first is for those without.
+    priv lamps: Vec<Lamp>
+    priv tables: Vec<Vec<u32>>
+    priv turns: Vec<[Slope; 7]>
     priv bands: Vec<Band>
     /// Where this list has drawn so far, from and to.
     priv targets: Vec<(u64, u64)>
@@ -106,8 +113,8 @@ priv fn leaves_out(mut g: Pica, place: u64) -> bool {
 
 priv fn new_pica() -> Pica {
     Pica { regs: Vec.filled(0x400, 0u32), hollow: false, lists: 0, shader: new_shader(), fixed: Vec.filled(64, 0.0f32), fixed_part: [], fixed_count: 0,
-        fog: Vec.filled(128, 0u32), light: Vec.filled(8192, 0u32), corners: [Corner { v: [0.0; 24] }; 3], held: 0, odd: false, triangles: 0, dots: 0, strange: 0,
-        paint: no_paint(), stale: true, kept: [blank_texture()], waiting: [], paints: [], queued: false, fogs: [], bands: [], targets: [], skips: new_skips() }
+        fog: Vec.filled(128, 0u32), light: Vec.filled(8192, 0u32), light_new: true, corners: [Corner { v: [0.0; 24] }; 3], held: 0, odd: false, triangles: 0, dots: 0, strange: 0,
+        paint: no_paint(), stale: true, kept: [blank_texture()], waiting: [], paints: [], queued: false, fogs: [], lamps: [NO_LAMP], tables: [[]], turns: [NO_TURNS], bands: [], targets: [], skips: new_skips() }
 }
 
 /// The place in memory of an address as the graphics processor counts, or 0.
@@ -343,6 +350,7 @@ priv fn write_reg(mut c: Ctr, reg: u32, value: u32, mask: u32) needs { std.tasks
     if reg >= 0x1c8 && reg < 0x1d0 {
         let at = c.gpu.regs[0x1c5]
         c.gpu.light[(at & 0x1fff).to_u64()] = value
+        c.gpu.light_new = true
         c.gpu.regs[0x1c5] = (at & 0xffffff00) | ((at + 1) & 255)
         return
     }

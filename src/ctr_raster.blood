@@ -132,6 +132,9 @@ priv struct Paint {
     priv count: u64
     priv first: u32
     priv lit: bool
+    /// Which of the kept lamps and tables for light.
+    priv lamp: u64
+    priv table: u64
     priv check: u32
     priv check_limit: u32
     priv stencil: bool
@@ -158,7 +161,7 @@ priv const NO_STAGE: Stage = Stage { from: 0, parts: 0, kind: 0, clear_kind: 0, 
 priv fn no_paint() -> Paint {
     Paint { color_at: 0, depth_at: 0, color_kind: 0, color_size: 4, depth_kind: 0, depth_size: 2, depth_test: 1, depth_kept: false, width: 0, height: 0,
         half_x: 0.0, half_y: 0.0, left: 0.0, low: 0.0, scale: 0.0, offset: 0.0, mapped: false, by_w: false, flat: false, hide: 0, edges: [0; 4],
-        units: [NO_UNIT; 3], shared_place: false, used: 0, stages: [NO_STAGE; 6], count: 0, first: 0, lit: false, check: 1, check_limit: 0,
+        units: [NO_UNIT; 3], shared_place: false, used: 0, stages: [NO_STAGE; 6], count: 0, first: 0, lit: false, lamp: 0, table: 0, check: 1, check_limit: 0,
         stencil: false, stencil_rules: 0, stencil_ops: 0, stencil_kept: false, mask: 0, plain: false, blends: false, blend: 0, blend_fixed: 0, logic_kind: 0,
         foggy: false, fog_turned: false, fog_color: 0, fog: 0 }
 }
@@ -224,7 +227,10 @@ priv fn paint_of(mut c: Ctr) -> Paint needs { std.tasks.Tasks } {
         if i == 0 && (used >> 15) != 0 { used = used | (1u32 << ((stage.from >> 8) & 15)) }
         p.used = p.used | used
     }
-    p.lit = (c.gpu.regs[0x8f] & 1) != 0
+    p.lit = (c.gpu.regs[0x8f] & 1) != 0 && (p.used & 6) != 0
+    let lamp = if p.lit { lamp_of(c.gpu.regs, p.used) } else { NO_LAMP }
+    // A texture that turns the faces is read, whatever the steps use.
+    if lamp.bump != 0 { p.used = p.used | (8u32 << lamp.bump_unit.to_u32()) }
     p.first = turned(c.gpu.regs[0xfd])
     let on = c.gpu.regs[0x80]
     p.shared_place = (on & 0x2000) != 0
@@ -256,6 +262,15 @@ priv fn paint_of(mut c: Ctr) -> Paint needs { std.tasks.Tasks } {
     p.fog_color = turned(c.gpu.regs[0xe1])
     if c.gpu.fogs.is_empty() || (p.foggy && c.gpu.fogs[c.gpu.fogs.len() - 1] != c.gpu.fog) { c.gpu.fogs.push(c.gpu.fog.clone()) }
     p.fog = c.gpu.fogs.len() - 1
+    if p.lit {
+        if reads_tables(lamp) {
+            if c.gpu.light_new || c.gpu.tables.len() < 2 { c.gpu.tables.push(c.gpu.light.clone()) }
+            c.gpu.light_new = false
+            p.table = c.gpu.tables.len() - 1
+        }
+        c.gpu.lamps.push(lamp)
+        p.lamp = c.gpu.lamps.len() - 1
+    }
     p
 }
 
@@ -293,6 +308,7 @@ priv const BY_LINE: [u32; 8] = [0, 2, 8, 10, 32, 34, 40, 42]
 @derive(Copy)
 priv struct Shape {
     priv paint: u64
+    priv turns: u64
     priv min_x: i64
     priv last: i64
     priv min_y: i64
@@ -306,6 +322,8 @@ priv struct Shape {
     /// The colour and the three places in textures, only where they matter.
     priv slopes: [Slope; 10]
 }
+
+priv const NO_TURNS: [Slope; 7] = [Slope { base: 0.0, x: 0.0, y: 0.0 }; 7]
 
 /// Lines of the picture that one processor core draws on its own copy.
 priv struct Band {
@@ -331,9 +349,8 @@ priv fn fill_triangle(mut c: Ctr, a: Corner, b: Corner, d: Corner) needs { std.t
         let p = paint_of(mut c)
         if !c.gpu.waiting.is_empty() && !same_target(p, c.gpu.paints[0]) {
             flush(mut c)
-            // The fog tables went with the triangles.
-            p.fog = 0
-            c.gpu.fogs.push(c.gpu.fog.clone())
+            // The tables for fog and light went with the triangles.
+            p = paint_of(mut c)
         }
         c.gpu.paint = p
         c.gpu.stale = false
@@ -351,6 +368,10 @@ priv fn fill_triangle(mut c: Ctr, a: Corner, b: Corner, d: Corner) needs { std.t
         c.gpu.queued = true
     }
     shape.paint = c.gpu.paints.len() - 1
+    if p.lit {
+        shape.turns = c.gpu.turns.len()
+        c.gpu.turns.push(turns_of(p, a, b, d))
+    }
     c.gpu.waiting.push(shape)
 }
 
@@ -392,7 +413,10 @@ priv fn flush(mut c: Ctr) needs { std.tasks.Tasks } {
     let paints = g.paints
     let fogs = g.fogs
     let kept = g.kept
-    std.tasks.par_for_chunks_mut(mut bands, 1, |_i, mut part| fill_band(mut part[0], words, shapes, paints, fogs, kept))
+    let lamps = g.lamps
+    let tables = g.tables
+    let turns = g.turns
+    std.tasks.par_for_chunks_mut(mut bands, 1, |_i, mut part| fill_band(mut part[0], words, shapes, paints, fogs, kept, lamps, tables, turns))
     for i in 0..count.to_u64() {
         let row = (bands[i].first / 8).to_u64()
         let color_at = p.color_at + row * tile_words(p, p.color_size)
@@ -410,6 +434,9 @@ priv fn drop_shapes(mut g: Pica) {
     g.waiting.clear()
     g.paints.clear()
     g.fogs.clear()
+    g.lamps.truncate(1)
+    g.tables.truncate(1)
+    g.turns.truncate(1)
     g.queued = false
     g.stale = true
 }
@@ -422,7 +449,7 @@ priv fn get_words(from: [u32], at: u64, count: u64, mut to: Vec<u32>) {
     for i in 0..count { to[i] = source[i] }
 }
 
-priv fn fill_band(mut band: Band, words: [u32], shapes: Vec<Shape>, paints: Vec<Paint>, fogs: Vec<Vec<u32>>, kept: Vec<Texture>) {
+priv fn fill_band(mut band: Band, words: [u32], shapes: Vec<Shape>, paints: Vec<Paint>, fogs: Vec<Vec<u32>>, kept: Vec<Texture>, lamps: Vec<Lamp>, tables: Vec<Vec<u32>>, turns: Vec<[Slope; 7]>) {
     let p = paints[0]
     let row = (band.first / 8).to_u64()
     let rows = (band.lines / 8).to_u64()
@@ -436,22 +463,44 @@ priv fn fill_band(mut band: Band, words: [u32], shapes: Vec<Shape>, paints: Vec<
         let how = shapes[i].paint
         band.dots += fill_shape(mut band.color, mut band.depth, band.first, shapes[i], paints[how], fogs[paints[how].fog],
             kept[paints[how].units[0].kept].dots, kept[paints[how].units[1].kept].dots, kept[paints[how].units[2].kept].dots,
-            std.num.max(low, shapes[i].min_y), std.num.min(high, shapes[i].max_y))
+            lamps[paints[how].lamp], tables[paints[how].table], turns[shapes[i].turns], std.num.max(low, shapes[i].min_y), std.num.min(high, shapes[i].max_y))
     }
+}
+
+/// Where three corners are in the picture, in sixteenths of a dot.
+@inline
+priv fn corner_places(p: Paint, a: Corner, b: Corner, d: Corner, over: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+    let x: [f32; 3] = [a.v[0], b.v[0], d.v[0]]
+    let y: [f32; 3] = [a.v[1], b.v[1], d.v[1]]
+    for i in 0..3 {
+        x[i] = std.f32.floor(((x[i] * over[i] + 1.0) * p.half_x + p.left) * 16.0 + 0.5) / 16.0
+        y[i] = std.f32.floor(((y[i] * over[i] + 1.0) * p.half_y + p.low) * 16.0 + 0.5) / 16.0
+    }
+    (x, y)
+}
+
+/// How the turn, four numbers, and the way to the eye change over a triangle.
+@overflow(wrap)
+priv fn turns_of(p: Paint, a: Corner, b: Corner, d: Corner) -> [Slope; 7] {
+    let over: [f32; 3] = [1.0 / a.v[3], 1.0 / b.v[3], 1.0 / d.v[3]]
+    let (x, y) = corner_places(p, a, b, d, over)
+    let area = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0])
+    let out = NO_TURNS
+    for i in 0..7 {
+        let from = if i < 4 { 4 + i } else { 14 + i }
+        // From the middle of the first dot of the picture.
+        out[i] = slope(x, y, area, 0.5 - x[0], 0.5 - y[0], a.v[from] * over[0], b.v[from] * over[1], d.v[from] * over[2])
+    }
+    out
 }
 
 @overflow(wrap)
 priv fn shape_of(p: Paint, a: Corner, b: Corner, d: Corner) -> Option<Shape> {
-    let x: [f32; 3] = [0.0; 3]
-    let y: [f32; 3] = [0.0; 3]
-    let z: [f32; 3] = [0.0; 3]
     let over: [f32; 3] = [1.0 / a.v[3], 1.0 / b.v[3], 1.0 / d.v[3]]
-    let place_x: [f32; 3] = [a.v[0], b.v[0], d.v[0]]
-    let place_y: [f32; 3] = [a.v[1], b.v[1], d.v[1]]
+    let (x, y) = corner_places(p, a, b, d, over)
+    let z: [f32; 3] = [0.0; 3]
     let place_z: [f32; 3] = [a.v[2], b.v[2], d.v[2]]
     for i in 0..3 {
-        x[i] = std.f32.floor(((place_x[i] * over[i] + 1.0) * p.half_x + p.left) * 16.0 + 0.5) / 16.0
-        y[i] = std.f32.floor(((place_y[i] * over[i] + 1.0) * p.half_y + p.low) * 16.0 + 0.5) / 16.0
         z[i] = if p.mapped { place_z[i] * over[i] * p.scale + p.offset } else { -place_z[i] * over[i] }
     }
     let area = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0])
@@ -498,13 +547,13 @@ priv fn shape_of(p: Paint, a: Corner, b: Corner, d: Corner) -> Option<Shape> {
         let from: u64 = if i == 0 { 12 } else if i == 1 || p.shared_place { 14 } else { 22 }
         for j in 0..2 { slopes[4 + i * 2 + j] = slope(x, y, area, shift_x, shift_y, a.v[from + j] * over[0], b.v[from + j] * over[1], d.v[from + j] * over[2]) }
     }
-    .Some(Shape { paint: 0, min_x: min_x, last: max_x - min_x, min_y: min_y, max_y: max_y, start: start, step_x: step_x, step_y: step_y, far: far, deep: deep, slopes: slopes })
+    .Some(Shape { paint: 0, turns: 0, min_x: min_x, last: max_x - min_x, min_y: min_y, max_y: max_y, start: start, step_x: step_x, step_y: step_y, far: far, deep: deep, slopes: slopes })
 }
 
 /// Draw the lines `low` to `high` of a triangle in a band whose first line from
 /// the top is `first`. Returns how many dots they cover.
 @overflow(wrap)
-priv fn fill_shape(mut color_words: [u32], mut depth_words: [u32], first: u32, shape: Shape, p: Paint, fog: Vec<u32>, t0: [u32], t1: [u32], t2: [u32], low: i64, high: i64) -> u64 {
+priv fn fill_shape(mut color_words: [u32], mut depth_words: [u32], first: u32, shape: Shape, p: Paint, fog: Vec<u32>, t0: [u32], t1: [u32], t2: [u32], lamp: Lamp, table: [u32], turns: [Slope; 7], low: i64, high: i64) -> u64 {
     let colored = (p.used & 1) != 0
     let slopes = shape.slopes
     let far = shape.far
@@ -552,6 +601,17 @@ priv fn fill_shape(mut color_words: [u32], mut depth_words: [u32], first: u32, s
             if p.units[0].on { sources[3] = picture_dot(p.units[0], t0, along(slopes[4], rx, ry) * w, along(slopes[5], rx, ry) * w) }
             if p.units[1].on { sources[4] = picture_dot(p.units[1], t1, along(slopes[6], rx, ry) * w, along(slopes[7], rx, ry) * w) }
             if p.units[2].on { sources[5] = picture_dot(p.units[2], t2, along(slopes[8], rx, ry) * w, along(slopes[9], rx, ry) * w) }
+            if p.lit {
+                let px = across.to_f32()
+                let py = (shape.min_y + row).to_f32()
+                let turn: [f32; 4] = [0.0; 4]
+                for i in 0..4 { turn[i] = along(turns[i], px, py) * w }
+                let view: [f32; 3] = [0.0; 3]
+                for i in 0..3 { view[i] = along(turns[4 + i], px, py) * w }
+                let both = lit_dot(lamp, table, turn, view, sources[3 + std.num.min(lamp.bump_unit, 2)])
+                sources[1] = both[0]
+                sources[2] = both[1]
+            }
             let color = mixed(p, mut sources)
             if p.foggy { color = fogged(fog, p.fog_color, color, if p.fog_turned { 1.0 - depth } else { depth }) }
             if p.check != 1 && !passes(p.check, color & 255, p.check_limit) { continue }
@@ -711,8 +771,6 @@ priv fn to_byte(value: f32) -> u32 { (pick_less(pick_more(value, 0.0), 1.0) * 25
 @overflow(wrap)
 priv fn mixed(p: Paint, mut sources: [u32; 16]) -> u32 {
     if p.count == 0 { return sources[0] }
-    // Light by the graphics processor is not worked out yet.
-    if p.lit { sources[1] = 0xffffffff }
     sources[13] = p.first
     let next = p.first
     sources[15] = sources[((p.stages[0].from >> 8) & 15).to_u64()]
