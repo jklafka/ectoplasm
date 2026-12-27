@@ -72,7 +72,6 @@ leave() {
     xdotool key Escape
     wait $game || fail "the player ended with an error"
 }
-xdotool mousemove 2 2 # Away from the window, so that the bar stays hidden.
 printf paddle.gba > "$games/.last"
 again
 sleep 2
@@ -87,6 +86,7 @@ sleep 1
 name=$(xdotool getwindowname "$window")
 echo "window: $name"
 case "$name" in *"Continued where you left off"*) ;; *) fail "the game did not continue" ;; esac
+sleep 3 # The bar shows for a moment in a new window.
 shot continued
 same left continued || fail "the game continued somewhere else"
 leave
