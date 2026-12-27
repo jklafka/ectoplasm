@@ -1,0 +1,247 @@
+namespace ectoplasm
+
+// Light on every dot, worked out by the PICA200 itself. Vertices carry a turn,
+// as four numbers, that brings the way the surface faces into the eye's space,
+// and the way from the dot to the eye. Tables shape the highlights.
+
+/// One of the eight lights. Colours go from red to blue.
+@derive(Copy)
+priv struct Bulb {
+    priv shine: [f32; 3]
+    priv shine_two: [f32; 3]
+    priv plain: [f32; 3]
+    priv around: [f32; 3]
+    /// Where it is, or which way it lies when it is far away.
+    priv place: [f32; 3]
+    priv aim: [f32; 3]
+    priv far: bool
+    priv both_sides: bool
+    priv narrow: [bool; 2]
+    priv spot: bool
+    priv fades: bool
+    priv fade_from: f32
+    priv fade_by: f32
+    priv number: u64
+}
+
+/// All that the registers say about light, for some triangles.
+@derive(Copy)
+priv struct Lamp {
+    priv around: [f32; 3]
+    priv count: u64
+    priv bulbs: [Bulb; 8]
+    /// For each table whether it is used, from what, and by how much.
+    priv tables: u32
+    priv signed: u32
+    priv inputs: u32
+    priv scales: u32
+    /// Give nothing to a highlight on the side away from the light.
+    priv cuts: bool
+    priv edge: u32
+    priv bump: u32
+    priv bump_unit: u64
+    priv bump_deep: bool
+    /// The highlights are used by the mixing steps.
+    priv shines: bool
+}
+
+priv const NO_BULB: Bulb = Bulb { shine: [0.0; 3], shine_two: [0.0; 3], plain: [0.0; 3], around: [0.0; 3], place: [0.0; 3], aim: [0.0; 3], far: true,
+    both_sides: false, narrow: [false; 2], spot: false, fades: false, fade_from: 0.0, fade_by: 0.0, number: 0 }
+priv const NO_LAMP: Lamp = Lamp { around: [0.0; 3], count: 0, bulbs: [NO_BULB; 8], tables: 0, signed: 0, inputs: 0, scales: 0, cuts: false, edge: 0, bump: 0,
+    bump_unit: 0, bump_deep: false, shines: false }
+
+priv fn light_color(value: u32) -> [f32; 3] {
+    [((value >> 20) & 255).to_f32() / 255.0, ((value >> 10) & 255).to_f32() / 255.0, (value & 255).to_f32() / 255.0]
+}
+
+/// Five bits of exponent and ten of the rest.
+@overflow(wrap)
+priv fn float16(value: u32) -> f32 {
+    let size = value & 0x7fff
+    let sign = (value & 0x8000) << 16
+    if size < 0x400 { return std.f32.from_bits(sign) }
+    std.f32.from_bits(sign | ((size << 13) + 0x38000000))
+}
+
+/// Two bits before the point, one of them the sign, and eleven behind it.
+@inline
+priv fn fixed11(value: u32) -> f32 {
+    let v = (value & 0x1fff).to_f32()
+    (if v > 4095.0 { v - 8192.0 } else { v }) / 2048.0
+}
+
+priv fn lamp_of(regs: Vec<u32>, used: u32) -> Lamp {
+    let l = NO_LAMP
+    let how = regs[0x1c3]
+    let off = regs[0x1c4]
+    l.around = light_color(regs[0x1c0])
+    l.count = (regs[0x1c2] & 7).to_u64() + 1
+    l.signed = regs[0x1d0]
+    l.inputs = regs[0x1d1]
+    l.scales = regs[0x1d2]
+    l.cuts = (how & 0x08000000) != 0
+    l.edge = (how >> 2) & 3
+    l.bump = (how >> 28) & 3
+    l.bump_unit = ((how >> 22) & 3).to_u64()
+    l.bump_deep = (how & 0x40000000) != 0
+    l.shines = (used & 4) != 0
+    // Each set of tables leaves some out: D0, D1, spot, edge, blue, green, red.
+    let set = match (how >> 4) & 15 {
+        0 => 0x45u32,
+        1 => 0x4c,
+        2 => 0x43,
+        3 => 0x0b,
+        4 => 0x77,
+        5 => 0x7d,
+        6 => 0x4f,
+        _ => 0x7f,
+    }
+    l.tables = set & (~(off >> 16) | 4)
+    for i in 0..l.count {
+        let number = (regs[0x1d9] >> (i.to_u32() * 4)) & 7
+        let at = 0x140 + number.to_u64() * 16
+        let b = NO_BULB
+        b.shine = light_color(regs[at])
+        b.shine_two = light_color(regs[at + 1])
+        b.plain = light_color(regs[at + 2])
+        b.around = light_color(regs[at + 3])
+        b.place = [float16(regs[at + 4]), float16(regs[at + 4] >> 16), float16(regs[at + 5])]
+        b.aim = [fixed11(regs[at + 6]), fixed11(regs[at + 6] >> 16), fixed11(regs[at + 7])]
+        b.far = (regs[at + 9] & 1) != 0
+        b.both_sides = (regs[at + 9] & 2) != 0
+        b.narrow = [(regs[at + 9] & 4) != 0, (regs[at + 9] & 8) != 0]
+        b.spot = (off & (0x100u32 << number)) == 0 && (set & 4) != 0
+        b.fades = (off & (0x01000000u32 << number)) == 0
+        b.fade_from = float24((regs[at + 10] & 0xfffff) << 4)
+        b.fade_by = float24((regs[at + 11] & 0xfffff) << 4)
+        b.number = number.to_u64()
+        l.bulbs[i] = b
+    }
+    l
+}
+
+/// Whether any of the tables matter.
+priv fn reads_tables(l: Lamp) -> bool {
+    if (l.shines && (l.tables & 0x73) != 0) || (l.edge != 0 && (l.tables & 8) != 0) { return true }
+    for i in 0..l.count { if l.bulbs[i].spot || l.bulbs[i].fades { return true } }
+    false
+}
+
+@inline
+priv fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
+
+/// The same way, one long.
+@inline
+priv fn unit3(a: [f32; 3]) -> [f32; 3] {
+    let size = dot3(a, a)
+    if !(size > 0.0) { return a }
+    let by = 1.0 / std.f32.sqrt(size)
+    [a[0] * by, a[1] * by, a[2] * by]
+}
+
+/// A value of a table and the way to the next: twelve bits, then a sign and
+/// eleven bits.
+@inline
+@overflow(wrap)
+priv fn table_value(table: [u32], which: u64, place: u32, rest: f32) -> f32 {
+    let word = table[which * 256 + (place & 255).to_u64()]
+    let more = ((word >> 12) & 0x7ff).to_f32() / 2048.0
+    (word & 0xfff).to_f32() / 4096.0 + (if (word & 0x800000) != 0 { -more } else { more }) * rest
+}
+
+/// What table `which` says about one of the angles.
+@overflow(wrap)
+priv fn shaped(l: Lamp, table: [u32], which: u64, from: u32, angles: [f32; 6], both_sides: bool) -> f32 {
+    let at = from * 4
+    let kind = ((l.inputs >> at) & 7).to_u64()
+    let x = if kind < 6 { angles[kind] } else { 0.0 }
+    let value: f32 = 0.0
+    if ((l.signed >> at) & 2) == 0 {
+        // Angles beside the light count from the other side, or as none.
+        let size = pick_less((if both_sides { std.f32.abs(x) } else { pick_more(x, 0.0) }) * 256.0, 256.0)
+        let place = std.num.min(size.to_u32(), 255u32)
+        value = table_value(table, which, place, size - place.to_f32())
+    } else {
+        let size = pick_less(pick_more(x * 128.0, -128.0), 128.0)
+        let place = pick_less(std.f32.floor(size), 127.0)
+        value = table_value(table, which, place.to_i32().cast_unsigned(), size - place)
+    }
+    value * match (l.scales >> at) & 7 { 0 => 1.0, 1 => 2.0, 2 => 4.0, 3 => 8.0, 6 => 0.25, 7 => 0.5, _ => 0.0 }
+}
+
+/// The two colours that light gives a dot: spread evenly, and the highlights.
+/// `turn` and `view` need not be one long. `bump` is a dot of a texture.
+@overflow(wrap)
+priv fn lit_dot(l: Lamp, table: [u32], turn: [f32; 4], view: [f32; 3], bump: u32) -> [u32; 2] {
+    let x = turn[0]
+    let y = turn[1]
+    let z = turn[2]
+    let w = turn[3]
+    let size = x * x + y * y + z * z + w * w
+    let by: f32 = if size > 0.0 { 1.0 / size } else { 0.0 }
+    let face: [f32; 3] = [2.0 * (x * z + y * w) * by, 2.0 * (y * z - x * w) * by, (w * w + z * z - x * x - y * y) * by]
+    let along: [f32; 3] = [(x * x + w * w - y * y - z * z) * by, 2.0 * (x * y + z * w) * by, 2.0 * (x * z - y * w) * by]
+    if l.bump == 1 || l.bump == 2 {
+        let beside: [f32; 3] = [2.0 * (x * y - z * w) * by, (w * w + y * y - x * x - z * z) * by, 2.0 * (y * z + x * w) * by]
+        let bx = (bump >> 24).to_f32() / 127.5 - 1.0
+        let by_y = ((bump >> 16) & 255).to_f32() / 127.5 - 1.0
+        let bz = if l.bump_deep { ((bump >> 8) & 255).to_f32() / 127.5 - 1.0 } else { std.f32.sqrt(pick_more(1.0 - bx * bx - by_y * by_y, 0.0)) }
+        let way: [f32; 3] = [0.0; 3]
+        for i in 0..3 { way[i] = along[i] * bx + beside[i] * by_y + face[i] * bz }
+        if l.bump == 1 { face = way } else { along = way }
+    }
+    let eye = unit3(view)
+    let spread = l.around
+    let bright: [f32; 3] = [0.0; 3]
+    let clear: [f32; 2] = [1.0; 2]
+    for i in 0..l.count {
+        let b = l.bulbs[i]
+        let to = b.place
+        if !b.far { for j in 0..3 { to[j] += view[j] } }
+        let away = to
+        to = unit3(to)
+        let facing = dot3(to, face)
+        let share = if b.both_sides { std.f32.abs(facing) } else { pick_more(facing, 0.0) }
+        let part: f32 = 1.0
+        let angles: [f32; 6] = [0.0, 0.0, 0.0, facing, dot3(to, b.aim), 0.0]
+        if b.fades {
+            let far = pick_less(pick_more(std.f32.sqrt(dot3(away, away)) * b.fade_by + b.fade_from, 0.0), 1.0) * 256.0
+            let place = std.num.min(far.to_u32(), 255u32)
+            part = table_value(table, 16 + b.number, place, far - place.to_f32())
+        }
+        let ends = l.edge != 0 && i + 1 == l.count && (l.tables & 8) != 0
+        if b.spot || l.shines || ends {
+            let half: [f32; 3] = [to[0] + eye[0], to[1] + eye[1], to[2] + eye[2]]
+            let long = dot3(half, half)
+            half = unit3(half)
+            angles[0] = dot3(face, half)
+            angles[1] = dot3(eye, half)
+            angles[2] = dot3(face, eye)
+            angles[5] = dot3(along, half) - dot3(along, face) * angles[0]
+            if b.spot { part = part * shaped(l, table, 8 + b.number, 2, angles, b.both_sides) }
+            if l.shines && (share > 0.0 || !l.cuts) {
+                let first = if (l.tables & 1) != 0 { shaped(l, table, 0, 0, angles, b.both_sides) } else { 1.0 }
+                let second = if (l.tables & 2) != 0 { shaped(l, table, 1, 1, angles, b.both_sides) } else { 1.0 }
+                if b.narrow[0] || b.narrow[1] {
+                    let narrow = if long > 0.0 { pick_less(share / long, 1.0) } else { 0.0 }
+                    if b.narrow[0] { first = first * narrow }
+                    if b.narrow[1] { second = second * narrow }
+                }
+                // Red, green and blue of the second. Without its own table a part uses red's.
+                let red = if (l.tables & 64) != 0 { shaped(l, table, 6, 6, angles, b.both_sides) } else { 1.0 }
+                let mirror: [f32; 3] = [red, red, red]
+                if (l.tables & 32) != 0 { mirror[1] = shaped(l, table, 5, 5, angles, b.both_sides) }
+                if (l.tables & 16) != 0 { mirror[2] = shaped(l, table, 4, 4, angles, b.both_sides) }
+                for j in 0..3 { bright[j] += (b.shine[j] * first + b.shine_two[j] * second * mirror[j]) * part }
+            }
+            if ends {
+                let value = shaped(l, table, 3, 3, angles, b.both_sides)
+                if (l.edge & 1) != 0 { clear[0] = value }
+                if (l.edge & 2) != 0 { clear[1] = value }
+            }
+        }
+        for j in 0..3 { spread[j] += (b.plain[j] * share + b.around[j]) * part }
+    }
+    [(to_byte(spread[0]) << 24) | (to_byte(spread[1]) << 16) | (to_byte(spread[2]) << 8) | to_byte(clear[0]),
+        (to_byte(bright[0]) << 24) | (to_byte(bright[1]) << 16) | (to_byte(bright[2]) << 8) | to_byte(clear[1])]
+}
