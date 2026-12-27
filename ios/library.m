@@ -2,6 +2,8 @@
 // Files app shows, together with their saves.
 #import "host.h"
 #import "gamepad.h"
+#include "../native/valley.h"
+#import <QuartzCore/QuartzCore.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 @interface Library () <UIDocumentPickerDelegate>
@@ -11,6 +13,9 @@
     NSArray<NSArray<NSString *> *> *sections;
     NSArray<NSString *> *titles;
     UIImageView *banner;
+    NSTimer *breeze;
+    CGContextRef canvas;
+    Valley *landscape;
 }
 
 + (NSString *)folder {
@@ -73,6 +78,45 @@ static BOOL isCartridge(NSString *name) {
         menu:[self settings]];
     settings.accessibilityLabel = @"Settings";
     self.navigationItem.rightBarButtonItems = @[pick, settings];
+}
+
+- (void)drawBanner {
+    if (!banner.window || banner.frame.size.height < self.tableView.contentOffset.y) return;
+    unsigned tick = (unsigned)fmod(CACurrentMediaTime() * 1000 / valleyFrameMS, valleyFrames);
+    valleyFrame(CGBitmapContextGetData(canvas), *landscape, tick);
+    CGImageRef image = CGBitmapContextCreateImage(canvas);
+    banner.image = [UIImage imageWithCGImage:image];
+    CGImageRelease(image);
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    UIImage *still = [UIImage imageNamed:@"valley.bmp"];
+    banner.image = still;
+    if (UIAccessibilityIsReduceMotionEnabled() || CGImageGetWidth(still.CGImage) != valleyWidth ||
+        CGImageGetHeight(still.CGImage) != valleyHeight) return;
+    CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
+    canvas = CGBitmapContextCreate(NULL, valleyWidth, valleyHeight, 8, valleyWidth * 4, rgb,
+        kCGBitmapByteOrder32Little | (CGBitmapInfo)kCGImageAlphaPremultipliedFirst);
+    CGColorSpaceRelease(rgb);
+    if (!canvas) return;
+    landscape = malloc(sizeof(Valley));
+    if (!landscape) return;
+    CGContextDrawImage(canvas, CGRectMake(0, 0, valleyWidth, valleyHeight), still.CGImage);
+    memcpy(landscape, CGBitmapContextGetData(canvas), sizeof(Valley));
+    __weak Library *weak = self;
+    breeze = [NSTimer scheduledTimerWithTimeInterval:valleyFrameMS / 1000.0 repeats:YES
+        block:^(NSTimer *_) { [weak drawBanner]; }];
+}
+
+- (void)viewDidDisappear:(BOOL)animated {
+    [super viewDidDisappear:animated];
+    [breeze invalidate];
+    breeze = nil;
+    if (canvas) CGContextRelease(canvas);
+    canvas = NULL;
+    free(landscape);
+    landscape = NULL;
 }
 
 - (void)viewDidLayoutSubviews {

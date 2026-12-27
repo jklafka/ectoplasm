@@ -168,6 +168,8 @@ void menu_open(bool (*shape)(void), const char *folder, void (*play)(const char 
     add(devices, @"Forget Paired Devices", @"", menuForget);
 }
 
+bool menu_reduce_motion(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion; }
+
 void menu_game(const char *path) { cartridge = @(path); }
 
 MenuCommand menu_take(void) {

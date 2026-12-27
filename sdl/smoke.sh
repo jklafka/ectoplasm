@@ -7,6 +7,8 @@ out=$1
 mkdir -p "$out"
 clang native/controller_test.c -o target/controller-test
 target/controller-test
+clang native/valley_test.c -lSDL3 -lm -o target/valley-test
+target/valley-test
 # A new, empty home, so that no real games or settings are used.
 HOME=$(mktemp -d)
 export HOME

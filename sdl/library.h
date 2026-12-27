@@ -1,5 +1,6 @@
 // Modal library and controller settings, drawn in the player's SDL window.
 #include "../native/controller.h"
+#include "../native/valley.h"
 
 static int activeSystem = Advance;
 static Layout layout;
@@ -50,6 +51,19 @@ static void ink(unsigned rgb) {
 }
 
 static SDL_Texture *banner;
+static SDL_Surface *landscape;
+static Valley *animation;
+static Uint64 bannerTick;
+
+static void drawBanner(void) {
+    Uint64 tick = SDL_GetTicks() / valleyFrameMS;
+    if (animation && tick != bannerTick) {
+        bannerTick = tick;
+        valleyFrame(*animation, landscape->pixels, tick % valleyFrames);
+        SDL_UpdateTexture(banner, NULL, animation, valleyWidth * 4);
+    }
+    SDL_RenderTexture(renderer, banner, NULL, &(SDL_FRect){0, 0, 480, 160});
+}
 
 static void beginMenu(void) {
     SDL_SetRenderLogicalPresentation(renderer, 480, 366, SDL_LOGICAL_PRESENTATION_LETTERBOX);
@@ -64,13 +78,32 @@ static void beginMenu(void) {
         SDL_free(path);
     }
     if (image) {
-        banner = SDL_CreateTextureFromSurface(renderer, image);
+        bool animate = image->w == valleyWidth && image->h == valleyHeight;
+#ifdef __APPLE__
+        if (menu_reduce_motion()) animate = false;
+#endif
+        if (animate) landscape = SDL_ConvertSurface(image, SDL_PIXELFORMAT_ARGB8888);
+        if (landscape && landscape->pitch == valleyWidth * 4) animation = SDL_malloc(sizeof(Valley));
+        if (animation) {
+            bannerTick = SDL_MAX_UINT64;
+            banner = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
+                                       valleyWidth, valleyHeight);
+        }
+        if (!banner) {
+            SDL_free(animation);
+            animation = NULL;
+            banner = SDL_CreateTextureFromSurface(renderer, image);
+        }
         SDL_DestroySurface(image);
         SDL_SetTextureScaleMode(banner, SDL_SCALEMODE_NEAREST);
     }
 }
 
 static void endMenu(void) {
+    SDL_free(animation);
+    animation = NULL;
+    SDL_DestroySurface(landscape);
+    landscape = NULL;
     SDL_DestroyTexture(banner);
     banner = NULL;
     SDL_SetRenderLogicalPresentation(renderer, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED);
@@ -88,7 +121,7 @@ static int pickRow(const char *title, const char *const *rows, int count, int se
         ink(0x15122b);
         SDL_RenderClear(renderer);
         ink(0xffffff);
-        if (banner) SDL_RenderTexture(renderer, banner, NULL, &(SDL_FRect){0, 0, 480, 160});
+        if (banner) drawBanner();
         else SDL_RenderDebugText(renderer, 200, 76, "Ectoplasm");
         ink(0x74ece4);
         SDL_RenderDebugTextFormat(renderer, 18, 170, "%.43s", title);
@@ -104,7 +137,7 @@ static int pickRow(const char *title, const char *const *rows, int count, int se
         SDL_RenderDebugText(renderer, 18, 347, "Up / Down    Enter: Select    O: Import     Esc: Back");
         SDL_RenderPresent(renderer);
         SDL_Event e;
-        if (!SDL_WaitEventTimeout(&e, 200)) continue;
+        if (!SDL_WaitEventTimeout(&e, animation ? valleyFrameMS : 200)) continue;
         SDL_Keycode key = 0;
         if (e.type == SDL_EVENT_KEY_DOWN) {
             key = e.key.key;

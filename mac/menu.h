@@ -12,5 +12,6 @@ typedef enum {
 // lists the cartridges in `folder` and hands the chosen path to `play`. An
 // empty path is the built-in game.
 void menu_open(bool (*shape)(void), const char *folder, void (*play)(const char *path));
+bool menu_reduce_motion(void);
 void menu_game(const char *path); // The cartridge being played, whose save states are listed. Empty for none.
 MenuCommand menu_take(void); // The command chosen since the last call.
