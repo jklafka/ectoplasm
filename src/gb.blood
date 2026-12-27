@@ -419,6 +419,11 @@ priv fn gb_block(mut b: GbBus) {
     }
     b.block_from = (b.block_from + 16) & 0xffff
     b.block_to = (b.block_to + 16) & 0x1fff
+    // The address registers move along, so that a game can go on by asking for more.
+    b.io[0x51] = (b.block_from >> 8).to_u8()
+    b.io[0x52] = (b.block_from & 255).to_u8()
+    b.io[0x53] = (b.block_to >> 8).to_u8()
+    b.io[0x54] = (b.block_to & 255).to_u8()
     // The processor waits for the copy, which does not speed up.
     b.held += if b.fast { 16 } else { 8 }
     let left = gb_reg(b, 0x55) & 127

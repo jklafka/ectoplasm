@@ -73,6 +73,20 @@ test "Game Boy states resume identically" {
     assert a == b
 }
 
+test "a Color copy goes on where the last one stopped" {
+    let b = gb_boot(gb_cart(3, true)).bus
+    for i in 0..64 { b.ram[i] = (i + 1).to_u8() }
+    let from: [u64; 4] = [0xc0, 0x05, 0x98, 0x0f]
+    for i in 0..4 { gb_io_write(mut b, 0x51 + i, from[i]) }
+    // Two blocks, then one more without new addresses. The low four bits do not count.
+    gb_io_write(mut b, 0x55, 1)
+    gb_io_write(mut b, 0x55, 0)
+    for i in 0..48 { assert b.vram[0x1800 + i].to_u64() == i + 1 }
+    assert b.vram[0x1830] == 0 && !b.block_dma
+    // The game can still read nothing back.
+    for i in 0x51..0x55 { assert gb_io_read(mut b, i) == 255 }
+}
+
 test "Game Boy boards select their banks" {
     let g = gb_boot(gb_cart(1, false))
     gb_poke(mut g.bus, 0x2000, 0)
