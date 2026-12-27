@@ -37,6 +37,9 @@ blood build ectoplasm.main -o target/ectoplasm
 cmp target/frame.ppm target/replay.ppm
 ```
 
+CI checks a pull request on Linux first. If that passes and a file that the Apple
+apps use changed, one Mac then checks both apps. Macs are scarce, so batch pushes.
+
 For interactive changes run `./target/ectoplasm --play` and serve with J.
 For compatibility fixes record the replay inputs, frame number and observed
 result. Distinguish booting, reaching gameplay and verified save restoration.
