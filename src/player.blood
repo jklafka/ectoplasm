@@ -1,11 +1,15 @@
 namespace ectoplasm
 
 priv extern service Window {
-    fn open(width: u64, height: u64, clocks: u64, rate: u64, television: u64) -> u64 = "gba_window_open"
+    fn open(width: u64, height: u64, clocks: u64, rate: u64, shape: u64) -> u64 = "gba_window_open"
     fn poll() -> u64 = "gba_window_poll"
     fn inputs(bank: u64) -> u64 = "gba_input_bank"
     fn controller(mut name: [u8]) -> u64 = "gba_input_controller"
     fn pointer() -> u64 = "gba_window_pointer"
+    fn two_screens() -> u64 = "gba_window_two_screens"
+    fn touch() -> u64 = "gba_window_touch"
+    fn stick() -> u64 = "gba_window_stick"
+    fn copy_file(from: [u8], to: [u8]) -> u64 = "gba_window_copy"
     fn chosen(mut path: [u8]) -> u64 = "gba_window_chosen"
     fn tell(text: [u8]) = "gba_window_tell"
     fn games(folder: [u8]) = "gba_window_games"
@@ -19,6 +23,10 @@ priv extern service Window {
     fn stop_audio() = "gba_window_stop_audio"
 }
 
+/// Shapes of a picture besides 0, the plain one: made for a television, and
+/// two screens of which the lower one can be touched.
+priv const TELEVISION: u64 = 1
+priv const TWO_SCREENS: u64 = 2
 /// The player ended because another cartridge was chosen from the menu.
 priv const OPEN_ANOTHER: u8 = 254
 /// The player ended to go on from another device's moment.
@@ -64,7 +72,7 @@ priv fn bar_actions(status: u64) -> u64 {
 
 priv fn player<C: Console>(cart: Vec<u8>, rom_path: str, config: str, history: u64, mut sync: Sync) -> u8 needs { Window, Nearby, std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
     let m = C.power_on(cart.clone())
-    if Window.open(C.width(), C.height(), m.frame_clocks(), m.clock_rate(), if C.television() { 1 } else { 0 }) == 0 { return 1 }
+    if Window.open(C.width(), C.height(), m.frame_clocks(), m.clock_rate(), if C.television() { TELEVISION } else { 0 }) == 0 { return 1 }
     defer Window.close()
     defer Window.stop_audio()
     let muted = false
@@ -225,7 +233,7 @@ priv fn chosen_path() -> str needs { Window } {
 
 /// An empty result means some console can play the cartridge.
 priv fn cart_problem(cart: Vec<u8>) -> str {
-    if is_ctr(cart.view_of()) { return "Nintendo 3DS cartridges cannot be played yet." }
+    if is_ctr(cart.view_of()) { return "Nintendo 3DS cartridges cannot be played on this device yet." }
     if cart.len() < 4 || cart.len() > 0x2000000 { return "Expected a 4-byte to 32 MiB ROM." }
     if is_nes(cart) { return nes_problem(cart) }
     if is_gb(cart) { return gb_problem(cart) }
@@ -237,8 +245,8 @@ priv fn cart_problem(cart: Vec<u8>) -> str {
 /// Cartridges chosen on the way are copied to the folder `games`, if it has a name.
 priv fn play_all(first: str, games: str, config: str, history: u64) -> u8 needs { Window, Nearby, std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
     let path = first.clone()
-    let cart = if path.is_empty() { paddle() } else { std.sys.Fs.read(path)? }
-    let problem = cart_problem(cart)
+    let cart = if path.is_empty() { paddle() } else { read_cart(path)? }
+    let problem = path_problem(path, cart)
     if !problem.is_empty() {
         std.sys.Stdio.eprintln(problem)
         return 2
@@ -247,7 +255,9 @@ priv fn play_all(first: str, games: str, config: str, history: u64) -> u8 needs 
     load_peers(mut sync)
     defer close_sync(mut sync)
     while true {
-        let code = if is_nes(cart) {
+        let code = if is_ctr(cart.view_of()) {
+            play_ctr(path, config)
+        } else if is_nes(cart) {
             player<Nes>(cart, path, config, history, mut sync)?
         } else if is_gb(cart) {
             player<Gb>(cart, path, config, history, mut sync)?
@@ -267,10 +277,10 @@ priv fn play_all(first: str, games: str, config: str, history: u64) -> u8 needs 
             cart = paddle()
             continue
         }
-        let data = std.sys.Fs.read(next) catch { std.sys.IoError { .. } => [] }
-        let reason = if data.is_empty() { "The file could not be read." } else { cart_problem(data) }
+        let data = read_cart(next) catch { std.sys.IoError { .. } => [] }
+        let reason = if data.is_empty() { "The file could not be read." } else { path_problem(next, data) }
         if reason.is_empty() {
-            path = own_copy(games, next, data)
+            path = if is_ctr(data.view_of()) { own_ctr_copy(games, next) } else { own_copy(games, next, data) }
             cart = data
         } else {
             Window.tell(std.bytes.of_str(reason).view_of())

@@ -48,6 +48,9 @@ priv struct System {
     priv woken: bool
     priv files: Vec<SaveFile>
     priv formatted: bool
+    /// The saves differ from the file on the computer since this picture.
+    priv changed: bool
+    priv changed_at: u64
     priv format: [u32; 4]
     priv archives: Vec<u32>
     priv shown: [Shown; 2]
@@ -63,7 +66,7 @@ priv struct System {
 
 priv fn new_system() -> System {
     System { notified: NEVER, resumed: NEVER, lock: NEVER, graphics: NEVER, ready: NEVER, sensors: [NEVER; 5], sound: NEVER, sound_ready: NEVER,
-        graphics_page: 0, button_page: 0, woken: false, files: [], formatted: false, format: [0; 4], archives: [],
+        graphics_page: 0, button_page: 0, woken: false, files: [], formatted: false, changed: false, changed_at: 0, format: [0; 4], archives: [],
         shown: [Shown { at: 0, stride: 720, format: 1 }; 2], keys: 0, stick: 0, touch: 0, updates: 0, later: [], sound_on: false, sound_at: FOREVER, pipe: [] }
 }
 
@@ -313,6 +316,11 @@ priv fn read_path(mut c: Ctr, kind: u32, size: u32, addr: u32) -> str {
     out
 }
 
+priv fn mark_changed(mut c: Ctr) {
+    c.system.changed = true
+    c.system.changed_at = c.frames
+}
+
 priv fn save_file(c: Ctr, path: str) -> u64 {
     for i in 0..c.system.files.len() { if c.system.files[i].path == path { return i } }
     NEVER
@@ -332,6 +340,7 @@ priv fn open_path(mut c: Ctr, archive: u32, path: str, flags: u32) -> u32 {
     if at == NEVER {
         if (flags & 4) == 0 { return 0 }
         c.system.files.push(SaveFile { path: path.clone(), data: [] })
+        mark_changed(mut c)
         at = c.system.files.len() - 1
     }
     thing.name = "save"
@@ -363,6 +372,7 @@ priv fn serve_files(mut c: Ctr, command: u32) {
             let path = read_path(mut c, request_word(mut c, 4), request_word(mut c, 5), request_word(mut c, 7))
             let at = save_file(c, path)
             if at != NEVER { c.system.files[at] = SaveFile { path: "", data: [] } }
+            mark_changed(mut c)
             done(mut c, command, if at == NEVER { NOT_FOUND } else { OK })
         },
         0x808 => {
@@ -370,6 +380,7 @@ priv fn serve_files(mut c: Ctr, command: u32) {
             let size = std.num.min(request_word(mut c, 7), 0x1000000u32).to_u64()
             note(mut c, "creates $path of $size bytes")
             if save_file(c, path) == NEVER { c.system.files.push(SaveFile { path: path, data: Vec.filled(size, 0u8) }) }
+            mark_changed(mut c)
             done(mut c, command, OK)
         },
         0x80c => {
@@ -386,6 +397,7 @@ priv fn serve_files(mut c: Ctr, command: u32) {
         0x80f | 0x84c => {
             c.system.formatted = true
             c.system.files.clear()
+            mark_changed(mut c)
             if command == 0x84c {
                 // Size, folders, files, and whether the console keeps two copies.
                 c.system.format = [request_word(mut c, 4) * 512, request_word(mut c, 5), request_word(mut c, 6), request_word(mut c, 9) & 255]
@@ -436,6 +448,7 @@ priv fn serve_file(mut c: Ctr, at: u64, command: u32) needs { std.sys.Fs } {
             }
             while c.system.files[start].data.len() < from + bytes.len() { c.system.files[start].data.push(0) }
             for i in 0..bytes.len() { c.system.files[start].data[from + i] = bytes[i] }
+            mark_changed(mut c)
             reply(mut c, command, OK, 1, [count])
         },
         0x804 => reply(mut c, command, OK, 2, [(size & 0xffffffff).to_u32(), (size >> 32).to_u32()]),
@@ -445,6 +458,7 @@ priv fn serve_file(mut c: Ctr, at: u64, command: u32) needs { std.sys.Fs } {
                 let data = Vec.filled(wanted, 0u8)
                 for i in 0..std.num.min(wanted, size) { data[i] = c.system.files[start].data[i] }
                 c.system.files[start].data = data
+                mark_changed(mut c)
             }
             done(mut c, command, OK)
         },

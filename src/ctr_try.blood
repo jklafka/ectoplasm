@@ -63,6 +63,8 @@ priv fn try_ctr(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } fails 
         }
     }
     std.sys.Stdio.write_out(std.bytes.of_str("P6\n400 480\n255\n").view_of())?
-    std.sys.Stdio.write_out(ctr_picture(mut c))?
+    let picture: Vec<u8> = []
+    ctr_picture(mut c, false, mut picture)
+    std.sys.Stdio.write_out(picture)?
     if c.stopped.is_empty() { 0 } else { 1 }
 }

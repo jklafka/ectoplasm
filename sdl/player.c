@@ -8,6 +8,7 @@
 #include <SDL3/SDL.h>
 #include "../native/bar.h"
 #ifdef __APPLE__
+#include <copyfile.h>
 #include "../mac/devices.h"
 #include "../mac/menu.h"
 #include "../mac/update.h"
@@ -38,6 +39,7 @@ static bool playing;
 static Uint64 deadline, frameTime;
 static int pictureWidth, pictureHeight;
 static bool narrowPixels; // The console was made for a television.
+static bool twoScreens; // One above the other, and the lower one feels touches.
 static bool television = true;
 static bool closing;
 static bool fresh; // The game has just been opened.
@@ -252,16 +254,33 @@ static void fillPads(void) {
     SDL_free(ids);
 }
 
-uint64_t gba_window_open(uint64_t width, uint64_t height, uint64_t clocks, uint64_t hertz, uint64_t tv) {
+// The largest zoom up to `most` that leaves the whole window on the screen.
+static float zoomFor(int width, int height, float most) {
+    SDL_DisplayID display = SDL_GetPrimaryDisplay();
+    float density = SDL_GetDisplayContentScale(display);
+#ifdef __APPLE__
+    const SDL_DisplayMode *mode = SDL_GetDesktopDisplayMode(display);
+    if (mode) density = mode->pixel_density;
+#endif
+    SDL_Rect room;
+    if (density <= 0 || !SDL_GetDisplayUsableBounds(display, &room)) return most;
+    float zoom = SDL_min((float)room.w / width, (room.h - 40.0f) / height); // The title bar needs some.
+    zoom = SDL_floorf(zoom * density) / density; // Dots stay whole.
+    return SDL_clamp(zoom, 1, most);
+}
+
+uint64_t gba_window_open(uint64_t width, uint64_t height, uint64_t clocks, uint64_t hertz, uint64_t shape) {
     if (!ready()) return 0;
     pictureWidth = (int)width;
     pictureHeight = (int)height;
     frameTime = (Uint64)((double)clocks / hertz * SDL_NS_PER_SECOND);
-    narrowPixels = tv;
+    narrowPixels = shape == 1;
+    twoScreens = shape == 2;
     closing = false;
     fresh = true;
-    int zoom = height > 200 ? 3 : 4;
-    window = SDL_CreateWindow("Ectoplasm", (int)SDL_ceilf(width * pixelWidth()) * zoom, (int)height * zoom,
+    int across = (int)SDL_ceilf(width * pixelWidth());
+    float zoom = zoomFor(across, (int)height, height > 300 ? 2 : height > 200 ? 3 : 4);
+    window = SDL_CreateWindow("Ectoplasm", (int)(across * zoom), (int)(height * zoom),
         SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
     if (window) renderer = SDL_CreateRenderer(window, NULL);
     if (renderer)
@@ -278,7 +297,7 @@ uint64_t gba_window_open(uint64_t width, uint64_t height, uint64_t clocks, uint6
     fillPads();
     SDL_RaiseWindow(window);
 #ifdef __APPLE__
-    menu_open(tv ? televisionShape : NULL, games, choose);
+    menu_open(narrowPixels ? televisionShape : NULL, games, choose);
 #endif
     deadline = SDL_GetTicksNS();
     return 1;
@@ -312,7 +331,7 @@ static void SDLCALL dialogDone(void *ctx, const char *const *files, int filter) 
 }
 
 static void openDialog(void) {
-    static const SDL_DialogFileFilter kinds[] = {{"Cartridges", "gba;gb;gbc;nes;sfc;smc"}, {"All files", "*"}};
+    static const SDL_DialogFileFilter kinds[] = {{"Cartridges", "gba;gb;gbc;nes;sfc;smc;3ds;cci;cxi"}, {"All files", "*"}};
     const char *folder = NULL; // Where the user last was.
 #ifndef __APPLE__
     // There is no menu with the games, so show their folder.
@@ -372,7 +391,40 @@ uint64_t gba_window_pointer(void) {
     return column | row << 8 | (uint64_t)held << 16 | 1 << 17;
 }
 
+// Bits 0-15 are X and 16-31 Y on the lower screen, or all zero.
+uint64_t gba_window_touch(void) {
+    static bool touching;
+    float x = 0, y = 0;
+    SDL_FPoint at;
+    SDL_MouseButtonFlags buttons = SDL_GetMouseState(&x, &y);
+    aim(x, y, &at);
+    at.x -= (pictureWidth - 320) / 2.0f;
+    at.y -= pictureHeight - 240;
+    bool inside = at.x >= 0 && at.x < 320 && at.y >= 0 && at.y < 240;
+    bool held = clicked || ((buttons & SDL_BUTTON_LMASK) && !bar_held());
+    // A touch begins on the lower screen and may then slide off it.
+    touching = held && (touching || (clicked && inside));
+    clicked = false;
+    if (!touching) return 0;
+    // The very corner would look like no touch.
+    uint64_t column = (uint64_t)SDL_clamp(at.x, 1, 319), row = (uint64_t)SDL_clamp(at.y, 0, 239);
+    return column | row << 16;
+}
+
+// The first gamepad's left stick, 16 bits each for X and Y, right and up positive.
+uint64_t gba_window_stick(void) {
+    if (!pads[0]) return 0;
+    int x = SDL_GetGamepadAxis(pads[0], SDL_GAMEPAD_AXIS_LEFTX), y = SDL_GetGamepadAxis(pads[0], SDL_GAMEPAD_AXIS_LEFTY);
+    return (uint64_t)(uint16_t)x | (uint64_t)(uint16_t)SDL_clamp(-y, -32767, 32767) << 16;
+}
+
+uint64_t gba_window_two_screens(void) { return 1; }
+
 static void followPointer(void) {
+    if (twoScreens) { // Games have touch buttons where the bar would be.
+        bar_hide();
+        return;
+    }
     float x = 0, y = 0;
     int width = 0, height = 0;
     SDL_GetMouseState(&x, &y);
@@ -449,10 +501,12 @@ static void readPad(int index) {
     for (size_t i = 0; i < SDL_arraysize(order); ++i) state[i] = SDL_GetGamepadButton(g, order[i]);
     state[6] = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > edge;
     state[7] = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > edge;
-    state[12] |= y < -edge;
-    state[13] |= y > edge;
-    state[14] |= x < -edge;
-    state[15] |= x > edge;
+    if (!twoScreens) { // Consoles without a stick.
+        state[12] |= y < -edge;
+        state[13] |= y > edge;
+        state[14] |= x < -edge;
+        state[15] |= x > edge;
+    }
     for (unsigned i = 0; i < SDL_arraysize(order); ++i)
         if (state[i]) set(current, pad + index * 16 + i);
 }
@@ -557,6 +611,27 @@ uint64_t gba_window_chosen(uint8_t *out, size_t capacity) {
     return length;
 }
 
+// Copy a cartridge that is too large to read whole. Zero when that fails.
+uint64_t gba_window_copy(const uint8_t *from, size_t fromLength, const uint8_t *to, size_t toLength) {
+    char *source = SDL_strndup((const char *)from, fromLength), *target = SDL_strndup((const char *)to, toLength);
+    char *part = NULL; // An interrupted copy must not look like a game.
+    bool done = false;
+    if (source && target && SDL_asprintf(&part, "%s.blood.part", target) > 0) {
+#ifdef __APPLE__
+        // Where the disk can, both files share their contents and take no more space.
+        done = copyfile(source, part, NULL, COPYFILE_CLONE) == 0;
+#else
+        done = SDL_CopyFile(source, part);
+#endif
+        done = done && SDL_RenamePath(part, target);
+        if (!done) SDL_RemovePath(part);
+    }
+    SDL_free(source);
+    SDL_free(target);
+    SDL_free(part);
+    return done;
+}
+
 void gba_window_games(const uint8_t *folder, size_t length) {
     SDL_free(games);
     games = SDL_strndup((const char *)folder, length);
@@ -655,8 +730,8 @@ fail:
 #include <stdio.h>
 
 // Built without SDL3. Replays and tests still work.
-uint64_t gba_window_open(uint64_t width, uint64_t height, uint64_t clocks, uint64_t hertz, uint64_t tv) {
-    (void)width, (void)height, (void)clocks, (void)hertz, (void)tv;
+uint64_t gba_window_open(uint64_t width, uint64_t height, uint64_t clocks, uint64_t hertz, uint64_t shape) {
+    (void)width, (void)height, (void)clocks, (void)hertz, (void)shape;
     fputs("This build has no player. "
 #ifdef __APPLE__
           "Run sh mac/sdl.sh and build again.\n",
@@ -668,6 +743,13 @@ uint64_t gba_window_open(uint64_t width, uint64_t height, uint64_t clocks, uint6
 }
 uint64_t gba_window_poll(void) { return 1; }
 uint64_t gba_window_pointer(void) { return 0; }
+uint64_t gba_window_two_screens(void) { return 0; }
+uint64_t gba_window_touch(void) { return 0; }
+uint64_t gba_window_stick(void) { return 0; }
+uint64_t gba_window_copy(const uint8_t *from, size_t fromLength, const uint8_t *to, size_t toLength) {
+    (void)from, (void)fromLength, (void)to, (void)toLength;
+    return 0;
+}
 uint64_t gba_input_bank(uint64_t bank) { (void)bank; return 0; }
 uint64_t gba_input_controller(uint8_t *out, size_t capacity) { (void)out, (void)capacity; return 0; }
 uint64_t gba_window_chosen(uint8_t *out, size_t capacity) { (void)out, (void)capacity; return 0; }

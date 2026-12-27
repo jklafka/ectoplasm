@@ -465,8 +465,11 @@ priv fn dot_color(value: u32, format: u32) -> u32 {
 /// Both screens, 400 by 480 dots, as red, green and blue bytes. The console
 /// holds its screens on their side: a line in memory goes up the screen.
 @overflow(wrap)
-priv fn ctr_picture(mut c: Ctr) -> Vec<u8> {
-    let out = Vec.filled(400 * 480 * 3, 0u8)
+priv fn ctr_picture(mut c: Ctr, alpha: bool, mut out: Vec<u8>) {
+    let step: u64 = if alpha { 4 } else { 3 }
+    if out.len() != 400 * 480 * step { out = Vec.filled(400 * 480 * step, 0u8) }
+    // What nothing is drawn on stays black.
+    if alpha { for i in 0..192000u64 { for j in 0..4 { out[i * 4 + j] = if j == 3 { 255 } else { 0 } } } }
     for screen in 0..2 {
         let view = c.system.shown[screen]
         let start = shown_place(view.at)
@@ -479,12 +482,11 @@ priv fn ctr_picture(mut c: Ctr) -> Vec<u8> {
                 let at = view.at + x.to_u32() * view.stride + y.to_u32() * size
                 let raw = read32(mut c.cpu.memory, at)
                 let color = dot_color(if size == 4 { raw } else if size == 3 { raw & 0xffffff } else { raw & 0xffff }, view.format)
-                let to = ((screen * 240 + 239 - y) * 400 + left + x) * 3
+                let to = ((screen * 240 + 239 - y) * 400 + left + x) * step
                 out[to] = (color >> 24).to_u8()
                 out[to + 1] = ((color >> 16) & 255).to_u8()
                 out[to + 2] = ((color >> 8) & 255).to_u8()
             }
         }
     }
-    out
 }
