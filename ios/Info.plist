@@ -64,7 +64,8 @@
             <key>UTTypeTagSpecification</key>
             <dict>
                 <key>public.filename-extension</key>
-                <array><string>gba</string><string>gb</string><string>gbc</string><string>nes</string><string>sfc</string><string>smc</string></array>
+                <array><string>gba</string><string>gb</string><string>gbc</string><string>nes</string><string>sfc</string><string>smc</string>
+                    <string>3ds</string><string>cci</string><string>cxi</string></array>
             </dict>
         </dict>
     </array>

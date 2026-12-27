@@ -35,15 +35,21 @@ priv fn inside(c: Ctr, corner: Corner, side: u64) -> f32 {
     }
 }
 
-priv fn triangle(mut c: Ctr, a: Corner, b: Corner, d: Corner) {
+priv fn triangle(mut c: Ctr, a: Corner, b: Corner, d: Corner) needs { std.tasks.Tasks } {
     c.gpu.triangles += 1
     let one = b
     let two = d
     // Directions are the same turned around. Take the nearer of the two.
     if a.v[4] * b.v[4] + a.v[5] * b.v[5] + a.v[6] * b.v[6] + a.v[7] * b.v[7] < 0.0 { for i in 4..8 { one.v[i] = -b.v[i] } }
     if a.v[4] * d.v[4] + a.v[5] * d.v[5] + a.v[6] * d.v[6] + a.v[7] * d.v[7] < 0.0 { for i in 4..8 { two.v[i] = -d.v[i] } }
-    let shape: Vec<Corner> = [a, one, two]
     let sides: u64 = if (c.gpu.regs[0x47] & 1) != 0 { 8 } else { 7 }
+    let cuts = false
+    for side in 0..sides { if !(inside(c, a, side) >= 0.0 && inside(c, one, side) >= 0.0 && inside(c, two, side) >= 0.0) { cuts = true } }
+    if !cuts {
+        fill_triangle(mut c, a, one, two)
+        return
+    }
+    let shape: Vec<Corner> = [a, one, two]
     for side in 0..sides {
         let whole = true
         for corner in shape { if !(inside(c, corner, side) >= 0.0) { whole = false } }
@@ -63,7 +69,36 @@ priv fn triangle(mut c: Ctr, a: Corner, b: Corner, d: Corner) {
     for i in 2..shape.len() { fill_triangle(mut c, shape[0], shape[i - 1], shape[i]) }
 }
 
-/// Which registers matter for every dot of a triangle, read once.
+/// One of the three places where a texture can be.
+@derive(Copy)
+priv struct Unit {
+    priv on: bool
+    /// Its unpacked dots among those that are kept.
+    priv kept: u64
+    priv wide: i64
+    priv high: i64
+    priv across: u32
+    priv down: u32
+    priv smooth: bool
+    priv border: u32
+}
+
+/// One of the six steps that mix a colour from its sources.
+@derive(Copy)
+priv struct Stage {
+    priv from: u32
+    priv parts: u32
+    priv kind: u32
+    priv clear_kind: u32
+    priv scale: u32
+    priv clear_scale: u32
+    priv fixed: u32
+    /// Whether later steps see this one's colour and opacity as the kept ones.
+    priv keeps_color: bool
+    priv keeps_clear: bool
+}
+
+/// What the registers say about every dot, worked out once after they change.
 @derive(Copy)
 priv struct Paint {
     priv color_at: u64
@@ -71,32 +106,168 @@ priv struct Paint {
     priv color_kind: u32
     priv color_size: u32
     priv depth_kind: u32
+    priv depth_size: u32
+    priv depth_test: u32
+    priv depth_kept: bool
     priv width: u32
     priv height: u32
-    priv used: [bool; 3]
-    priv coat: u32
-    priv stages: u64
+    priv half_x: f32
+    priv half_y: f32
+    priv left: f32
+    priv low: f32
+    priv scale: f32
+    priv offset: f32
+    priv mapped: bool
+    priv by_w: bool
+    priv flat: bool
+    priv hide: u32
+    /// The first and last column and line that can be touched.
+    priv edges: [i64; 4]
+    priv units: [Unit; 3]
+    /// The third texture uses the place of the second.
+    priv shared_place: bool
+    /// Bits for the sources that the steps read.
+    priv used: u32
+    priv stages: [Stage; 6]
+    priv count: u64
+    priv first: u32
     priv lit: bool
+    priv check: u32
+    priv check_limit: u32
+    priv stencil: bool
+    priv stencil_rules: u32
+    priv stencil_ops: u32
+    priv stencil_kept: bool
+    /// Which parts of a dot are written, as a mask.
+    priv mask: u32
     priv plain: bool
+    priv blends: bool
+    priv blend: u32
+    priv blend_fixed: u32
+    priv logic_kind: u32
+    priv foggy: bool
+    priv fog_turned: bool
+    priv fog_color: u32
+    /// Which of the kept fog tables.
+    priv fog: u64
 }
 
-priv fn paint_of(c: Ctr) -> Paint {
+priv const NO_UNIT: Unit = Unit { on: false, kept: 0, wide: 1, high: 1, across: 0, down: 0, smooth: false, border: 0 }
+priv const NO_STAGE: Stage = Stage { from: 0, parts: 0, kind: 0, clear_kind: 0, scale: 0, clear_scale: 0, fixed: 0, keeps_color: false, keeps_clear: false }
+
+priv fn no_paint() -> Paint {
+    Paint { color_at: 0, depth_at: 0, color_kind: 0, color_size: 4, depth_kind: 0, depth_size: 2, depth_test: 1, depth_kept: false, width: 0, height: 0,
+        half_x: 0.0, half_y: 0.0, left: 0.0, low: 0.0, scale: 0.0, offset: 0.0, mapped: false, by_w: false, flat: false, hide: 0, edges: [0; 4],
+        units: [NO_UNIT; 3], shared_place: false, used: 0, stages: [NO_STAGE; 6], count: 0, first: 0, lit: false, check: 1, check_limit: 0,
+        stencil: false, stencil_rules: 0, stencil_ops: 0, stencil_kept: false, mask: 0, plain: false, blends: false, blend: 0, blend_fixed: 0, logic_kind: 0,
+        foggy: false, fog_turned: false, fog_color: 0, fog: 0 }
+}
+
+/// How many operands a way of mixing reads.
+priv fn operands(kind: u32) -> u32 {
+    match kind {
+        0 => 1,
+        4 | 8 | 9 => 3,
+        _ => if kind > 9 { 1 } else { 2 },
+    }
+}
+
+priv fn paint_of(mut c: Ctr) -> Paint needs { std.tasks.Tasks } {
+    let p = no_paint()
     let kind = (c.gpu.regs[0x117] >> 16) & 7
     let size = c.gpu.regs[0x11e]
-    let units = c.gpu.regs[0x80]
+    p.color_at = picture_place(c.gpu.regs[0x11d] << 3)
+    p.depth_at = picture_place(c.gpu.regs[0x11c] << 3)
+    p.color_kind = match kind { 2 => 3, 3 => 2, _ => kind }
+    p.color_size = if kind == 0 { 4 } else if kind == 1 { 3 } else { 2 }
+    p.depth_kind = c.gpu.regs[0x116] & 3
+    p.depth_size = if p.depth_kind == 0 { 2 } else if p.depth_kind == 3 { 4 } else { 3 }
+    p.width = size & 0x7ff
+    p.height = ((size >> 12) & 0x3ff) + 1
+    p.half_x = float24(c.gpu.regs[0x41])
+    p.half_y = float24(c.gpu.regs[0x43])
+    p.left = signed10(c.gpu.regs[0x68]).to_f32()
+    p.low = signed10(c.gpu.regs[0x68] >> 16).to_f32()
+    p.scale = float24(c.gpu.regs[0x4d])
+    p.offset = float24(c.gpu.regs[0x4e])
+    p.mapped = (c.gpu.regs[0x4c] & 1) != 0
+    p.by_w = (c.gpu.regs[0x6d] & 1) == 0
+    p.flat = (c.gpu.regs[0x58] & 1) != 0
+    p.hide = c.gpu.regs[0x40] & 3
+    p.edges = [0, 0, (p.width & 0x7f8).to_i64() - 1, p.height.to_i64() - 1]
+    if (c.gpu.regs[0x65] & 3) == 3 {
+        for i in 0..2 {
+            p.edges[i] = ((c.gpu.regs[0x66] >> (i.to_u32() * 16)) & 0x3ff).to_i64()
+            p.edges[i + 2] = std.num.min(p.edges[i + 2], ((c.gpu.regs[0x67] >> (i.to_u32() * 16)) & 0x3ff).to_i64())
+        }
+    }
     // A stage that only passes on what it got does nothing.
-    let stages: u64 = 0
+    let updates = c.gpu.regs[0xe0]
     for i in 0..6 {
         let at = stage_at(i)
-        let same = (c.gpu.regs[at] & 0x000f000f) == 0x000f000f && (c.gpu.regs[at + 1] & 0x700f) == 0 && (c.gpu.regs[at + 2] & 0x000f000f) == 0 && (c.gpu.regs[at + 4] & 0x00030003) == 0
-        if !same { stages = i + 1 }
+        let from = c.gpu.regs[at]
+        let parts = c.gpu.regs[at + 1]
+        let how = c.gpu.regs[at + 2]
+        let scale = c.gpu.regs[at + 4]
+        let same = (from & 0x000f000f) == 0x000f000f && (parts & 0x700f) == 0 && (how & 0x000f000f) == 0 && (scale & 0x00030003) == 0
+        if !same { p.count = i + 1 }
+        p.stages[i] = Stage { from: from, parts: parts, kind: how & 15, clear_kind: (how >> 16) & 15, scale: scale & 3, clear_scale: (scale >> 16) & 3,
+            fixed: turned(c.gpu.regs[at + 3]), keeps_color: i < 4 && (updates & (0x100u32 << i.to_u32())) != 0, keeps_clear: i < 4 && (updates & (0x1000u32 << i.to_u32())) != 0 }
     }
-    let blend = c.gpu.regs[0x101]
-    Paint { color_at: picture_place(c.gpu.regs[0x11d] << 3), depth_at: picture_place(c.gpu.regs[0x11c] << 3),
-        color_kind: match kind { 2 => 3, 3 => 2, _ => kind }, color_size: if kind == 0 { 4 } else if kind == 1 { 3 } else { 2 }, depth_kind: c.gpu.regs[0x116] & 3,
-        width: size & 0x7ff, height: ((size >> 12) & 0x3ff) + 1, used: [(units & 1) != 0, (units & 2) != 0, (units & 4) != 0],
-        coat: if (units & 0x2000) != 0 { 1 } else { 2 }, stages: stages, lit: (c.gpu.regs[0x8f] & 1) != 0,
-        plain: (c.gpu.regs[0x100] & 0x100) != 0 && blend == 0x01010000 }
+    if p.count == 0 { p.used = 1 }
+    for i in 0..p.count {
+        let stage = p.stages[i]
+        let used: u32 = 0
+        for j in 0..operands(stage.kind) { used = used | (1u32 << ((stage.from >> (j * 4)) & 15)) }
+        for j in 0..operands(stage.clear_kind) { used = used | (1u32 << ((stage.from >> (16 + j * 4)) & 15)) }
+        // What the first step finds in place of the step before it.
+        if i == 0 && (used >> 15) != 0 { used = used | (1u32 << ((stage.from >> 8) & 15)) }
+        p.used = p.used | used
+    }
+    p.lit = (c.gpu.regs[0x8f] & 1) != 0
+    p.first = turned(c.gpu.regs[0xfd])
+    let on = c.gpu.regs[0x80]
+    p.shared_place = (on & 0x2000) != 0
+    if (on & 1) != 0 && (p.used & 8) != 0 { p.units[0] = unit_of(mut c, 0x81, c.gpu.regs[0x8e]) }
+    if (on & 2) != 0 && (p.used & 16) != 0 { p.units[1] = unit_of(mut c, 0x91, c.gpu.regs[0x96]) }
+    if (on & 4) != 0 && (p.used & 32) != 0 { p.units[2] = unit_of(mut c, 0x99, c.gpu.regs[0x9e]) }
+    let rules = c.gpu.regs[0x107]
+    let deep = p.depth_at != 0
+    let writes = c.gpu.regs[0x115]
+    p.depth_test = if deep && (rules & 1) != 0 { (rules >> 4) & 7 } else { 1 }
+    p.depth_kept = deep && (rules & 0x1000) != 0 && (writes & 2) != 0
+    p.stencil_rules = c.gpu.regs[0x105]
+    p.stencil_ops = c.gpu.regs[0x106]
+    p.stencil = (p.stencil_rules & 1) != 0 && p.depth_kind == 3 && deep
+    p.stencil_kept = (writes & 1) != 0
+    let check = c.gpu.regs[0x104]
+    p.check = if (check & 1) != 0 { (check >> 4) & 7 } else { 1 }
+    p.check_limit = (check >> 8) & 255
+    let channels = if (c.gpu.regs[0x113] & 15) == 0 { 0 } else { (rules >> 8) & 15 }
+    p.mask = (if (channels & 1) != 0 { 0xff000000u32 } else { 0 }) | (if (channels & 2) != 0 { 0xff0000u32 } else { 0 })
+        | (if (channels & 4) != 0 { 0xff00u32 } else { 0 }) | (if (channels & 8) != 0 { 255u32 } else { 0 })
+    p.blends = (c.gpu.regs[0x100] & 0x100) != 0
+    p.blend = c.gpu.regs[0x101]
+    p.blend_fixed = turned(c.gpu.regs[0x103])
+    p.logic_kind = c.gpu.regs[0x102] & 15
+    p.plain = p.blends && p.blend == 0x01010000 && channels == 15
+    p.foggy = (updates & 7) == 5
+    p.fog_turned = (updates & 0x10000) != 0
+    p.fog_color = turned(c.gpu.regs[0xe1])
+    if c.gpu.fogs.is_empty() || (p.foggy && c.gpu.fogs[c.gpu.fogs.len() - 1] != c.gpu.fog) { c.gpu.fogs.push(c.gpu.fog.clone()) }
+    p.fog = c.gpu.fogs.len() - 1
+    p
+}
+
+priv fn unit_of(mut c: Ctr, unit: u64, format: u32) -> Unit needs { std.tasks.Tasks } {
+    let size = c.gpu.regs[unit + 1]
+    let high = size & 0x7ff
+    let wide = (size >> 16) & 0x7ff
+    let how = c.gpu.regs[unit + 2]
+    let base = picture_place(c.gpu.regs[unit + 4] << 3)
+    if base == 0 || wide == 0 || high == 0 { return NO_UNIT }
+    let kept = texture(mut c, base, wide, high, format & 15)
+    Unit { on: true, kept: kept, wide: wide.to_i64(), high: high.to_i64(), across: (how >> 12) & 7, down: (how >> 8) & 7, smooth: (how & 2) != 0, border: turned(c.gpu.regs[unit]) }
 }
 
 @inline
@@ -111,45 +282,186 @@ priv struct Slope {
     priv y: f32
 }
 
+@inline(always)
+priv fn along(s: Slope, x: f32, y: f32) -> f32 { s.base + s.x * x + s.y * y }
+
+/// Where the dots of a tile of 8 by 8 are, by column and by line.
+priv const BY_COLUMN: [u32; 8] = [0, 1, 4, 5, 16, 17, 20, 21]
+priv const BY_LINE: [u32; 8] = [0, 2, 8, 10, 32, 34, 40, 42]
+
+/// A triangle that waits to be drawn, ready to be started at any line.
+@derive(Copy)
+priv struct Shape {
+    priv paint: u64
+    priv min_x: i64
+    priv last: i64
+    priv min_y: i64
+    priv max_y: i64
+    /// The three edges: at the start, and what a column and a line add.
+    priv start: [i64; 3]
+    priv step_x: [i64; 3]
+    priv step_y: [i64; 3]
+    priv far: Slope
+    priv deep: Slope
+    /// The colour and the three places in textures, only where they matter.
+    priv slopes: [Slope; 10]
+}
+
+/// Lines of the picture that one processor core draws on its own copy.
+priv struct Band {
+    /// The first line from the top and how many, in whole tiles.
+    priv first: u32
+    priv lines: u32
+    priv color: Vec<u32>
+    priv depth: Vec<u32>
+    priv dots: u64
+}
+
+/// Below this many dots, handing them out costs more than it saves.
+priv const FEW_DOTS: i64 = 4000
+priv const BANDS: u32 = 16
+
+/// The words that one line of tiles takes.
+@inline
 @overflow(wrap)
-priv fn fill_triangle(mut c: Ctr, a: Corner, b: Corner, d: Corner) {
-    let p = paint_of(c)
-    if p.color_at == 0 { return }
-    let half_x = float24(c.gpu.regs[0x41])
-    let half_y = float24(c.gpu.regs[0x43])
-    let left = signed10(c.gpu.regs[0x68]).to_f32()
-    let low = signed10(c.gpu.regs[0x68] >> 16).to_f32()
-    let corners: [Corner; 3] = [a, b, d]
+priv fn tile_words(p: Paint, size: u32) -> u64 { (p.width * 2 * size).to_u64() }
+
+priv fn fill_triangle(mut c: Ctr, a: Corner, b: Corner, d: Corner) needs { std.tasks.Tasks } {
+    if c.gpu.stale {
+        let p = paint_of(mut c)
+        if !c.gpu.waiting.is_empty() && !same_target(p, c.gpu.paints[0]) {
+            flush(mut c)
+            // The fog tables went with the triangles.
+            p.fog = 0
+            c.gpu.fogs.push(c.gpu.fog.clone())
+        }
+        c.gpu.paint = p
+        c.gpu.stale = false
+        c.gpu.queued = false
+        note_target(mut c)
+    }
+    let p = c.gpu.paint
+    if p.color_at == 0 || (p.width & 7) != 0 { return }
+    let end = SPARE_FIRST * 1024
+    let tiles = ((p.height + 7) / 8).to_u64()
+    if p.color_at + tiles * tile_words(p, p.color_size) > end || p.depth_at + tiles * tile_words(p, p.depth_size) > end { return }
+    let .Some(shape) = shape_of(p, a, b, d) else { return }
+    if !c.gpu.queued {
+        c.gpu.paints.push(p)
+        c.gpu.queued = true
+    }
+    shape.paint = c.gpu.paints.len() - 1
+    c.gpu.waiting.push(shape)
+}
+
+priv fn same_target(a: Paint, b: Paint) -> bool {
+    a.color_at == b.color_at && a.depth_at == b.depth_at && a.width == b.width && a.height == b.height && a.color_size == b.color_size && a.depth_size == b.depth_size
+}
+
+/// Draw the triangles that wait. All of them go to the same picture.
+@overflow(wrap)
+priv fn flush(mut c: Ctr) needs { std.tasks.Tasks } {
+    if c.gpu.waiting.is_empty() { return }
+    if c.gpu.hollow {
+        drop_shapes(mut c.gpu)
+        return
+    }
+    let p = c.gpu.paints[0]
+    let low = c.gpu.waiting[0].min_y
+    let high = c.gpu.waiting[0].max_y
+    let area: i64 = 0
+    for i in 0..c.gpu.waiting.len() {
+        low = std.num.min(low, c.gpu.waiting[i].min_y)
+        high = std.num.max(high, c.gpu.waiting[i].max_y)
+        area += (c.gpu.waiting[i].last + 1) * (c.gpu.waiting[i].max_y - c.gpu.waiting[i].min_y + 1) / 2
+    }
+    let first = (p.height - 1 - high.to_u32()) / 8
+    let tiles = (p.height - 1 - low.to_u32()) / 8 - first + 1
+    let each = if area < FEW_DOTS { tiles } else { (tiles + BANDS - 1) / BANDS }
+    let count = (tiles + each - 1) / each
+    let bands = std.mem.replace(mut c.gpu.bands, [])
+    while bands.len() < count.to_u64() { bands.push(Band { first: 0, lines: 0, color: [], depth: [], dots: 0 }) }
+    bands.truncate(count.to_u64())
+    for i in 0..count {
+        bands[i.to_u64()].first = (first + i * each) * 8
+        bands[i.to_u64()].lines = std.num.min(each, tiles - i * each) * 8
+    }
+    let words = c.cpu.memory.words.view_of()
+    let g = c.gpu
+    let shapes = g.waiting
+    let paints = g.paints
+    let fogs = g.fogs
+    let kept = g.kept
+    std.tasks.par_for_chunks_mut(mut bands, 1, |_i, mut part| fill_band(mut part[0], words, shapes, paints, fogs, kept))
+    for i in 0..count.to_u64() {
+        let row = (bands[i].first / 8).to_u64()
+        let color_at = p.color_at + row * tile_words(p, p.color_size)
+        let depth_at = p.depth_at + row * tile_words(p, p.depth_size)
+        put_words(mut c.cpu.memory.words[color_at..color_at + bands[i].color.len()], bands[i].color)
+        if p.depth_at != 0 { put_words(mut c.cpu.memory.words[depth_at..depth_at + bands[i].depth.len()], bands[i].depth) }
+        c.gpu.dots += bands[i].dots
+    }
+    c.gpu.bands = bands
+    drop_shapes(mut c.gpu)
+}
+
+/// Forget the triangles that waited.
+priv fn drop_shapes(mut g: Pica) {
+    g.waiting.clear()
+    g.paints.clear()
+    g.fogs.clear()
+    g.queued = false
+    g.stale = true
+}
+
+priv fn put_words(mut to: [u32], from: [u32]) { for i in 0..std.num.min(to.len(), from.len()) { to[i] = from[i] } }
+
+priv fn get_words(from: [u32], at: u64, count: u64, mut to: Vec<u32>) {
+    if to.len() != count { to = Vec.filled(count, 0u32) }
+    let source = from[at..at + count]
+    for i in 0..count { to[i] = source[i] }
+}
+
+priv fn fill_band(mut band: Band, words: [u32], shapes: Vec<Shape>, paints: Vec<Paint>, fogs: Vec<Vec<u32>>, kept: Vec<Texture>) {
+    let p = paints[0]
+    let row = (band.first / 8).to_u64()
+    let rows = (band.lines / 8).to_u64()
+    get_words(words, p.color_at + row * tile_words(p, p.color_size), rows * tile_words(p, p.color_size), mut band.color)
+    if p.depth_at != 0 { get_words(words, p.depth_at + row * tile_words(p, p.depth_size), rows * tile_words(p, p.depth_size), mut band.depth) }
+    let high = (p.height - 1).to_i64() - band.first.to_i64()
+    let low = high - band.lines.to_i64() + 1
+    band.dots = 0
+    for i in 0..shapes.len() {
+        if shapes[i].min_y > high || shapes[i].max_y < low { continue }
+        let how = shapes[i].paint
+        band.dots += fill_shape(mut band.color, mut band.depth, band.first, shapes[i], paints[how], fogs[paints[how].fog],
+            kept[paints[how].units[0].kept].dots, kept[paints[how].units[1].kept].dots, kept[paints[how].units[2].kept].dots,
+            std.num.max(low, shapes[i].min_y), std.num.min(high, shapes[i].max_y))
+    }
+}
+
+@overflow(wrap)
+priv fn shape_of(p: Paint, a: Corner, b: Corner, d: Corner) -> Option<Shape> {
     let x: [f32; 3] = [0.0; 3]
     let y: [f32; 3] = [0.0; 3]
     let z: [f32; 3] = [0.0; 3]
-    let over: [f32; 3] = [0.0; 3]
-    let scale = float24(c.gpu.regs[0x4d])
-    let offset = float24(c.gpu.regs[0x4e])
-    let mapped = (c.gpu.regs[0x4c] & 1) != 0
-    let by_w = (c.gpu.regs[0x6d] & 1) == 0
+    let over: [f32; 3] = [1.0 / a.v[3], 1.0 / b.v[3], 1.0 / d.v[3]]
+    let place_x: [f32; 3] = [a.v[0], b.v[0], d.v[0]]
+    let place_y: [f32; 3] = [a.v[1], b.v[1], d.v[1]]
+    let place_z: [f32; 3] = [a.v[2], b.v[2], d.v[2]]
     for i in 0..3 {
-        over[i] = 1.0 / corners[i].v[3]
-        x[i] = std.f32.floor(((corners[i].v[0] * over[i] + 1.0) * half_x + left) * 16.0 + 0.5) / 16.0
-        y[i] = std.f32.floor(((corners[i].v[1] * over[i] + 1.0) * half_y + low) * 16.0 + 0.5) / 16.0
-        z[i] = if mapped { corners[i].v[2] * over[i] * scale + offset } else { -corners[i].v[2] * over[i] }
+        x[i] = std.f32.floor(((place_x[i] * over[i] + 1.0) * p.half_x + p.left) * 16.0 + 0.5) / 16.0
+        y[i] = std.f32.floor(((place_y[i] * over[i] + 1.0) * p.half_y + p.low) * 16.0 + 0.5) / 16.0
+        z[i] = if p.mapped { place_z[i] * over[i] * p.scale + p.offset } else { -place_z[i] * over[i] }
     }
     let area = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0])
-    let hide = c.gpu.regs[0x40] & 3
-    if area == 0.0 || (hide == 1 && area > 0.0) || (hide == 2 && area < 0.0) || !(area > -1.0e30 && area < 1.0e30) { return }
+    if area == 0.0 || (p.hide == 1 && area > 0.0) || (p.hide == 2 && area < 0.0) || !(area > -1.0e30 && area < 1.0e30) { return .None }
     // The part of the picture that can be touched.
-    let min_x = std.num.max(std.f32.floor(pick_less(x[0], pick_less(x[1], x[2])) - 0.5).to_i64(), 0)
-    let min_y = std.num.max(std.f32.floor(pick_less(y[0], pick_less(y[1], y[2])) - 0.5).to_i64(), 0)
-    let max_x = std.num.min(std.f32.floor(pick_more(x[0], pick_more(x[1], x[2])) + 0.5).to_i64(), p.width.to_i64() - 1)
-    let max_y = std.num.min(std.f32.floor(pick_more(y[0], pick_more(y[1], y[2])) + 0.5).to_i64(), p.height.to_i64() - 1)
-    let scissor = c.gpu.regs[0x65] & 3
-    if scissor == 3 {
-        min_x = std.num.max(min_x, (c.gpu.regs[0x66] & 0x3ff).to_i64())
-        min_y = std.num.max(min_y, ((c.gpu.regs[0x66] >> 16) & 0x3ff).to_i64())
-        max_x = std.num.min(max_x, (c.gpu.regs[0x67] & 0x3ff).to_i64())
-        max_y = std.num.min(max_y, ((c.gpu.regs[0x67] >> 16) & 0x3ff).to_i64())
-    }
-    if min_x > max_x || min_y > max_y { return }
+    let min_x = std.num.max(std.f32.floor(pick_less(x[0], pick_less(x[1], x[2])) - 0.5).to_i64(), p.edges[0])
+    let min_y = std.num.max(std.f32.floor(pick_less(y[0], pick_less(y[1], y[2])) - 0.5).to_i64(), p.edges[1])
+    let max_x = std.num.min(std.f32.floor(pick_more(x[0], pick_more(x[1], x[2])) + 0.5).to_i64(), p.edges[2])
+    let max_y = std.num.min(std.f32.floor(pick_more(y[0], pick_more(y[1], y[2])) + 0.5).to_i64(), p.edges[3])
+    if min_x > max_x || min_y > max_y { return .None }
     // Edges as whole numbers of sixteenths, so that neighbours meet exactly.
     let ix: [i64; 3] = [(x[0] * 16.0).to_i64(), (x[1] * 16.0).to_i64(), (x[2] * 16.0).to_i64()]
     let iy: [i64; 3] = [(y[0] * 16.0).to_i64(), (y[1] * 16.0).to_i64(), (y[2] * 16.0).to_i64()]
@@ -168,40 +480,111 @@ priv fn fill_triangle(mut c: Ctr, a: Corner, b: Corner, d: Corner) {
         // A dot exactly on a line belongs to one of the two triangles.
         if !(ey < 0 || (ey == 0 && ex < 0)) { start[i] -= 1 }
     }
-    let slopes: [Slope; 24] = [Slope { base: 0.0, x: 0.0, y: 0.0 }; 24]
     let shift_x = min_x.to_f32() + 0.5 - x[0]
     let shift_y = min_y.to_f32() + 0.5 - y[0]
-    let flat = (c.gpu.regs[0x58] & 1) != 0
-    for i in 3..24 {
-        if i == 3 {
-            slopes[3] = slope(x, y, area, shift_x, shift_y, over[0], over[1], over[2])
-        } else if flat && i >= 8 && i < 12 {
-            slopes[i] = slope(x, y, area, shift_x, shift_y, corners[2].v[i] * over[0], corners[2].v[i] * over[1], corners[2].v[i] * over[2])
-        } else {
-            slopes[i] = slope(x, y, area, shift_x, shift_y, corners[0].v[i] * over[0], corners[1].v[i] * over[1], corners[2].v[i] * over[2])
-        }
-    }
+    let far = slope(x, y, area, shift_x, shift_y, over[0], over[1], over[2])
     let deep = slope(x, y, area, shift_x, shift_y, z[0], z[1], z[2])
-    for row in 0..(max_y - min_y + 1) {
-        let e0 = start[0] + step_y[0] * row
-        let e1 = start[1] + step_y[1] * row
-        let e2 = start[2] + step_y[2] * row
-        let ry = row.to_f32()
-        for column in 0..(max_x - min_x + 1) {
-            if e0 >= 0 && e1 >= 0 && e2 >= 0 {
-                let rx = column.to_f32()
-                let w = 1.0 / (slopes[3].base + slopes[3].x * rx + slopes[3].y * ry)
-                let depth = deep.base + deep.x * rx + deep.y * ry
-                if by_w { depth = depth * w }
-                let v: [f32; 24] = [0.0; 24]
-                for i in 4..24 { v[i] = (slopes[i].base + slopes[i].x * rx + slopes[i].y * ry) * w }
-                paint_dot(mut c, p, (min_x + column).to_u32(), (min_y + row).to_u32(), pick_less(pick_more(depth, 0.0), 1.0), v)
+    let slopes: [Slope; 10] = [Slope { base: 0.0, x: 0.0, y: 0.0 }; 10]
+    let colored = (p.used & 1) != 0
+    if colored {
+        for i in 0..4 {
+            slopes[i] = if p.flat { slope(x, y, area, shift_x, shift_y, d.v[8 + i] * over[0], d.v[8 + i] * over[1], d.v[8 + i] * over[2]) } else {
+                slope(x, y, area, shift_x, shift_y, a.v[8 + i] * over[0], b.v[8 + i] * over[1], d.v[8 + i] * over[2])
             }
-            e0 += step_x[0]
-            e1 += step_x[1]
-            e2 += step_x[2]
         }
     }
+    for i in 0..3 {
+        if !p.units[i].on { continue }
+        let from: u64 = if i == 0 { 12 } else if i == 1 || p.shared_place { 14 } else { 22 }
+        for j in 0..2 { slopes[4 + i * 2 + j] = slope(x, y, area, shift_x, shift_y, a.v[from + j] * over[0], b.v[from + j] * over[1], d.v[from + j] * over[2]) }
+    }
+    .Some(Shape { paint: 0, min_x: min_x, last: max_x - min_x, min_y: min_y, max_y: max_y, start: start, step_x: step_x, step_y: step_y, far: far, deep: deep, slopes: slopes })
+}
+
+/// Draw the lines `low` to `high` of a triangle in a band whose first line from
+/// the top is `first`. Returns how many dots they cover.
+@overflow(wrap)
+priv fn fill_shape(mut color_words: [u32], mut depth_words: [u32], first: u32, shape: Shape, p: Paint, fog: Vec<u32>, t0: [u32], t1: [u32], t2: [u32], low: i64, high: i64) -> u64 {
+    let colored = (p.used & 1) != 0
+    let slopes = shape.slopes
+    let far = shape.far
+    let deep = shape.deep
+    let deepest: f32 = if p.depth_kind == 0 { 65535.0 } else { 16777215.0 }
+    let reads_depth = p.stencil || (p.depth_test != 1)
+    let dots: u64 = 0
+    for row in (low - shape.min_y)..(high - shape.min_y + 1) {
+        // The columns inside all three edges.
+        let from: i64 = 0
+        let to = shape.last
+        for i in 0..3 {
+            let e = shape.start[i] + shape.step_y[i] * row
+            let step = shape.step_x[i]
+            if step > 0 {
+                if e < 0 { from = std.num.max(from, (-e + step - 1) / step) }
+            } else if e < 0 {
+                to = -1
+            } else if step < 0 { to = std.num.min(to, e / -step) }
+        }
+        if from > to { continue }
+        dots += (to - from + 1).cast_unsigned()
+        let ry = row.to_f32()
+        // The first line in memory is the top of the picture.
+        let line = p.height - 1 - (shape.min_y + row).to_u32()
+        let line_at = ((line & 0xfffffff8) - first) * p.width + BY_LINE[(line & 7).to_u64()]
+        for column in from..to + 1 {
+            let rx = column.to_f32()
+            let w = 1.0 / along(far, rx, ry)
+            let depth = along(deep, rx, ry)
+            if p.by_w { depth = depth * w }
+            depth = pick_less(pick_more(depth, 0.0), 1.0)
+            let across = (shape.min_x + column).to_u32()
+            let place = line_at + (across & 0xfffffff8) * 8 + BY_COLUMN[(across & 7).to_u64()]
+            let new_depth = (depth * deepest).to_u32()
+            let old = if reads_depth { read_dot(depth_words, 0, place * p.depth_size, p.depth_size) } else { 0 }
+            // A dot that is hidden needs no colour, if colour cannot matter.
+            let near = p.depth_test == 1 || passes(p.depth_test, new_depth, old & 0xffffff)
+            if !near && !p.stencil { continue }
+            let sources: [u32; 16] = [0; 16]
+            if colored {
+                sources[0] = (to_byte(along(slopes[0], rx, ry) * w) << 24) | (to_byte(along(slopes[1], rx, ry) * w) << 16)
+                    | (to_byte(along(slopes[2], rx, ry) * w) << 8) | to_byte(along(slopes[3], rx, ry) * w)
+            }
+            if p.units[0].on { sources[3] = picture_dot(p.units[0], t0, along(slopes[4], rx, ry) * w, along(slopes[5], rx, ry) * w) }
+            if p.units[1].on { sources[4] = picture_dot(p.units[1], t1, along(slopes[6], rx, ry) * w, along(slopes[7], rx, ry) * w) }
+            if p.units[2].on { sources[5] = picture_dot(p.units[2], t2, along(slopes[8], rx, ry) * w, along(slopes[9], rx, ry) * w) }
+            let color = mixed(p, mut sources)
+            if p.foggy { color = fogged(fog, p.fog_color, color, if p.fog_turned { 1.0 - depth } else { depth }) }
+            if p.check != 1 && !passes(p.check, color & 255, p.check_limit) { continue }
+            let mark = old >> 24
+            if p.stencil {
+                let wanted = (p.stencil_rules >> 16) & 255
+                let mask = p.stencil_rules >> 24
+                let good = passes((p.stencil_rules >> 4) & 7, wanted & mask, mark & mask)
+                let ops = p.stencil_ops
+                let result = stencil_result(if !good { ops & 7 } else if !near { (ops >> 4) & 7 } else { (ops >> 8) & 7 }, mark, wanted)
+                let writes = (p.stencil_rules >> 8) & 255
+                mark = (mark & ~writes) | (result & writes)
+                if p.stencil_kept { write_dot(mut depth_words, 0, place * 4, 4, (old & 0xffffff) | (mark << 24)) }
+                if !good || !near { continue }
+            }
+            if p.depth_kept {
+                if p.depth_size == 4 {
+                    if !p.stencil { mark = read_dot(depth_words, 0, place * 4, 4) >> 24 }
+                    write_dot(mut depth_words, 0, place * 4, 4, new_depth | (mark << 24))
+                } else { write_dot(mut depth_words, 0, place * p.depth_size, p.depth_size, new_depth) }
+            }
+            if p.mask == 0 { continue }
+            let at = place * p.color_size
+            if p.plain {
+                write_dot(mut color_words, 0, at, p.color_size, dot_value(color, p.color_kind))
+                continue
+            }
+            let under = dot_color(read_dot(color_words, 0, at, p.color_size), p.color_kind)
+            let out = if p.blends { blended(p.blend, p.blend_fixed, color, under) } else { logic_op(p.logic_kind, color, under) }
+            write_dot(mut color_words, 0, at, p.color_size, dot_value((out & p.mask) | (under & ~p.mask), p.color_kind))
+        }
+    }
+    dots
 }
 
 @inline
@@ -244,54 +627,6 @@ priv fn stencil_result(kind: u32, now: u32, wanted: u32) -> u32 {
     }
 }
 
-/// Colour one dot, unless a test stops it.
-@overflow(wrap)
-priv fn paint_dot(mut c: Ctr, p: Paint, x: u32, y: u32, depth: f32, v: [f32; 24]) {
-    c.gpu.dots += 1
-    // The first line in memory is the top of the picture.
-    let place = tiled(x, p.height - 1 - y, p.width)
-    let rules = c.gpu.regs[0x107]
-    let stencil = c.gpu.regs[0x105]
-    let depth_size: u32 = if p.depth_kind == 0 { 2 } else if p.depth_kind == 3 { 4 } else { 3 }
-    let new_depth = (depth * (if p.depth_kind == 0 { 65535.0 } else { 16777215.0 })).to_u32()
-    let deep = p.depth_at != 0
-    let old = if deep { read_dot(c.cpu.memory, p.depth_at, place * depth_size, depth_size) } else { 0 }
-    let old_depth = old & 0xffffff
-    let with_stencil = (stencil & 1) != 0 && p.depth_kind == 3 && deep
-    // A dot that is hidden needs no colour, if colour cannot matter.
-    let near = !deep || (rules & 1) == 0 || passes((rules >> 4) & 7, new_depth, old_depth)
-    if !near && !with_stencil { return }
-    let color = dot_paint(mut c, p, v, depth)
-    let check = c.gpu.regs[0x104]
-    if (check & 1) != 0 && !passes((check >> 4) & 7, (color & 255), (check >> 8) & 255) { return }
-    let mark = old >> 24
-    if with_stencil {
-        let ops = c.gpu.regs[0x106]
-        let wanted = (stencil >> 16) & 255
-        let mask = stencil >> 24
-        let good = passes((stencil >> 4) & 7, wanted & mask, mark & mask)
-        let result = stencil_result(if !good { ops & 7 } else if !near { (ops >> 4) & 7 } else { (ops >> 8) & 7 }, mark, wanted)
-        let writes = (stencil >> 8) & 255
-        mark = (mark & ~writes) | (result & writes)
-        if (c.gpu.regs[0x115] & 1) != 0 { write_dot(mut c.cpu.memory, p.depth_at, place * 4, 4, old_depth | (mark << 24)) }
-        if !good || !near { return }
-    }
-    if deep && (rules & 0x1000) != 0 && (c.gpu.regs[0x115] & 2) != 0 {
-        write_dot(mut c.cpu.memory, p.depth_at, place * depth_size, depth_size, if depth_size == 4 { new_depth | (mark << 24) } else { new_depth })
-    }
-    let channels = (rules >> 8) & 15
-    if channels == 0 || (c.gpu.regs[0x113] & 15) == 0 { return }
-    if p.plain && channels == 15 {
-        write_dot(mut c.cpu.memory, p.color_at, place * p.color_size, p.color_size, dot_value(color, p.color_kind))
-        return
-    }
-    let under = dot_color(read_dot(c.cpu.memory, p.color_at, place * p.color_size, p.color_size), p.color_kind)
-    let mixed = if (c.gpu.regs[0x100] & 0x100) != 0 { blended(c, color, under) } else { logic_op(c.gpu.regs[0x102] & 15, color, under) }
-    let mask = (if (channels & 1) != 0 { 0xff000000u32 } else { 0 }) | (if (channels & 2) != 0 { 0xff0000u32 } else { 0 })
-        | (if (channels & 4) != 0 { 0xff00u32 } else { 0 }) | (if (channels & 8) != 0 { 255u32 } else { 0 })
-    write_dot(mut c.cpu.memory, p.color_at, place * p.color_size, p.color_size, dot_value((mixed & mask) | (under & ~mask), p.color_kind))
-}
-
 priv fn logic_op(kind: u32, a: u32, b: u32) -> u32 {
     match kind {
         0 => 0,
@@ -313,54 +648,55 @@ priv fn logic_op(kind: u32, a: u32, b: u32) -> u32 {
     }
 }
 
-/// How much of a colour goes into the mix, for one of its four parts.
+/// How much of a colour goes into the mix, for all four of its parts at once.
 @inline
 @overflow(wrap)
-priv fn factor(kind: u32, part: u32, new: u32, old: u32, fixed: u32) -> u32 {
-    let shift = 24 - part * 8
+priv fn factor(kind: u32, new: u32, old: u32, fixed: u32) -> u32 {
     match kind {
         0 => 0,
-        1 => 255,
-        2 => (new >> shift) & 255,
-        3 => 255 - ((new >> shift) & 255),
-        4 => (old >> shift) & 255,
-        5 => 255 - ((old >> shift) & 255),
-        6 => new & 255,
-        7 => 255 - (new & 255),
-        8 => old & 255,
-        9 => 255 - (old & 255),
-        10 => (fixed >> shift) & 255,
-        11 => 255 - ((fixed >> shift) & 255),
-        12 => fixed & 255,
-        13 => 255 - (fixed & 255),
-        _ => if part == 3 { 255 } else { std.num.min(new & 255, 255 - (old & 255)) },
+        1 => 0xffffffff,
+        2 => new,
+        3 => ~new,
+        4 => old,
+        5 => ~old,
+        6 => (new & 255) * 0x01010101,
+        7 => ~((new & 255) * 0x01010101),
+        8 => (old & 255) * 0x01010101,
+        9 => ~((old & 255) * 0x01010101),
+        10 => fixed,
+        11 => ~fixed,
+        12 => (fixed & 255) * 0x01010101,
+        13 => ~((fixed & 255) * 0x01010101),
+        _ => std.num.min(new & 255, 255 - (old & 255)) * 0x01010100 | 255,
     }
 }
 
+/// One part of two colours, each already multiplied by its factor.
+@inline
 @overflow(wrap)
-priv fn blended(c: Ctr, new: u32, old: u32) -> u32 {
-    let how = c.gpu.regs[0x101]
-    let fixed = turned(c.gpu.regs[0x103])
-    let out: u32 = 0
-    for part in 0..4u32 {
-        let shift = 24 - part * 8
-        let a = (new >> shift) & 255
-        let b = (old >> shift) & 255
-        let kind = if part == 3 { (how >> 8) & 7 } else { how & 7 }
-        let more = if part == 3 { (how >> 24) & 15 } else { (how >> 16) & 15 }
-        let less = if part == 3 { how >> 28 } else { (how >> 20) & 15 }
-        let x = a * factor(more, part, new, old, fixed)
-        let y = b * factor(less, part, new, old, fixed)
-        let value = match kind {
-            1 => if x > y { (x - y) / 255 } else { 0 },
-            2 => if y > x { (y - x) / 255 } else { 0 },
-            3 => std.num.min(a, b),
-            4 => std.num.max(a, b),
-            _ => std.num.min((x + y) / 255, 255),
-        }
-        out = out | (value << shift)
+priv fn blend_part(kind: u32, a: u32, b: u32, x: u32, y: u32) -> u32 {
+    match kind {
+        1 => if x > y { (x - y) / 255 } else { 0 },
+        2 => if y > x { (y - x) / 255 } else { 0 },
+        3 => std.num.min(a, b),
+        4 => std.num.max(a, b),
+        _ => std.num.min((x + y) / 255, 255),
     }
-    out
+}
+
+@inline
+@overflow(wrap)
+priv fn blended(how: u32, fixed: u32, new: u32, old: u32) -> u32 {
+    let more = factor((how >> 16) & 15, new, old, fixed)
+    let less = factor((how >> 20) & 15, new, old, fixed)
+    let kind = how & 7
+    let r = blend_part(kind, new >> 24, old >> 24, (new >> 24) * (more >> 24), (old >> 24) * (less >> 24))
+    let g = blend_part(kind, (new >> 16) & 255, (old >> 16) & 255, ((new >> 16) & 255) * ((more >> 16) & 255), ((old >> 16) & 255) * ((less >> 16) & 255))
+    let b = blend_part(kind, (new >> 8) & 255, (old >> 8) & 255, ((new >> 8) & 255) * ((more >> 8) & 255), ((old >> 8) & 255) * ((less >> 8) & 255))
+    let more_clear = if ((how >> 24) & 15) == ((how >> 16) & 15) { more } else { factor((how >> 24) & 15, new, old, fixed) }
+    let less_clear = if (how >> 28) == ((how >> 20) & 15) { less } else { factor(how >> 28, new, old, fixed) }
+    let a = blend_part((how >> 8) & 7, new & 255, old & 255, (new & 255) * (more_clear & 255), (old & 255) * (less_clear & 255))
+    (r << 24) | (g << 16) | (b << 8) | a
 }
 
 /// Registers keep red in the lowest byte. Here it is the highest.
@@ -370,44 +706,34 @@ priv fn turned(value: u32) -> u32 { (value << 24) | ((value & 0xff00) << 8) | ((
 @inline
 priv fn to_byte(value: f32) -> u32 { (pick_less(pick_more(value, 0.0), 1.0) * 255.0 + 0.5).to_u32() }
 
-/// The colour of a dot from textures, light and the six mixing stages.
+/// The colour of a dot after the mixing steps.
+@inline
 @overflow(wrap)
-priv fn dot_paint(mut c: Ctr, p: Paint, v: [f32; 24], depth: f32) -> u32 {
-    let sources: [u32; 16] = [0; 16]
-    sources[0] = (to_byte(v[8]) << 24) | (to_byte(v[9]) << 16) | (to_byte(v[10]) << 8) | to_byte(v[11])
-    if p.used[0] { sources[3] = picture_dot(c, 0x81, c.gpu.regs[0x8e], v[12], v[13]) }
-    if p.used[1] { sources[4] = picture_dot(c, 0x91, c.gpu.regs[0x96], v[14], v[15]) }
-    if p.used[2] { sources[5] = if p.coat == 1 { picture_dot(c, 0x99, c.gpu.regs[0x9e], v[14], v[15]) } else { picture_dot(c, 0x99, c.gpu.regs[0x9e], v[22], v[23]) } }
-    if p.lit {
-        sources[1] = 0xffffffff
-        sources[2] = 0
-    }
-    let updates = c.gpu.regs[0xe0]
-    let next = turned(c.gpu.regs[0xfd])
-    for i in 0..p.stages {
-        let at = stage_at(i)
-        let from = c.gpu.regs[at]
-        let parts = c.gpu.regs[at + 1]
-        let how = c.gpu.regs[at + 2]
-        let scale = c.gpu.regs[at + 4]
-        sources[14] = turned(c.gpu.regs[at + 3])
-        if i == 0 { sources[15] = sources[((from >> 8) & 15).to_u64()] }
-        let color = mix_color(how & 15, operand(sources[(from & 15).to_u64()], parts & 15), operand(sources[((from >> 4) & 15).to_u64()], (parts >> 4) & 15),
-            operand(sources[((from >> 8) & 15).to_u64()], (parts >> 8) & 15), scale & 3)
-        let clear = if (how & 15) == 7 { color >> 24 } else {
-            mix((how >> 16) & 15, opacity(sources[((from >> 16) & 15).to_u64()], (parts >> 12) & 7), opacity(sources[((from >> 20) & 15).to_u64()], (parts >> 16) & 7),
-                opacity(sources[((from >> 24) & 15).to_u64()], (parts >> 20) & 7), (scale >> 16) & 3)
+priv fn mixed(p: Paint, mut sources: [u32; 16]) -> u32 {
+    if p.count == 0 { return sources[0] }
+    // Light by the graphics processor is not worked out yet.
+    if p.lit { sources[1] = 0xffffffff }
+    sources[13] = p.first
+    let next = p.first
+    sources[15] = sources[((p.stages[0].from >> 8) & 15).to_u64()]
+    for i in 0..p.count {
+        let stage = p.stages[i]
+        let from = stage.from
+        let parts = stage.parts
+        sources[14] = stage.fixed
+        if i == 0 && ((from >> 8) & 15) == 14 { sources[15] = stage.fixed }
+        let color = mix_color(stage.kind, operand(sources[(from & 15).to_u64()], parts & 15), operand(sources[((from >> 4) & 15).to_u64()], (parts >> 4) & 15),
+            operand(sources[((from >> 8) & 15).to_u64()], (parts >> 8) & 15), stage.scale)
+        let clear = if stage.kind == 7 { color >> 24 } else {
+            mix(stage.clear_kind, opacity(sources[((from >> 16) & 15).to_u64()], (parts >> 12) & 7), opacity(sources[((from >> 20) & 15).to_u64()], (parts >> 16) & 7),
+                opacity(sources[((from >> 24) & 15).to_u64()], (parts >> 20) & 7), stage.clear_scale)
         }
         sources[15] = (color & 0xffffff00) | clear
         sources[13] = next
-        if i < 4 {
-            if (updates & (0x100u32 << i.to_u32())) != 0 { next = (next & 255) | (sources[15] & 0xffffff00) }
-            if (updates & (0x1000u32 << i.to_u32())) != 0 { next = (next & 0xffffff00) | (sources[15] & 255) }
-        }
+        if stage.keeps_color { next = (next & 255) | (sources[15] & 0xffffff00) }
+        if stage.keeps_clear { next = (next & 0xffffff00) | (sources[15] & 255) }
     }
-    let out = if p.stages == 0 { sources[0] } else { sources[15] }
-    if (updates & 7) == 5 { out = fogged(c, out, if (updates & 0x10000) != 0 { 1.0 - depth } else { depth }) }
-    out
+    sources[15]
 }
 
 /// Three parts of a source at once, as a word with red highest.
@@ -471,15 +797,14 @@ priv fn mix(kind: u32, a: u32, b: u32, d: u32, scale: u32) -> u32 {
 }
 
 @overflow(wrap)
-priv fn fogged(c: Ctr, color: u32, depth: f32) -> u32 {
+priv fn fogged(table: Vec<u32>, fog: u32, color: u32, depth: f32) -> u32 {
     let at = pick_less(pick_more(depth, 0.0), 1.0) * 128.0
     let index = std.num.min(at.to_u32(), 127)
-    let entry = c.gpu.fog[index.to_u64()]
+    let entry = table[index.to_u64()]
     let change = (entry & 0x1fff).cast_signed()
     if change > 4095 { change -= 8192 }
     let part = ((entry >> 13) & 0x7ff).to_f32() + change.to_f32() * (at - index.to_f32())
     let amount = (pick_less(pick_more(part / 2047.0, 0.0), 1.0) * 255.0).to_u32()
-    let fog = turned(c.gpu.regs[0xe1])
     let out = color & 255
     for i in 1..4u32 { out = out | ((((color >> (i * 8)) & 255) * amount + ((fog >> (i * 8)) & 255) * (255 - amount)) / 255 << (i * 8)) }
     out
@@ -502,59 +827,172 @@ priv fn wrapped(at: i64, size: i64, kind: u32) -> i64 {
     }
 }
 
+/// A texture, unpacked to a word for each dot, lowest line first.
+priv struct Texture {
+    priv base: u64
+    priv wide: u32
+    priv high: u32
+    priv format: u32
+    priv dots: Vec<u32>
+    /// A sum over its memory, and the list of commands that last compared it.
+    priv sum: u64
+    priv checked: u64
+}
+
+priv fn blank_texture() -> Texture { Texture { base: 0, wide: 1, high: 1, format: 0, dots: [0], sum: 0, checked: 0 } }
+
+/// How many bits a dot of a texture takes.
+priv fn texture_bits(format: u32) -> u64 {
+    match format {
+        0 => 32,
+        1 => 24,
+        7 | 8 | 9 | 13 => 8,
+        10 | 11 | 12 => 4,
+        _ => 16,
+    }
+}
+
 @overflow(wrap)
-priv fn picture_dot(c: Ctr, unit: u64, format: u32, s: f32, t: f32) -> u32 {
-    let size = c.gpu.regs[unit + 1]
-    let high = (size & 0x7ff).to_i64()
-    let wide = ((size >> 16) & 0x7ff).to_i64()
-    let how = c.gpu.regs[unit + 2]
-    let base = picture_place(c.gpu.regs[unit + 4] << 3)
-    if base == 0 || wide == 0 || high == 0 || !(s > -100000.0 && s < 100000.0 && t > -100000.0 && t < 100000.0) { return 0 }
-    let across = (how >> 12) & 7
-    let down = (how >> 8) & 7
-    let x = s * wide.to_f32()
-    let y = t * high.to_f32()
-    if (how & 2) == 0 { return texel_at(c, unit, format, base, wide, high, wrapped(std.f32.floor(x).to_i64(), wide, across), wrapped(std.f32.floor(y).to_i64(), high, down)) }
+priv fn sum_words(m: Memory, base: u64, count: u64) -> u64 {
+    let words = m.words.view_of()[base..base + count]
+    let sum: u64 = 0xcbf29ce484222325
+    let other: u64 = 0x9e3779b97f4a7c15
+    let i: u64 = 0
+    while i + 4 <= words.len() {
+        sum = (sum ^ (words[i].to_u64() | (words[i + 1].to_u64() << 32))) * 0x9ddfea08eb382d69
+        sum = sum ^ (sum >> 29)
+        other = (other ^ (words[i + 2].to_u64() | (words[i + 3].to_u64() << 32))) * 0xc2b2ae3d27d4eb4f
+        other = other ^ (other >> 31)
+        i += 4
+    }
+    while i < words.len() {
+        sum = (sum ^ words[i].to_u64()) * 0x9ddfea08eb382d69
+        i += 1
+    }
+    sum ^ (other * 3)
+}
+
+/// The number of the unpacked texture at a place, unpacking it if it is new or
+/// its memory has changed. Memory only changes between two lists of commands,
+/// or where this list has drawn.
+priv fn texture(mut c: Ctr, base: u64, wide: u32, high: u32, format: u32) -> u64 needs { std.tasks.Tasks } {
+    let count = (wide * high).to_u64() * texture_bits(format) / 32
+    if base + count + 1 > SPARE_FIRST * 1024 { return 0 }
+    let found = NEVER
+    for i in 1..c.gpu.kept.len() {
+        if c.gpu.kept[i].base == base && c.gpu.kept[i].wide == wide && c.gpu.kept[i].high == high && c.gpu.kept[i].format == format {
+            found = i
+            break
+        }
+    }
+    if found != NEVER && c.gpu.kept[found].checked == c.gpu.lists {
+        let drawn = false
+        for target in c.gpu.targets { if target.0 < base + count && base < target.1 { drawn = true } }
+        if !drawn { return found }
+    }
+    // Triangles that wait may still draw here, or need what was here before.
+    flush(mut c)
+    let sum = sum_words(c.cpu.memory, base, count)
+    if found == NEVER {
+        c.gpu.kept.push(blank_texture())
+        found = c.gpu.kept.len() - 1
+    } else if c.gpu.kept[found].sum == sum {
+        c.gpu.kept[found].checked = c.gpu.lists
+        return found
+    }
+    let dots = std.mem.replace(mut c.gpu.kept[found].dots, [])
+    unpack_texture(c.cpu.memory, base, wide, high, format, mut dots)
+    c.gpu.kept[found] = Texture { base: base, wide: wide, high: high, format: format, dots: dots, sum: sum, checked: c.gpu.lists }
+    found
+}
+
+priv fn unpack_texture(m: Memory, base: u64, wide: u32, high: u32, format: u32, mut dots: Vec<u32>) {
+    dots.clear()
+    for y in 0..high { for x in 0..wide { dots.push(texel_at(m, format, base, wide, high, x, y)) } }
+}
+
+/// Remember where this list draws, for textures at the same place.
+priv fn note_target(mut c: Ctr) {
+    let p = c.gpu.paint
+    let from = p.color_at
+    let to = from + (p.width * p.height * p.color_size / 4).to_u64()
+    for target in c.gpu.targets { if target.0 == from && target.1 == to { return } }
+    c.gpu.targets.push((from, to))
+}
+
+/// Once in a while forget textures that were not used lately.
+priv fn drop_textures(mut c: Ctr) {
+    c.gpu.targets.clear()
+    c.gpu.stale = true
+    if c.gpu.kept.len() < 400 { return }
+    let old = std.mem.replace(mut c.gpu.kept, [blank_texture()])
+    for t in move old { if t.base != 0 && t.checked + 60 > c.gpu.lists { c.gpu.kept.push(t) } }
+    // More at once than that is unusual. Then all are unpacked anew.
+    if c.gpu.kept.len() > 390 { c.gpu.kept.truncate(1) }
+}
+
+@inline
+@overflow(wrap)
+priv fn kept_dot(u: Unit, dots: [u32], x: i64, y: i64) -> u32 {
+    if x < 0 || y < 0 { return u.border }
+    dots[(y * u.wide + x).cast_unsigned()]
+}
+
+@inline
+@overflow(wrap)
+priv fn picture_dot(u: Unit, dots: [u32], s: f32, t: f32) -> u32 {
+    if !(s > -100000.0 && s < 100000.0 && t > -100000.0 && t < 100000.0) { return 0 }
+    let x = s * u.wide.to_f32()
+    let y = t * u.high.to_f32()
+    if !u.smooth { return kept_dot(u, dots, wrapped(std.f32.floor(x).to_i64(), u.wide, u.across), wrapped(std.f32.floor(y).to_i64(), u.high, u.down)) }
     let left = std.f32.floor(x - 0.5)
     let low = std.f32.floor(y - 0.5)
     let part_x = ((x - 0.5 - left) * 256.0).to_u32()
     let part_y = ((y - 0.5 - low) * 256.0).to_u32()
-    let x0 = wrapped(left.to_i64(), wide, across)
-    let x1 = wrapped(left.to_i64() + 1, wide, across)
-    let y0 = wrapped(low.to_i64(), high, down)
-    let y1 = wrapped(low.to_i64() + 1, high, down)
-    let a = texel_at(c, unit, format, base, wide, high, x0, y0)
-    let b = texel_at(c, unit, format, base, wide, high, x1, y0)
-    let d = texel_at(c, unit, format, base, wide, high, x0, y1)
-    let e = texel_at(c, unit, format, base, wide, high, x1, y1)
+    let column = left.to_i64()
+    let line = low.to_i64()
+    let x0 = wrapped(column, u.wide, u.across)
+    let x1 = wrapped(column + 1, u.wide, u.across)
+    let y0 = wrapped(line, u.high, u.down)
+    let y1 = wrapped(line + 1, u.high, u.down)
+    let a = kept_dot(u, dots, x0, y0)
+    let b = kept_dot(u, dots, x1, y0)
+    let d = kept_dot(u, dots, x0, y1)
+    let e = kept_dot(u, dots, x1, y1)
     if a == b && b == d && d == e { return a }
-    let out: u32 = 0
-    for i in 0..4u32 {
-        let shift = i * 8
-        let top = ((a >> shift) & 255) * (256 - part_x) + ((b >> shift) & 255) * part_x
-        let bottom = ((d >> shift) & 255) * (256 - part_x) + ((e >> shift) & 255) * part_x
-        out = out | (((top * (256 - part_y) + bottom * part_y) >> 16) << shift)
-    }
-    out
+    // Two parts at a time, with room between them.
+    let wa = ((256 - part_x) * (256 - part_y)).to_u64()
+    let wb = (part_x * (256 - part_y)).to_u64()
+    let wd = ((256 - part_x) * part_y).to_u64()
+    let we = (part_x * part_y).to_u64()
+    let even = apart(a) * wa + apart(b) * wb + apart(d) * wd + apart(e) * we
+    let odd = apart(a >> 8) * wa + apart(b >> 8) * wb + apart(d >> 8) * wd + apart(e >> 8) * we
+    ((even >> 16) & 255).to_u32() | (((even >> 48) & 255) << 16).to_u32() | (((odd >> 16) & 255) << 8).to_u32() | (((odd >> 48) & 255) << 24).to_u32()
 }
 
+/// The first and third byte with 32 bits from one to the other.
+@inline(always)
 @overflow(wrap)
-priv fn texel_at(c: Ctr, unit: u64, format: u32, base: u64, wide: i64, high: i64, x: i64, y: i64) -> u32 {
-    if x < 0 || y < 0 { return turned(c.gpu.regs[unit]) }
-    let place = tiled(x.to_u32(), (high - 1 - y).to_u32(), wide.to_u32())
-    let m = c.cpu.memory
-    match format & 15 {
+priv fn apart(value: u32) -> u64 { (value & 255).to_u64() | (((value >> 16) & 255).to_u64() << 32) }
+
+/// One dot of a texture as it lies in memory.
+@inline
+@overflow(wrap)
+priv fn texel_at(m: Memory, format: u32, base: u64, wide: u32, high: u32, x: u32, y: u32) -> u32 {
+    let line = high - 1 - y
+    let place = tiled(x, line, wide)
+    match format {
         0 => m.words[base + place.to_u64()],
-        1 => dot_color(read_dot(m, base, place * 3, 3), 1),
-        2 => dot_color(read_dot(m, base, place * 2, 2), 3),
-        3 => dot_color(read_dot(m, base, place * 2, 2), 2),
-        4 => dot_color(read_dot(m, base, place * 2, 2), 4),
+        1 => dot_color(read_dot(m.words, base, place * 3, 3), 1),
+        2 => dot_color(read_dot(m.words, base, place * 2, 2), 3),
+        3 => dot_color(read_dot(m.words, base, place * 2, 2), 2),
+        4 => dot_color(read_dot(m.words, base, place * 2, 2), 4),
         5 => {
-            let v = read_dot(m, base, place * 2, 2)
+            let v = read_dot(m.words, base, place * 2, 2)
             (v >> 8) * 0x01010100 | (v & 255)
         },
         6 => {
-            let v = read_dot(m, base, place * 2, 2)
+            let v = read_dot(m.words, base, place * 2, 2)
             ((v >> 8) << 24) | ((v & 255) << 16) | 255
         },
         7 => byte_at(m, base, place) * 0x01010100 | 255,
@@ -565,12 +1003,12 @@ priv fn texel_at(c: Ctr, unit: u64, format: u32, base: u64, wide: i64, high: i64
         },
         10 => (nibble_at(m, base, place) * 17) * 0x01010100 | 255,
         11 => nibble_at(m, base, place) * 17,
-        12 => block_color(m, base + (place >> 4).to_u64() * 2, x.to_u32(), (high - 1 - y).to_u32()) | 255,
+        12 => block_color(m, base + (place >> 4).to_u64() * 2, x, line) | 255,
         13 => {
             let block = base + (place >> 4).to_u64() * 4
-            let at = (x.to_u32() & 3) * 4 + ((high - 1 - y).to_u32() & 3)
+            let at = (x & 3) * 4 + (line & 3)
             let clear = (m.words[block + (at >> 3).to_u64()] >> ((at & 7) * 4)) & 15
-            block_color(m, block + 2, x.to_u32(), (high - 1 - y).to_u32()) | (clear * 17)
+            block_color(m, block + 2, x, line) | (clear * 17)
         },
         _ => 0,
     }

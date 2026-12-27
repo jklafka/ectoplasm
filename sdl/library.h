@@ -28,13 +28,15 @@ typedef struct {
     SDL_Time played;
 } Game;
 
-static SDL_Time lastPlayed(const char *path) {
-    char *state = NULL;
+static SDL_Time written(const char *path, const char *ending) {
+    char *own = NULL;
     SDL_PathInfo info = {0};
-    if (*path && SDL_asprintf(&state, "%s.blood.state0", path) > 0) SDL_GetPathInfo(state, &info);
-    SDL_free(state);
+    if (*path && SDL_asprintf(&own, "%s.blood.%s", path, ending) > 0) SDL_GetPathInfo(own, &info);
+    SDL_free(own);
     return info.type == SDL_PATHTYPE_FILE && info.size ? info.modify_time : 0;
 }
+
+static SDL_Time lastPlayed(const char *path) { return written(path, "state0"); }
 
 static int SDLCALL newest(const void *a, const void *b) {
     const Game *x = a, *y = b;
@@ -114,7 +116,7 @@ static void endMenu(void) {
 // Negative results leave the current list.
 enum { goBack = -1, pickedFile = -2, openSettings = -3 };
 static int pickRow(const char *title, const char *const *rows, int count, int selected) {
-    enum { visible = 8, top = 188, height = 19 };
+    enum { visible = 9, top = 188, height = 17 };
     int first = 0;
     while (!closing && !SDL_GetAtomicPointer(&chosen)) {
         first = SDL_clamp(first, selected - visible + 1, selected);
@@ -131,7 +133,7 @@ static int pickRow(const char *title, const char *const *rows, int count, int se
             ink(i == selected ? 0x62459a : 0x241e40);
             SDL_RenderFillRect(renderer, &(SDL_FRect){12, y, 456, height - 2});
             ink(i == selected ? 0xffffff : 0xddd5f6);
-            SDL_RenderDebugTextFormat(renderer, 20, y + 6, "%s %.51s", i == selected ? ">" : " ", rows[i]);
+            SDL_RenderDebugTextFormat(renderer, 20, y + 4, "%s %.51s", i == selected ? ">" : " ", rows[i]);
         }
         ink(0xc3b5e0);
         SDL_RenderDebugText(renderer, 18, 347, "Up / Down    Enter: Select    O: Import     Esc: Back");
@@ -228,7 +230,7 @@ static void browse(bool settings) {
                 SDL_free(path);
                 continue;
             }
-            list[count++] = (Game){path, system, lastPlayed(path)};
+            list[count++] = (Game){path, system, system == Nintendo3DS ? written(path, "sav") : lastPlayed(path)};
         }
         SDL_free(names);
         enum { builtIn = SystemCount + 1, importFile, settingsRow };

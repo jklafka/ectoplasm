@@ -6,8 +6,8 @@
 
 // Profiles translate physical buttons to the pad inputs in controls.blood.
 // Both players share a layout but retain their separate input banks.
-enum System { GameBoy, Advance, Nintendo, SuperNintendo, SystemCount };
-static const char *const systemNames[] = {"Game Boy / Color", "Game Boy Advance", "NES", "Super Nintendo"};
+enum System { GameBoy, Advance, Nintendo, SuperNintendo, Nintendo3DS, SystemCount };
+static const char *const systemNames[] = {"Game Boy / Color", "Game Boy Advance", "NES", "Super Nintendo", "Nintendo 3DS"};
 static const char *const buttonNames[] = {
     "A", "B", "X", "Y", "L1", "R1", "L2", "R2", "L3", "R3", "Start", "Select", "Up", "Down", "Left", "Right"
 };
@@ -19,6 +19,7 @@ static inline int cartridgeSystem(const char *path) {
     if (!strcasecmp(ext, ".gba")) return Advance;
     if (!strcasecmp(ext, ".nes")) return Nintendo;
     if (!strcasecmp(ext, ".sfc") || !strcasecmp(ext, ".smc")) return SuperNintendo;
+    if (!strcasecmp(ext, ".3ds") || !strcasecmp(ext, ".cci") || !strcasecmp(ext, ".cxi")) return Nintendo3DS;
     return -1;
 }
 

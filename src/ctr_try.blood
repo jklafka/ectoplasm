@@ -25,35 +25,54 @@ priv fn ctr_keys(text: str, mut keys: u32, mut stick: u32, mut touch: u32) -> bo
     true
 }
 
-/// Run a Nintendo 3DS cartridge: --ctr ROM FRAMES:KEYS... [log]. Writes what
-/// the two screens show at the end, one above the other.
-priv fn try_ctr(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+/// A WAV file with two sides at the speed of the Nintendo 3DS.
+priv fn wave_file(pcm: Vec<i16>) -> Vec<u8> {
+    let size = (pcm.len() * 2).to_u32()
+    let words: [u32; 11] = [0x46464952, size + 36, 0x45564157, 0x20746d66, 16, 0x00020001, 32728, 32728 * 4, 0x00100004, 0x61746164, size]
+    let out: Vec<u8> = []
+    for i in 0..44 { out.push(((words[i / 4] >> ((i % 4).to_u32() * 8)) & 255).to_u8()) }
+    for value in pcm {
+        let bits = (value.to_i64() & 0xffff).to_u32()
+        out.push((bits & 255).to_u8())
+        out.push((bits >> 8).to_u8())
+    }
+    out
+}
+
+/// Run a Nintendo 3DS cartridge with its saves: --ctr ROM FRAMES:KEYS... [save]
+/// [log] [sound]. Writes what the two screens show at the end, one above the
+/// other, or with `sound` everything that was heard as a WAV file. The save file
+/// changes only if `save` asks for it.
+priv fn try_ctr(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
     let why = ""
-    let .Some(program) = read_program(args[1], mut why) else {
+    let .Some(c) = start_ctr(args[1], mut why) else {
         std.sys.Stdio.eprintln(why)
         return 2
     }
-    let c = start_program(move program, args[1])
     let last = args.len()
-    if args[last - 1] == "log" {
-        c.logging = true
+    let saves = false
+    let heard = false
+    while args[last - 1] == "log" || args[last - 1] == "save" || args[last - 1] == "sound" {
+        if args[last - 1] == "log" { c.logging = true } else if args[last - 1] == "save" { saves = true } else { heard = true }
         last -= 1
     }
     for i in 2..last {
         let pair = args[i].split(":")
         let frames = c.frames + (std.num.parse_u64(pair[0]) ?? 0)
         if frames == c.frames || pair.len() > 2 || !ctr_keys(if pair.len() == 2 { pair[1] } else { "-" }, mut c.system.keys, mut c.system.stick, mut c.system.touch) {
-            std.sys.Stdio.eprintln("usage: ectoplasm --ctr ROM FRAMES:KEYS... > frame.ppm")
+            std.sys.Stdio.eprintln("usage: ectoplasm --ctr ROM FRAMES:KEYS... [save] [log] [sound] > frame.ppm")
             return 2
         }
         while c.frames < frames {
             let going = ctr_frame(mut c)
             for line in c.log { std.sys.Stdio.eprintln(line) }
             c.log.clear()
+            if !heard { c.system.speech.pcm.clear() }
             if !going { break }
         }
     }
-    std.sys.Stdio.eprintln("${c.frames} frames, ${c.gpu.lists} lists, ${c.gpu.triangles} triangles, ${c.gpu.dots} dots, ${c.gpu.shader.strange} unknown shader steps")
+    if saves && !keep_saves(mut c, true) { std.sys.Stdio.eprintln("Could not write the save file.") }
+    std.sys.Stdio.eprintln("${c.frames} frames, ${c.gpu.lists} lists, ${c.gpu.triangles} triangles, ${c.gpu.dots} dots, ${c.gpu.strange} unknown shader steps")
     if !c.stopped.is_empty() {
         std.sys.Stdio.eprintln(c.stopped)
         for i in 0..c.threads.len() {
@@ -62,7 +81,13 @@ priv fn try_ctr(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } fails 
             std.sys.Stdio.eprintln("thread $i priority ${t.priority} $state at ${hex(t.saved.next.to_u64())} from ${hex(t.saved.r[14].to_u64())}")
         }
     }
+    if heard {
+        std.sys.Stdio.write_out(wave_file(c.system.speech.pcm))?
+        return if c.stopped.is_empty() { 0 } else { 1 }
+    }
     std.sys.Stdio.write_out(std.bytes.of_str("P6\n400 480\n255\n").view_of())?
-    std.sys.Stdio.write_out(ctr_picture(mut c))?
+    let picture: Vec<u8> = []
+    ctr_picture(mut c, false, mut picture)
+    std.sys.Stdio.write_out(picture)?
     if c.stopped.is_empty() { 0 } else { 1 }
 }

@@ -8,7 +8,7 @@ namespace ectoplasm
 pub fn player_run(path: [u8], games: [u8], history: u64) -> u8 {
     let text = std.text.from_utf8_slice(path) ?? ""
     provide { std.os.Libc, Window, Nearby } {
-        provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Clock.Live } {
+        provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Clock.Live, std.tasks.PoolTasks } {
             play_all(.Some(text), std.text.from_utf8_slice(games) ?? "", "", history) catch { std.sys.IoError { .. } => 3 }
         }
     }

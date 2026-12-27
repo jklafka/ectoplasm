@@ -1,6 +1,6 @@
 # Guide
 
-A Game Boy, Game Boy Advance, NES and Super Nintendo emulator for macOS, Linux and iPhone written in [Blood](https://github.com/anomalyco/blood).
+A Game Boy, Game Boy Advance, NES and Super Nintendo emulator for macOS, Linux and iPhone, with early support for the Nintendo 3DS on computers, written in [Blood](https://github.com/anomalyco/blood).
 Play the built-in paddle game or load an external `.gba`, `.nes` or `.sfc` file. No external ROMs or BIOS files are included.
 
 The [cartridge](../src/paddle.blood) contains
@@ -330,6 +330,45 @@ The picture is always 256×224. The high-resolution modes blend each pair of
 half-width pixels, interlaced pictures show one field at a time, and games
 that draw 239 lines show the middle 224.
 
+## Nintendo 3DS cartridges
+
+```sh
+./target/ectoplasm --play "$HOME/Downloads/game.3ds"
+```
+
+This is new and has only been tried with *Ocarina of Time 3D* on a Mac with Apple silicon. Other games may well stop. *Majora's Mask 3D* stays black for now. The cartridge must be decrypted,
+as a `.3ds`, `.cci` or `.cxi` file. The iPhone app cannot play them yet, but [measures its speed](#speed-of-3ds-games) with them.
+
+The window shows both screens. Click or drag on the lower one to touch it.
+
+| 3DS | Key | Gamepad |
+|---|---|---|
+| Circle pad | W / A / S / D | Left stick |
+| D-pad | Arrow keys | D-pad |
+| A / B / X / Y | J / K / H / L | A / B / X / Y |
+| L / R | U / I | L1 / R1 |
+| Start / Select | Return / Shift | Menu / Options |
+
+Save inside the game, as on the console. The player keeps everything a game
+has saved in one file next to the cartridge, such as `game.3ds.blood.sav`.
+Save states, rewind and sharing with other devices do not work for these games yet.
+In the library they always start from power-on, and **Recently Played** goes by their last save.
+The bar at the bottom stays away, because games have touch buttons there.
+
+### Speed of 3DS games
+
+```sh
+./target/ectoplasm --speed game.3ds
+```
+
+This runs the first minute of the game twice, as fast as it can and without input. It
+prints the average pictures per second, the slowest second, and how fast it is
+without drawing dots. The console shows 60.
+
+On an iPhone, choose a 3DS cartridge under **Games**. The test takes a few minutes
+and shows the game while it runs, then tells the same numbers. Start the app from the
+home screen for this and not from Xcode, whose debugger slows it down, and leave it open.
+
 ## Save states
 
 | Action | Default key |
@@ -400,10 +439,11 @@ Use lowercase WASD, J/K and U/I, with `t` for Start, `h` for Select, `x` and
 Capitals are the second player's buttons. For the NES light gun, `10:-@120,80!`
 aims at a pixel and `!` holds the trigger.
 
-Nintendo 3DS cartridges cannot be played yet. For work on them a decrypted one
-can be run like a replay, and both screens are written as one picture. WASD
-moves the circle pad and in capitals the D-pad, and `@X,Y` touches the lower
-screen. `log` at the end lists what the game asks of the system.
+For Nintendo 3DS cartridges there is `--ctr` instead, which writes both screens as one
+picture. WASD moves the stick and in capitals the D-pad, and `@X,Y` touches
+the lower screen. It starts with the saves next to the cartridge, but writes
+them only with `save` at the end. `log` there lists what the game asks of the system,
+and `sound` writes everything that was heard as a WAV file instead of the picture.
 
 ```sh
 ./target/ectoplasm --ctr game.3ds 400:- 5:t 100:- 4:-@160,120 60:- > screens.ppm

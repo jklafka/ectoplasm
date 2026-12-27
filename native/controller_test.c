@@ -7,6 +7,7 @@ int main(void) {
     assert(cartridgeSystem("game.gbc") == GameBoy);
     assert(cartridgeSystem("test.Nes") == Nintendo);
     assert(cartridgeSystem("cart.smc") == SuperNintendo);
+    assert(cartridgeSystem("game.CCI") == Nintendo3DS && cartridgeSystem("game.3ds") == Nintendo3DS);
     assert(cartridgeSystem("game.sfc.blood.state0") < 0);
     Layout profiles[SystemCount];
     for (int i = 0; i < SystemCount; ++i) profiles[i] = standardLayout;

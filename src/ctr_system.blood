@@ -48,6 +48,9 @@ priv struct System {
     priv woken: bool
     priv files: Vec<SaveFile>
     priv formatted: bool
+    /// The saves differ from the file on the computer since this picture.
+    priv changed: bool
+    priv changed_at: u64
     priv format: [u32; 4]
     priv archives: Vec<u32>
     priv shown: [Shown; 2]
@@ -59,12 +62,15 @@ priv struct System {
     priv sound_on: bool
     priv sound_at: u64
     priv pipe: Vec<u32>
+    priv speech: Speech
+    /// Where the sound processor's memory starts, in bytes.
+    priv sound_from: u64
 }
 
 priv fn new_system() -> System {
     System { notified: NEVER, resumed: NEVER, lock: NEVER, graphics: NEVER, ready: NEVER, sensors: [NEVER; 5], sound: NEVER, sound_ready: NEVER,
-        graphics_page: 0, button_page: 0, woken: false, files: [], formatted: false, format: [0; 4], archives: [],
-        shown: [Shown { at: 0, stride: 720, format: 1 }; 2], keys: 0, stick: 0, touch: 0, updates: 0, later: [], sound_on: false, sound_at: FOREVER, pipe: [] }
+        graphics_page: 0, button_page: 0, woken: false, files: [], formatted: false, changed: false, changed_at: 0, format: [0; 4], archives: [],
+        shown: [Shown { at: 0, stride: 720, format: 1 }; 2], keys: 0, stick: 0, touch: 0, updates: 0, later: [], sound_on: false, sound_at: FOREVER, pipe: [], speech: new_speech(), sound_from: 0 }
 }
 
 /// What is there before the program starts.
@@ -74,6 +80,7 @@ priv fn open_system(mut c: Ctr) {
     map_range(mut c.cpu.memory, 0x1ff80000, page, 2)
     let sound = spare_pages(mut c.cpu.memory, 128)
     map_range(mut c.cpu.memory, 0x1ff00000, sound, 128)
+    c.system.sound_from = sound * 4096
     c.system.graphics_page = spare_pages(mut c.cpu.memory, 1)
     c.system.button_page = spare_pages(mut c.cpu.memory, 1)
     // The version of the system, twice, and how memory is divided.
@@ -135,7 +142,7 @@ priv fn get_bytes(mut c: Ctr, addr: u32, count: u32) -> Vec<u8> {
     out
 }
 
-priv fn serve_request(mut c: Ctr, at: u64) needs { std.sys.Fs } {
+priv fn serve_request(mut c: Ctr, at: u64) needs { std.tasks.Tasks, std.sys.Fs } {
     let head = request_word(mut c, 0)
     let command = head >> 16
     let name = c.things[at].name.clone()
@@ -313,6 +320,11 @@ priv fn read_path(mut c: Ctr, kind: u32, size: u32, addr: u32) -> str {
     out
 }
 
+priv fn mark_changed(mut c: Ctr) {
+    c.system.changed = true
+    c.system.changed_at = c.frames
+}
+
 priv fn save_file(c: Ctr, path: str) -> u64 {
     for i in 0..c.system.files.len() { if c.system.files[i].path == path { return i } }
     NEVER
@@ -332,6 +344,7 @@ priv fn open_path(mut c: Ctr, archive: u32, path: str, flags: u32) -> u32 {
     if at == NEVER {
         if (flags & 4) == 0 { return 0 }
         c.system.files.push(SaveFile { path: path.clone(), data: [] })
+        mark_changed(mut c)
         at = c.system.files.len() - 1
     }
     thing.name = "save"
@@ -363,6 +376,7 @@ priv fn serve_files(mut c: Ctr, command: u32) {
             let path = read_path(mut c, request_word(mut c, 4), request_word(mut c, 5), request_word(mut c, 7))
             let at = save_file(c, path)
             if at != NEVER { c.system.files[at] = SaveFile { path: "", data: [] } }
+            mark_changed(mut c)
             done(mut c, command, if at == NEVER { NOT_FOUND } else { OK })
         },
         0x808 => {
@@ -370,6 +384,7 @@ priv fn serve_files(mut c: Ctr, command: u32) {
             let size = std.num.min(request_word(mut c, 7), 0x1000000u32).to_u64()
             note(mut c, "creates $path of $size bytes")
             if save_file(c, path) == NEVER { c.system.files.push(SaveFile { path: path, data: Vec.filled(size, 0u8) }) }
+            mark_changed(mut c)
             done(mut c, command, OK)
         },
         0x80c => {
@@ -386,6 +401,7 @@ priv fn serve_files(mut c: Ctr, command: u32) {
         0x80f | 0x84c => {
             c.system.formatted = true
             c.system.files.clear()
+            mark_changed(mut c)
             if command == 0x84c {
                 // Size, folders, files, and whether the console keeps two copies.
                 c.system.format = [request_word(mut c, 4) * 512, request_word(mut c, 5), request_word(mut c, 6), request_word(mut c, 9) & 255]
@@ -436,6 +452,7 @@ priv fn serve_file(mut c: Ctr, at: u64, command: u32) needs { std.sys.Fs } {
             }
             while c.system.files[start].data.len() < from + bytes.len() { c.system.files[start].data.push(0) }
             for i in 0..bytes.len() { c.system.files[start].data[from + i] = bytes[i] }
+            mark_changed(mut c)
             reply(mut c, command, OK, 1, [count])
         },
         0x804 => reply(mut c, command, OK, 2, [(size & 0xffffffff).to_u32(), (size >> 32).to_u32()]),
@@ -445,6 +462,7 @@ priv fn serve_file(mut c: Ctr, at: u64, command: u32) needs { std.sys.Fs } {
                 let data = Vec.filled(wanted, 0u8)
                 for i in 0..std.num.min(wanted, size) { data[i] = c.system.files[start].data[i] }
                 c.system.files[start].data = data
+                mark_changed(mut c)
             }
             done(mut c, command, OK)
         },
@@ -462,7 +480,7 @@ priv fn serve_file(mut c: Ctr, at: u64, command: u32) needs { std.sys.Fs } {
 
 // Pictures.
 
-priv fn serve_graphics(mut c: Ctr, command: u32) {
+priv fn serve_graphics(mut c: Ctr, command: u32) needs { std.tasks.Tasks } {
     match command {
         1 | 2 => {
             let to = request_word(mut c, 1)
@@ -535,7 +553,7 @@ priv fn finish_after(mut c: Ctr, wait: u64, what: u32) { c.system.later.push(Lat
 
 /// Do the graphics commands that a program put in the shared page.
 @overflow(wrap)
-priv fn run_queue(mut c: Ctr) {
+priv fn run_queue(mut c: Ctr) needs { std.tasks.Tasks } {
     let base = c.system.graphics_page * 1024 + 0x200
     while true {
         let head = c.cpu.memory.words[base]
@@ -634,8 +652,8 @@ priv fn update_buttons(mut c: Ctr) {
     }
 }
 
-// Sound. The program that games load into the sound processor is not run. It
-// is answered for, so that games go on, but nothing is heard yet.
+// Sound. The program that games load into the sound processor is not run. See
+// ctr_sound.blood for what is done instead.
 
 /// Where the structures of the sound processor are, in its own addresses.
 priv const SOUND_PARTS: [u32; 15] = [0x8000, 0x8010, 0x8910, 0x89a0, 0x8b20, 0x8b90, 0x8bb0, 0x8cf0, 0x9bf0, 0xa500, 0xa510, 0xa5b0, 0xa650, 0xa6f0, 0xa700]
@@ -654,6 +672,7 @@ priv fn serve_sound(mut c: Ctr, command: u32) {
                     c.system.pipe = [15]
                     for part in SOUND_PARTS { c.system.pipe.push(part) }
                     c.system.sound_on = true
+                    c.system.speech = new_speech()
                     c.system.sound_at = c.ticks + SOUND_STEP
                     let to = c.system.sound
                     signal(mut c, to)
@@ -698,12 +717,14 @@ priv fn serve_sound(mut c: Ctr, command: u32) {
 /// The sound processor took one more step.
 priv fn sound_step(mut c: Ctr) {
     c.system.sound_at += SOUND_STEP
+    let start = c.system.sound_from
+    speak(mut c.system.speech, mut c.cpu.memory.words, [start + 0x50000, start + 0x70000])
     let to = c.system.sound
     signal(mut c, to)
 }
 
 /// What services have to do by now.
-priv fn run_later(mut c: Ctr) {
+priv fn run_later(mut c: Ctr) needs { std.tasks.Tasks } {
     let left: Vec<Later> = []
     let now: Vec<u32> = []
     for job in c.system.later {
