@@ -20,7 +20,7 @@ game=
 trap 'kill $game $screen 2>/dev/null || true' EXIT
 fail() { echo "FAILED: $1"; cat "$out/player.txt"; exit 1; }
 sleep 2
-./target/ectoplasm --play >"$out/player.txt" 2>&1 &
+"${PLAYER:-./target/ectoplasm}" --play >"$out/player.txt" 2>&1 &
 game=$!
 sleep 3
 kill -0 $game 2>/dev/null || fail "the player stopped early"
@@ -71,9 +71,9 @@ wait $game || fail "the player ended with an error"
 # Pick the cartridge by system, then continue it from Recently Played.
 games="$HOME/.local/share/ectoplasm/games"
 mkdir -p "$games"
-./target/ectoplasm --paddle-rom > "$games/paddle.gba"
+"${PLAYER:-./target/ectoplasm}" --paddle-rom > "$games/paddle.gba"
 again() {
-    ./target/ectoplasm --play >"$out/player.txt" 2>&1 &
+    "${PLAYER:-./target/ectoplasm}" --play >"$out/player.txt" 2>&1 &
     game=$!
     window=$(xdotool search --sync --onlyvisible --class ectoplasm | head -1)
     xdotool windowfocus --sync "$window"
@@ -115,7 +115,7 @@ twin=
 trap 'kill $game $twin $screen 2>/dev/null || true' EXIT
 start() { # Start a player with this home and set $process and $window.
     before=$(xdotool search --onlyvisible --class ectoplasm 2>/dev/null || true)
-    HOME=$1 ./target/ectoplasm --play "$2" >>"$out/player.txt" 2>&1 &
+    HOME=$1 "${PLAYER:-./target/ectoplasm}" --play "$2" >>"$out/player.txt" 2>&1 &
     process=$!
     window=
     for _ in 1 2 3 4 5 6 7 8 9 10; do

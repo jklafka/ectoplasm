@@ -3,6 +3,9 @@
 The [macOS player](docs/GUIDE.md) runs external ROMs. These results describe
 specific builds and checkpoints. Replays start with fresh cartridge storage.
 
+The [Windows player](installation.md#windows) is experimental. Local play is the first target.
+Device pairing and the optional mGBA comparison are unavailable on Windows.
+
 ## Consoles
 
 Each console is written from scratch in Blood and plugs into the `Console`

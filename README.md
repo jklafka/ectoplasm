@@ -5,11 +5,11 @@
 >
 > — H. P. Lovecraft, [*The Nameless City*](https://www.hplovecraft.com/writings/texts/fiction/nc.aspx)
 
-Ectoplasm is a multi-system emulator for macOS, Linux, and iPhone written in [Blood](https://github.com/anomalyco/blood).
+Ectoplasm is a multi-system emulator for macOS, Windows, Linux, and iPhone written in [Blood](https://github.com/anomalyco/blood).
 
 ## Support
 
-All three apps open the formats below. Compatibility reflects tests of the shared emulator core. Individual games may vary by OS.
+Compatibility reflects tests of the shared emulator core. Individual games may vary by OS.
 
 | System | Cartridge formats | Compatibility |
 | --- | --- | --- |
@@ -20,16 +20,15 @@ All three apps open the formats below. Compatibility reflects tests of the share
 | 8-bit home console | `.nes` | Playable with select cartridge boards |
 | 16-bit home console | `.sfc`, `.smc` | Playable for NTSC games without extra cartridge processors |
 
+## Installation
+
+**[Download and install Ectoplasm](installation.md)**. The packaged apps run without Blood.
+
 | Operating system | How to play |
 | --- | --- |
-| [macOS 15+](docs/GUIDE.md#install-on-a-mac) | Install the release on Apple silicon with the command below |
-| [Linux](docs/GUIDE.md#linux) | Build from source with Clang, LLD, and SDL3 |
-| [iOS 17+](docs/GUIDE.md#iphone) | Build the iPhone app in Xcode on a Mac |
-
-## Install on macOS
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/jklafka/ectoplasm/main/install.sh | sh
-```
+| [macOS 15+](installation.md#macos) | Drag the Apple silicon app to Applications |
+| [Windows 10 or 11](installation.md#windows) | Extract the experimental x64 ZIP and open Ectoplasm.exe |
+| [Linux](installation.md#linux) | Install the Debian 13 amd64 package or [build from source](docs/GUIDE.md#linux) |
+| [iOS 17.4+](installation.md#iphone) | Sign the IPA with AltStore Classic or [build in Xcode](docs/GUIDE.md#iphone) |
 
 [Guide](docs/GUIDE.md) · [Architecture](architecture.md) · [Roadmap](ROADMAP.md)
