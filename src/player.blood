@@ -10,6 +10,7 @@ priv extern service Window {
     fn tell(text: [u8]) = "gba_window_tell"
     fn games(folder: [u8]) = "gba_window_games"
     fn state(bits: u64) = "gba_window_state"
+    fn game(path: [u8]) = "gba_window_game"
     fn title(text: [u8]) = "gba_window_title"
     fn has_time() -> u64 = "gba_window_has_time"
     fn present(pixels: [u8]) = "gba_window_present"
@@ -52,12 +53,13 @@ priv fn update<C: Console>(mut m: C, mut controls: Controls, keys: u64, cart: Ve
 /// commands, so move them next to the pad.
 priv fn pad_bits(keys: u64) -> u64 { (keys & 1023) | (((keys >> 24) & 0x3fffffff) << 10) }
 
-/// Clicks on the bar at the bottom of the window arrive as status bits 8 to 11.
+/// Clicks on the bar and menu commands arrive as status bits 8 to 11 and 17.
 priv fn bar_actions(status: u64) -> u64 {
     (if (status & 256) != 0 { PAUSE } else { 0 })
         | (if (status & 512) != 0 { SAVE_STATE } else { 0 })
         | (if (status & 1024) != 0 { LOAD_STATE } else { 0 })
         | (if (status & 2048) != 0 { MUTE } else { 0 })
+        | (if (status & 131072) != 0 { UNDO_LOAD } else { 0 })
 }
 
 priv fn player<C: Console>(cart: Vec<u8>, rom_path: str, config: str, history: u64, mut sync: Sync) -> u8 needs { Window, Nearby, std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
@@ -69,6 +71,7 @@ priv fn player<C: Console>(cart: Vec<u8>, rom_path: str, config: str, history: u
     let available = true
     let save_path = if rom_path.is_empty() { "" } else { "$rom_path.blood.sav" }
     let slots = new_slots(rom_path, cart)
+    Window.game(std.bytes.of_str(rom_path).view_of())
     enter_game(mut sync, rom_path, slots.rom.to_vec())
     if !restore_save_data(mut m, save_path)? {
         std.sys.Stdio.eprintln("Expected exactly ${m.battery().len()} bytes in $save_path. File left unchanged.")
@@ -117,6 +120,7 @@ priv fn player<C: Console>(cart: Vec<u8>, rom_path: str, config: str, history: u
         if (edge & MUTE) != 0 { muted = !muted }
         // Write a loaded battery save before the game can change it again.
         state_command(mut m, mut slots, edge)
+        slot_choice(mut m, mut slots, status)
         if (edge & FAST_LOCK) != 0 {
             pace.locked = !pace.locked
             notify(mut slots, if pace.locked { "Fast forward locked at ${speed_name(pace)}" } else { "Normal speed" })
@@ -173,12 +177,12 @@ priv fn player<C: Console>(cart: Vec<u8>, rom_path: str, config: str, history: u
         let notice = slots.notice.clone()
         if notice.is_empty() && rewinding { notice = "Rewinding" }
         if notice.is_empty() && fast { notice = "Fast forward, ${speed_name(pace)}" }
-        let caption = title(map, paused, notice)
+        let caption = title(notice)
         if caption != shown {
             Window.title(std.bytes.of_str(caption).view_of())
             shown = caption
         }
-        Window.state((if controls.paused { 1 } else { 0 }) | (if muted { 2 } else { 0 }))
+        Window.state((if controls.paused { 1 } else { 0 }) | (if muted { 2 } else { 0 }) | (slots.slot << 4))
         Window.present(out.view_of())
     }
     // Rewinding leaves the older battery save unwritten until play resumes.

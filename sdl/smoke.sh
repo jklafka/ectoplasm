@@ -142,7 +142,7 @@ grep -q '^peer ' "$games/.devices" || fail "the players did not pair"
 sleep 2
 shot asked
 # This screen has no window manager to give the question the keyboard.
-question=$(xdotool search --onlyvisible --name '^Ectoplasm$' | head -1)
+question=$(xdotool search --onlyvisible --name '^Another device$' | head -1)
 [ -n "$question" ] || fail "nothing was asked"
 xdotool windowfocus --sync "$question"
 xdotool key Return # Continue.

@@ -225,18 +225,5 @@ priv fn controls_text(map: Vec<u64>) -> str {
     out
 }
 
-priv fn title(map: Vec<u64>, paused: bool, notice: str) -> str {
-    let out = if paused { "Ectoplasm  •  Paused" } else { "Ectoplasm" }
-    if !notice.is_empty() {
-        out.push("    |    $notice")
-        return out
-    }
-    out.push("    |")
-    let names = action_names()
-    let first: u64 = if paused { 11 } else { 0 }
-    for i in first..17 {
-        let show = i < 2 || (i > 9 && i != 12 && i != 14) || (paused && i == 12)
-        if show { out.push("    ${names[i].replace("_", " ")} ${binding(map, i, PAD)}") }
-    }
-    out
-}
+/// The window's title. What just happened shows for a moment.
+priv fn title(notice: str) -> str { if notice.is_empty() { "Ectoplasm" } else { "Ectoplasm    |    $notice" } }
