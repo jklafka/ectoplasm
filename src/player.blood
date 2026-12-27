@@ -8,6 +8,7 @@ priv extern service Window {
     fn pointer() -> u64 = "gba_window_pointer"
     fn chosen(mut path: [u8]) -> u64 = "gba_window_chosen"
     fn tell(text: [u8]) = "gba_window_tell"
+    fn games(folder: [u8]) = "gba_window_games"
     fn state(bits: u64) = "gba_window_state"
     fn title(text: [u8]) = "gba_window_title"
     fn has_time() -> u64 = "gba_window_has_time"
@@ -176,7 +177,7 @@ priv fn player<C: Console>(cart: Vec<u8>, rom_path: str, config: str, history: u
         Window.present(out.view_of())
     }
     // Rewinding leaves the older battery save unwritten until play resumes.
-    flush_save_data(mut m, save_path)?
+    keep_battery(mut m, save_path)?
     if !auto_save(mut m, slots) { std.sys.Stdio.eprintln("Could not write the automatic save state.") }
     if another { OPEN_ANOTHER } else { 0 }
 }
@@ -221,7 +222,8 @@ priv fn cart_problem(cart: Vec<u8>) -> str {
 }
 
 /// Play cartridges until the window closes. An empty path is the built-in game.
-priv fn play_all(first: str, config: str, history: u64) -> u8 needs { Window, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+/// Cartridges chosen on the way are copied to the folder `games`, if it has a name.
+priv fn play_all(first: str, games: str, config: str, history: u64) -> u8 needs { Window, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
     let path = first.clone()
     let cart = if path.is_empty() { paddle() } else { std.sys.Fs.read(path)? }
     let problem = cart_problem(cart)
@@ -239,12 +241,20 @@ priv fn play_all(first: str, config: str, history: u64) -> u8 needs { Window, st
         } else {
             player<Machine>(cart, path, config, history)?
         }
+        if (code == 0 || code == OPEN_ANOTHER) && !remember_game(games, path) {
+            std.sys.Stdio.eprintln("Could not note the last game in $games.")
+        }
         if code != OPEN_ANOTHER { return code }
         let next = chosen_path()
+        if next.is_empty() {
+            path = ""
+            cart = paddle()
+            continue
+        }
         let data = std.sys.Fs.read(next) catch { std.sys.IoError { .. } => [] }
         let reason = if data.is_empty() { "The file could not be read." } else { cart_problem(data) }
         if reason.is_empty() {
-            path = next
+            path = own_copy(games, next, data)
             cart = data
         } else {
             Window.tell(std.bytes.of_str(reason).view_of())

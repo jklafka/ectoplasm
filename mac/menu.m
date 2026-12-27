@@ -4,36 +4,71 @@
 
 static MenuCommand waiting;
 static bool (*shapeOn)(void); // Null when the console has no other shape.
+static NSString *games;
+static void (*playGame)(const char *path);
 
-@interface PlayerMenu : NSObject <NSMenuItemValidation>
+@interface PlayerMenu : NSObject <NSMenuItemValidation, NSMenuDelegate>
 @end
 
 @implementation PlayerMenu
 - (void)choose:(NSMenuItem *)item { waiting = (MenuCommand)item.tag; }
+- (void)play:(NSMenuItem *)item { playGame([item.representedObject UTF8String]); }
+- (void)showFolder:(NSMenuItem *)item {
+    [NSFileManager.defaultManager createDirectoryAtPath:games withIntermediateDirectories:YES attributes:nil error:nil];
+    [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:games isDirectory:YES]];
+}
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
-    if (item.tag != menuShape) return YES;
+    if (item.action != @selector(choose:) || item.tag != menuShape) return YES;
     item.state = shapeOn && shapeOn();
     return shapeOn != NULL;
+}
+
+- (void)add:(NSString *)title path:(NSString *)path to:(NSMenu *)list {
+    NSMenuItem *item = [list addItemWithTitle:title action:@selector(play:) keyEquivalent:@""];
+    item.target = self;
+    item.representedObject = path;
+}
+
+// Read the folder each time the menu opens, since games can come from Finder too.
+- (void)menuNeedsUpdate:(NSMenu *)list {
+    [list removeAllItems];
+    NSArray *files = [[NSFileManager.defaultManager contentsOfDirectoryAtPath:games error:nil]
+        sortedArrayUsingSelector:@selector(localizedStandardCompare:)];
+    for (NSString *name in files) {
+        if ([name hasPrefix:@"."] || [name containsString:@".blood."]) continue; // Not saves.
+        [self add:name.stringByDeletingPathExtension path:[games stringByAppendingPathComponent:name] to:list];
+    }
+    if (list.numberOfItems) [list addItem:NSMenuItem.separatorItem];
+    [self add:@"Built-in Paddle Game" path:@"" to:list];
+    [list addItem:NSMenuItem.separatorItem];
+    [list addItemWithTitle:@"Show Games in Finder" action:@selector(showFolder:) keyEquivalent:@""].target = self;
 }
 @end
 
 static PlayerMenu *menu;
 
-static void add(NSString *title, NSString *command, NSString *key, MenuCommand tag, NSInteger place) {
+static NSMenu *addMenu(NSString *title, NSInteger place) {
     NSMenuItem *holder = [NSMenuItem new];
     holder.submenu = [[NSMenu alloc] initWithTitle:title];
-    NSMenuItem *item = [holder.submenu addItemWithTitle:command action:@selector(choose:) keyEquivalent:key];
-    item.target = menu;
-    item.tag = tag;
     [NSApp.mainMenu insertItem:holder atIndex:MIN(place, NSApp.mainMenu.numberOfItems)];
+    return holder.submenu;
 }
 
-void menu_open(bool (*shape)(void)) {
+static void add(NSString *title, NSString *command, NSString *key, MenuCommand tag, NSInteger place) {
+    NSMenuItem *item = [addMenu(title, place) addItemWithTitle:command action:@selector(choose:) keyEquivalent:key];
+    item.target = menu;
+    item.tag = tag;
+}
+
+void menu_open(bool (*shape)(void), const char *folder, void (*play)(const char *path)) {
     shapeOn = shape;
     if (menu) return;
     menu = [PlayerMenu new];
+    games = @(folder ?: "");
+    playGame = play;
     add(@"File", @"Open…", @"o", menuOpen, 1);
-    add(@"View", @"Television Pixel Shape", @"", menuShape, 2);
+    addMenu(@"Games", 2).delegate = menu;
+    add(@"View", @"Television Pixel Shape", @"", menuShape, 3);
 }
 
 MenuCommand menu_take(void) {

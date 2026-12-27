@@ -204,6 +204,8 @@ uint64_t gba_window_chosen(uint8_t *out, size_t capacity) {
     }
 }
 
+void gba_window_games(const uint8_t *folder, size_t length) {} // library.m has them.
+
 void gba_window_tell(const uint8_t *bytes, size_t length) {
     @autoreleasepool {
         pthread_mutex_lock(&lock);

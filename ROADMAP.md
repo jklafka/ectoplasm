@@ -335,6 +335,17 @@ Fed 0.2% too fast, a real sound device settled at 15 to 44 ms of waiting sound.
 Not tried: a real Linux desktop, Wayland, a real gamepad, audible sound, the
 open dialog, and the mGBA comparison on Linux.
 
+## Games folder and continuing
+
+Opened cartridges are copied to the player's own folder with their saves, and
+the next start continues the last game. Synthetic tests cover copying, equal
+names and what is remembered. On a Mac, Fire Emblem opened as Finder does came
+back on the menu it was closed on, and the original files did not change. CI
+closes and continues the built-in game on Linux.
+
+Not tried: clicking the Games menu by hand. A program checked its entries and
+what they open.
+
 ## iPhone app
 
 CI compiles it for a phone and plays the built-in game in the iPhone 16 Pro

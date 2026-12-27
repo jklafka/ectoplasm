@@ -27,7 +27,9 @@ stop this, run:
 defaults write io.github.jklafka.ectoplasm AutoUpdate -bool false
 ```
 
-Open a cartridge with Command-O, or from Finder with **Open With**. The app is
+Open a cartridge with Command-O, or from Finder with **Open With**. Once is
+enough: the app copies it, and any saves next to it, to its own folder and lists it in the
+**Games** menu. See [Your games](#your-games). The app is
 not signed with an Apple developer certificate. If you download
 `Ectoplasm.zip` from the [releases](https://github.com/jklafka/ectoplasm/releases)
 in a browser instead, macOS blocks the first launch. Allow it under
@@ -73,7 +75,8 @@ Once a light gun is in use, only the bottom edge of the window brings it up.
 **M** toggles sound, **P** pauses or resumes, **N** advances a single paused frame, **R** resets
 and **Escape** closes the window. Switching away pauses execution and releases
 all buttons. Resize the window for integer scaling, or press Control-Command-F for full screen.
-**Command-O** opens another cartridge after saving the current game's state.
+**Command-O** opens another cartridge after saving the current game's state,
+and the **Games** menu goes back to one you have opened before.
 **View > Television Pixel Shape** shows NES and Super Nintendo games slightly
 wider, as a television did. It is on at first.
 
@@ -106,7 +109,7 @@ file on the window opens it.
 | Control-T | Television pixel shape |
 | Control-Q or Control-W | Quit |
 
-The open dialog needs a desktop portal or `zenity`.
+The open dialog needs a desktop portal or `zenity`. It starts in the folder with your games.
 
 ### iPhone
 
@@ -133,6 +136,22 @@ and the light gun are not supported on the phone.
 The app saves when you leave it, and a game goes on from there when you open it
 again. If the game has written a newer battery save since then, it starts from
 that save instead. The phone's silent switch also silences games.
+
+## Your games
+
+A cartridge that you open in the window is copied to
+`~/Library/Application Support/Ectoplasm/Games` on macOS or
+`~/.local/share/ectoplasm/games` on Linux, with the saves next to it. From then on
+the player uses the copy, so you can delete or move the original. New saves go next to
+the copy. **Games > Show Games in Finder** opens the folder. Back it up to keep your
+progress, and delete a game there to take it off the list. A cartridge given on
+the command line plays from where it is and is not copied.
+
+Closing the window saves the exact moment. The next start opens the same game and
+goes on from there, and so does choosing a game again from the menu. Press R to
+start the game over from its battery save. If that save is newer than the moment,
+the game starts from the save. After a crash the player opens the built-in game
+instead of the one that crashed.
 
 ## Controls
 
@@ -215,7 +234,7 @@ and run the player from this directory after building it.
 Use J to advance, WASD to move, and Return for Start. A game decides when
 to save. The player atomically writes changed cartridge storage next to the
 ROM after a frame. For example, `2048.gba.blood.sav` stores 2048-GBA's SRAM.
-Keep the ROM in a writable folder and back up important progress. The player
+Keep a ROM that you play from the command line in a writable folder and back up important progress. The player
 rejects an unexpected save length. Reset preserves battery memory.
 
 SDK markers select Flash (64 or 128 KiB) or serial EEPROM (8 KiB backing
@@ -276,7 +295,8 @@ that draw 239 lines show the middle 224.
 
 A state stores the whole machine, so it resumes exactly where you left off.
 Slots 1 to 9 are yours. Slot 0 is written when you quit, and the one before it
-is kept with `.bak` added. States sit next to the ROM as
+is kept with `.bak` added. A game goes
+on from it the next time you play it. States sit next to the ROM as
 `2048.gba.blood.state1` and so on. The built-in game has no file, so it has
 no states. The window title shows the slot and the result.
 
