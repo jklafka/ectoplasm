@@ -194,7 +194,7 @@ test "slots save, load, undo and back up the battery save" {
         slot_choice(mut m, mut s, (1 << 18) | (11 << 20))
         slot_choice(mut m, mut s, 5 << 20)
         assert s.slot == 0
-        for _ in 0..150 { state_command(mut m, mut s, 0) }
+        for _ in 0..240 { state_command(mut m, mut s, 0) }
         assert s.notice == ""
     }
 }

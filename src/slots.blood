@@ -23,7 +23,7 @@ priv fn slot_path(s: Slots, slot: u64) -> str { "${s.rom_path}.blood.state$slot"
 
 priv fn notify(mut s: Slots, text: str) {
     s.notice = text.clone()
-    s.frames_left = 150
+    s.frames_left = 240
 }
 
 priv fn state_command<C: Console>(mut m: C, mut s: Slots, edge: u64) needs { std.sys.Fs } {

@@ -1,7 +1,6 @@
 namespace ectoplasm
 
-// Measures how fast a device runs a Nintendo 3DS cartridge. Phones do this
-// instead of playing until they have controls for two screens.
+// Measures how fast a device runs a Nintendo 3DS cartridge.
 
 /// Seconds of the game, from power-on and without any input.
 priv const SPEED_SECONDS: u64 = 60
@@ -28,14 +27,13 @@ priv fn speed_of(taken: [u64]) -> u64 {
     if sum == 0 { 0 } else { taken.len() * SPEED_FRAMES * 1000000000 / sum }
 }
 
-/// The first line is a title.
 priv fn speed_text(t: Timing) -> str {
     let count = t.taken.len()
-    if count == 0 { return "Speed test\nNothing was measured." }
+    if count == 0 { return "Nothing was measured." }
     let worst: u64 = 0
     for i in 0..count { if t.taken[i] > t.taken[worst] { worst = i } }
     let part = std.num.min(10, count)
-    let out = "Speed test\nPictures per second over $count seconds of the game. The console shows 60.\n"
+    let out = "Pictures per second over $count seconds of the game. The console shows 60.\n"
     out.push("\nAverage: ${speed_of(t.taken.view_of())}")
     out.push("\nSlowest second: ${speed_of(t.taken[worst..worst + 1])} (number ${worst + 1})")
     out.push("\nFirst $part seconds: ${speed_of(t.taken[0..part])}")
@@ -67,48 +65,6 @@ priv fn try_speed(path: str) -> u8 needs { std.tasks.Tasks, std.sys.Stdio, std.s
     for one in t.taken { each.push(" ${SPEED_FRAMES * 1000000000 / one}") }
     std.sys.Stdio.write_out(std.bytes.of_str("${speed_text(t)}\n\nEach second:$each\n").view_of())?
     0
-}
-
-/// Measure in the window and tell the result. Saves are read but never written.
-priv fn play_speed(path: str) -> u8 needs { std.tasks.Tasks, Window, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
-    if Window.open(CTR_WIDTH, CTR_HEIGHT, CTR_FRAME, CTR_CLOCK, 0) == 0 { return 1 }
-    defer Window.close()
-    Window.stop_audio()
-    let t = Timing { taken: [], hollow: [] }
-    let out: Vec<u8> = []
-    for turn in 0..2 {
-        let why = ""
-        let .Some(c) = start_ctr(path, mut why) else {
-            Window.tell(std.bytes.of_str(why).view_of())
-            return OPEN_ANOTHER
-        }
-        c.gpu.hollow = turn == 1
-        for second in 0..SPEED_SECONDS {
-            let text = title("Speed test, ${turn * SPEED_SECONDS + second + 1} of ${2 * SPEED_SECONDS}")
-            Window.title(std.bytes.of_str(text).view_of())
-            let taken: u64 = 0
-            for _ in 0..SPEED_FRAMES / 6 {
-                let status = Window.poll()
-                if (status & 5) != 0 { return if (status & 4) != 0 { OPEN_ANOTHER } else { 0 } }
-                taken += time_frames(mut c, 6)
-                if !c.stopped.is_empty() {
-                    std.sys.Stdio.eprintln(c.stopped)
-                    Window.tell(std.bytes.of_str("Speed test\nThe game stopped. ${c.stopped}").view_of())
-                    return OPEN_ANOTHER
-                }
-                if turn == 0 {
-                    ctr_picture(mut c, true, mut out)
-                    Window.present(out.view_of())
-                }
-            }
-            if turn == 0 { t.taken.push(taken) } else { t.hollow.push(taken) }
-        }
-    }
-    Window.title(std.bytes.of_str(title("")).view_of())
-    let text = speed_text(t)
-    std.sys.Stdio.eprintln(text)
-    Window.tell(std.bytes.of_str(text).view_of())
-    OPEN_ANOTHER
 }
 
 test "the speed test finds the average and the slowest second" {

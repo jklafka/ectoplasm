@@ -6,11 +6,16 @@
 #include <string.h>
 #include "../native/bar.h"
 
-enum { capacity = 8192, chunk = 1024, most = 5120 };
+enum { capacity = 16384, chunk = 1024 };
 static AudioQueueRef queue;
 static int16_t ring[capacity];
 static _Atomic uint64_t produced, consumed;
 static bool started;
+static _Atomic int rest = 2048; // Samples that should wait, besides those in Core Audio.
+static bool dry;                // Silent until enough samples wait again. Only for fill.
+
+// A longer rest covers pictures that take long, and makes the sound later.
+void sound_rest(int samples) { atomic_store(&rest, samples); }
 
 // Samples waiting beyond those already handed to Core Audio, or -1 while quiet.
 int64_t sound_waiting(void) {
@@ -22,13 +27,25 @@ static void fill(void *ctx, AudioQueueRef q, AudioQueueBufferRef buffer) {
     int16_t *out = buffer->mAudioData;
     uint64_t read = atomic_load(&consumed);
     uint64_t available = atomic_load(&produced) - read;
+    uint64_t enough = atomic_load(&rest);
     // Sound that piles up while the device starts would stay late for good.
-    if (available > most) {
-        read += (available - most / 2) & ~1ULL;
+    if (available > enough + 3 * chunk) {
+        read += (available - enough - chunk) & ~1ULL;
         available = atomic_load(&produced) - read;
     }
-    size_t count = available < chunk ? available : chunk;
-    for (size_t i = 0; i < count; ++i) out[i] = ring[(read + i) % capacity];
+    // Once nothing is left, one short silence sounds better than a break in
+    // every buffer until the reserve has slowly grown back.
+    bool rising = dry && available >= enough, falling = !dry && available < chunk;
+    if (rising) dry = false;
+    size_t count = dry ? 0 : available < chunk ? available : chunk;
+    for (size_t i = 0; i < count; ++i) {
+        int32_t sample = ring[(read + i) % capacity];
+        // Fade out and in, because a sudden step is a click.
+        if (rising) sample = sample * (int32_t)i / chunk;
+        if (falling) sample = sample * (int32_t)(count - i) / (int32_t)count;
+        out[i] = (int16_t)sample;
+    }
+    if (falling) dry = true;
     memset(out + count, 0, (chunk - count) * sizeof(*out));
     atomic_store(&consumed, read + count);
     buffer->mAudioDataByteSize = chunk * sizeof(*out);
@@ -38,7 +55,7 @@ static void fill(void *ctx, AudioQueueRef q, AudioQueueBufferRef buffer) {
 void gba_window_stop_audio(void) {
     if (queue) AudioQueueDispose(queue, true);
     queue = NULL;
-    started = false;
+    started = dry = false;
     atomic_store(&consumed, 0);
     atomic_store(&produced, 0);
 }
@@ -59,7 +76,7 @@ uint64_t gba_window_audio(const int16_t *samples, size_t count) {
     if (count > freeCount) count = freeCount;
     for (size_t i = 0; i < count; ++i) ring[(write + i) % capacity] = samples[i];
     atomic_store(&produced, write + count);
-    if (!started && write + count >= 3 * chunk) {
+    if (!started && write + count >= 3 * chunk + (uint64_t)atomic_load(&rest)) {
         for (int i = 0; i < 3; ++i) {
             AudioQueueBufferRef buffer;
             if (AudioQueueAllocateBuffer(queue, chunk * sizeof(int16_t), &buffer)) goto fail;

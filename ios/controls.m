@@ -26,7 +26,9 @@ static PadButton *button(NSString *title, NSString *spoken, unsigned code) {
 @implementation ControlPad {
     NSArray<PadButton *> *buttons, *arrows; // Up, down, left and right.
     NSMutableSet<UITouch *> *touches, *steering;
-    CGRect cross;
+    CGRect cross, round; // The direction pad and the stick.
+    UIView *base, *knob;
+    UITouch *thumb, *pen; // On the stick and on the lower screen.
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -34,6 +36,16 @@ static PadButton *button(NSString *title, NSString *spoken, unsigned code) {
     self.multipleTouchEnabled = YES;
     touches = [NSMutableSet set];
     steering = [NSMutableSet set];
+    base = [UIView new];
+    base.backgroundColor = [UIColor colorWithWhite:0.45 alpha:0.3];
+    base.isAccessibilityElement = YES;
+    base.accessibilityLabel = @"Circle pad";
+    base.accessibilityTraits = UIAccessibilityTraitAllowsDirectInteraction;
+    knob = [UIView new];
+    knob.backgroundColor = [UIColor colorWithWhite:0.7 alpha:0.6];
+    knob.userInteractionEnabled = base.userInteractionEnabled = NO;
+    [self addSubview:base];
+    [self addSubview:knob];
     arrows = @[button(@"▲", @"Up", padUp), button(@"▼", @"Down", padDown),
                button(@"◀", @"Left", padLeft), button(@"▶", @"Right", padRight)];
     buttons = @[button(@"A", @"A", padA), button(@"B", @"B", padB), button(@"X", @"X", padX), button(@"Y", @"Y", padY),
@@ -56,12 +68,29 @@ static void place(PadButton *b, CGFloat x, CGFloat y, CGFloat width, CGFloat hei
     CGFloat middle = (top + 48 + bottom - 52) / 2;
     CGFloat edge = wide ? 4 : 14;
 
+    base.hidden = knob.hidden = !self.circle;
     cross = CGRectMake(left + edge, middle - size / 2, size, size);
-    CGFloat x = CGRectGetMidX(cross), arm = size / 3;
-    place(arrows[0], x, middle - arm, arm, arm);
-    place(arrows[1], x, middle + arm, arm, arm);
-    place(arrows[2], x - arm, middle, arm, arm);
-    place(arrows[3], x + arm, middle, arm, arm);
+    round = CGRectNull;
+    if (self.circle) {
+        // The stick takes the place of the direction pad, which is less used.
+        size = wide ? MIN(140, area.size.height * 0.36) : MIN(MIN(140, area.size.width * 0.34), area.size.height - 100);
+        CGFloat small = wide ? size * 0.8 : MIN(size * 0.8, area.size.width - 2 * size - 2 * edge - 20);
+        CGFloat upper = wide ? top + 52 + size / 2 : middle;
+        round = CGRectMake(left + edge, upper - size / 2, size, size);
+        cross = wide ? CGRectMake(left + edge + (size - small) / 2, CGRectGetMaxY(round) + 14, small, small)
+            : CGRectMake(CGRectGetMidX(area) - small / 2, middle - small / 2, small, small);
+        if (wide) middle = upper;
+        base.frame = round;
+        base.layer.cornerRadius = size / 2;
+        knob.bounds = CGRectMake(0, 0, size * 0.45, size * 0.45);
+        knob.layer.cornerRadius = size * 0.225;
+        [self moveKnob];
+    }
+    CGFloat x = CGRectGetMidX(cross), y = CGRectGetMidY(cross), arm = cross.size.width / 3;
+    place(arrows[0], x, y - arm, arm, arm);
+    place(arrows[1], x, y + arm, arm, arm);
+    place(arrows[2], x - arm, y, arm, arm);
+    place(arrows[3], x + arm, y, arm, arm);
     for (PadButton *b in arrows) b.layer.cornerRadius = 8;
 
     x = right - edge - size / 2;
@@ -84,9 +113,36 @@ static void place(PadButton *b, CGFloat x, CGFloat y, CGFloat width, CGFloat hei
     CGFloat row = bottom - 22;
     CGFloat step = wide ? 70 : area.size.width / 4;
     place(buttons[8], left + step / 2, row, 60, 36);
+    buttons[8].hidden = self.circle; // Nintendo 3DS games cannot go back.
     place(buttons[6], left + step * 1.5, row, 64, 36);
     place(buttons[7], right - step * 1.5, row, 64, 36);
     place(buttons[9], right - step / 2, row, 60, 36);
+}
+
+// Follow the thumb, but no farther than the edge.
+- (void)moveKnob {
+    CGPoint middle = CGPointMake(CGRectGetMidX(round), CGRectGetMidY(round));
+    double x = 0, y = 0;
+    if (thumb) {
+        CGPoint p = [thumb locationInView:self];
+        double reach = round.size.width * 0.4, far = hypot(p.x - middle.x, p.y - middle.y);
+        double scale = far > reach ? 1 / far : 1 / reach;
+        x = (p.x - middle.x) * scale;
+        y = (p.y - middle.y) * scale;
+    }
+    knob.center = CGPointMake(middle.x + x * round.size.width * 0.32, middle.y + y * round.size.width * 0.32);
+    host_stick(x, -y);
+}
+
+- (void)movePen {
+    if (!pen) {
+        host_touch(-1, 0);
+        return;
+    }
+    CGPoint p = [pen locationInView:self];
+    double x = (p.x - CGRectGetMinX(self.lower)) * 320 / self.lower.size.width;
+    double y = (p.y - CGRectGetMinY(self.lower)) * 240 / self.lower.size.height;
+    host_touch((int)MAX(0, MIN(319, x)), (int)MAX(0, MIN(239, y)));
 }
 
 // The nearest button within a comfortable distance.
@@ -128,15 +184,39 @@ static void place(PadButton *b, CGFloat x, CGFloat y, CGFloat width, CGFloat hei
 
 - (void)touchesBegan:(NSSet<UITouch *> *)began withEvent:(UIEvent *)event {
     for (UITouch *touch in began) {
+        CGPoint p = [touch locationInView:self];
+        if (CGRectContainsPoint(self.lower, p)) { // A second finger there does nothing, as on the console.
+            if (!pen) pen = touch;
+            [self movePen];
+            continue;
+        }
+        if (self.circle && !thumb && CGRectContainsPoint(CGRectInset(round, -14, -14), p)) {
+            thumb = touch;
+            [self moveKnob];
+            continue;
+        }
         [touches addObject:touch];
-        if (CGRectContainsPoint(CGRectInset(cross, -16, -16), [touch locationInView:self])) [steering addObject:touch];
+        CGFloat reach = self.circle ? -6 : -16; // The stick and the buttons are close.
+        if (CGRectContainsPoint(CGRectInset(cross, reach, reach), p)) [steering addObject:touch];
     }
     [self update];
 }
 
-- (void)touchesMoved:(NSSet<UITouch *> *)moved withEvent:(UIEvent *)event { [self update]; }
+- (void)touchesMoved:(NSSet<UITouch *> *)moved withEvent:(UIEvent *)event {
+    if ([moved containsObject:thumb]) [self moveKnob];
+    if ([moved containsObject:pen]) [self movePen];
+    [self update];
+}
 
 - (void)touchesEnded:(NSSet<UITouch *> *)ended withEvent:(UIEvent *)event {
+    if (thumb && [ended containsObject:thumb]) {
+        thumb = nil;
+        [self moveKnob];
+    }
+    if (pen && [ended containsObject:pen]) {
+        pen = nil;
+        [self movePen];
+    }
     [touches minusSet:ended];
     [steering minusSet:ended];
     [self update];

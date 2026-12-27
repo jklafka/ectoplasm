@@ -238,7 +238,7 @@ priv fn play_ctr(path: str, config: str) -> u8 needs { std.tasks.Tasks, Window, 
             if !going {
                 let _ = keep_saves(mut c, true)
                 std.sys.Stdio.eprintln(c.stopped)
-                Window.tell(std.bytes.of_str("The game stopped. ${c.stopped}").view_of())
+                Window.tell(std.bytes.of_str("The game stopped.\n${c.stopped}").view_of())
                 code = OPEN_ANOTHER
                 break
             }
