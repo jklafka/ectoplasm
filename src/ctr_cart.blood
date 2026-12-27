@@ -1,0 +1,149 @@
+namespace ectoplasm
+
+// Nintendo 3DS cartridge files, which hold partitions. The first one is the game.
+priv const UNIT: u64 = 512
+
+@derive(Copy)
+priv struct Segment {
+    priv addr: u32
+    priv pages: u32
+    priv size: u32
+}
+
+priv struct Program {
+    priv name: str
+    /// The text, read-only and data segments, one after the other in `code`.
+    priv segments: Vec<Segment>
+    priv code: Vec<u8>
+    priv bss: u32
+    priv stack: u32
+    priv id: u64
+    /// Where the game's files are in the cartridge file.
+    priv files_at: u64
+    priv files_size: u64
+}
+
+priv fn half_at(bytes: [u8], at: u64) -> u32 { bytes[at].to_u32() | (bytes[at + 1].to_u32() << 8) }
+priv fn word_at(bytes: [u8], at: u64) -> u32 { half_at(bytes, at) | (half_at(bytes, at + 2) << 16) }
+
+priv fn has_tag(bytes: [u8], at: u64, tag: str) -> bool {
+    if at + tag.len() > bytes.len() { return false }
+    for i in 0..tag.len() {
+        if bytes[at + i] != tag.byte(i) { return false }
+    }
+    true
+}
+
+priv fn is_ctr(head: [u8]) -> bool { has_tag(head, 256, "NCSD") || has_tag(head, 256, "NCCH") }
+
+/// Undo the compression of a program, which works from its end to its start.
+priv fn unpack_code(packed: [u8]) -> Option<Vec<u8>> {
+    let size = packed.len()
+    if size < 8 { return .None }
+    let sizes = word_at(packed, size - 8)
+    let more = word_at(packed, size - 4).to_u64()
+    let body = (sizes & 0xffffff).to_u64()
+    let tail = (sizes >> 24).to_u64()
+    if body > size || tail < 8 || tail > body || more > 0x8000000 { return .None }
+    let out = Vec.filled(size + more, 0u8)
+    for i in 0..size { out[i] = packed[i] }
+    let stop = size - body
+    let from = size - tail
+    let to = size + more
+    while from > stop {
+        from -= 1
+        let flags = out[from]
+        for bit in 0..8 {
+            if from <= stop { break }
+            if ((flags >> (7 - bit).to_u8()) & 1) == 0 {
+                if to == 0 { return .None }
+                from -= 1
+                to -= 1
+                out[to] = out[from]
+                continue
+            }
+            if from < stop + 2 { return .None }
+            from -= 2
+            let pair = half_at(out.view_of(), from).to_u64()
+            let far = (pair & 0xfff) + 3
+            let count = (pair >> 12) + 3
+            if to < count || to + far > out.len() { return .None }
+            for _ in 0..count {
+                to -= 1
+                out[to] = out[to + far]
+            }
+        }
+    }
+    .Some(out)
+}
+
+/// Read the program from a cartridge file. The text says why it is refused.
+priv fn read_program(path: str, mut why: str) -> Option<Program> needs { std.sys.Fs } {
+    let head = read_part(path, 0, UNIT)
+    if head.len() < UNIT || !is_ctr(head.view_of()) {
+        why = "This is not a Nintendo 3DS cartridge."
+        return .None
+    }
+    let start: u64 = 0
+    if has_tag(head.view_of(), 256, "NCSD") {
+        start = word_at(head.view_of(), 0x120).to_u64() * UNIT
+        head = read_part(path, start, UNIT)
+        if head.len() < UNIT || !has_tag(head.view_of(), 256, "NCCH") {
+            why = "The cartridge has no game."
+            return .None
+        }
+    }
+    // Bit 2 says that nothing is encrypted.
+    if (head[0x18f] & 4) == 0 {
+        why = "The cartridge is encrypted. Only decrypted ones can be played."
+        return .None
+    }
+    let info = read_part(path, start + UNIT, 1024)
+    let inner = start + word_at(head.view_of(), 0x1a0).to_u64() * UNIT
+    let list = read_part(path, inner, UNIT)
+    if info.len() < 1024 || list.len() < UNIT {
+        why = "The cartridge file is cut short."
+        return .None
+    }
+    let code: Vec<u8> = []
+    for i in 0..8 {
+        let at: u64 = i * 16
+        if has_tag(list.view_of(), at, ".code") {
+            code = read_part(path, inner + UNIT + word_at(list.view_of(), at + 8).to_u64(), word_at(list.view_of(), at + 12).to_u64())
+        }
+    }
+    if (info[13] & 1) != 0 { code = unpack_code(code.view_of()) ?? [] }
+    let segments: Vec<Segment> = []
+    let whole: u64 = 0
+    for i in 0..3 {
+        let at: u64 = 16 + i * 16
+        let part = Segment { addr: word_at(info.view_of(), at), pages: word_at(info.view_of(), at + 4), size: word_at(info.view_of(), at + 8) }
+        whole += part.pages.to_u64() * 4096
+        if (part.addr & 4095) != 0 || part.addr < 0x100000 || part.addr.to_u64() + part.pages.to_u64() * 4096 > 0x04000000 {
+            why = "The program does not fit in memory."
+            return .None
+        }
+        segments.push(part)
+    }
+    if code.is_empty() || code.len() > whole {
+        why = "The program in the cartridge is damaged."
+        return .None
+    }
+    let name = ""
+    for i in 0..8 {
+        let letter = info[i]
+        if letter > 32 && letter < 127 { name.push_byte(letter) }
+    }
+    let id = word_at(head.view_of(), 0x118).to_u64() | (word_at(head.view_of(), 0x11c).to_u64() << 32)
+    .Some(Program { name: name, segments: segments, code: code, bss: word_at(info.view_of(), 0x3c), stack: word_at(info.view_of(), 0x1c),
+        id: id, files_at: start + word_at(head.view_of(), 0x1b0).to_u64() * UNIT, files_size: word_at(head.view_of(), 0x1b4).to_u64() * UNIT })
+}
+
+/// Up to `size` bytes of a file. A file that ends early gives fewer.
+priv fn read_part(path: str, at: u64, size: u64) -> Vec<u8> needs { std.sys.Fs } {
+    let out = std.bytes.Bytes.new()
+    let file = std.sys.Fs.open(path, .Read) catch { std.sys.IoError { .. } => return [] }
+    defer std.sys.Fs.close_quiet(move file)
+    let _ = std.sys.Fs.read_at(file, at, size, mut out) catch { std.sys.IoError { .. } => 0 }
+    std.bytes.Bytes.into_vec(move out)
+}

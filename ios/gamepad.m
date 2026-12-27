@@ -3,6 +3,34 @@
 #import "gamepad.h"
 #import <GameController/GameController.h>
 
+// The emulator reads a snapshot while UIKit edits the saved profile.
+static Layout active;
+static int selected;
+
+static NSString *layoutKey(int system) {
+    return [NSString stringWithFormat:@"Controller-%d", system];
+}
+
+Layout gamepad_layout(int system) {
+    NSData *data = [NSUserDefaults.standardUserDefaults dataForKey:layoutKey(system)];
+    return readLayout(data.bytes, data.length);
+}
+
+void gamepad_select(const char *path) {
+    @synchronized (GCController.class) {
+        selected = cartridgeSystem(path);
+        if (selected < 0) selected = Advance;
+        active = gamepad_layout(selected);
+    }
+}
+
+void gamepad_save(int system, Layout layout) {
+    @synchronized (GCController.class) {
+        [NSUserDefaults.standardUserDefaults setObject:[NSData dataWithBytes:&layout length:sizeof layout] forKey:layoutKey(system)];
+        if (system == selected) active = layout;
+    }
+}
+
 // One gamepad is always the first. With several, keep the order they came in,
 // so that players do not trade places.
 static GCController *controller(unsigned index) {
@@ -13,11 +41,11 @@ static GCController *controller(unsigned index) {
     return found[index];
 }
 
-static void readPad(uint64_t *bits, unsigned index) {
+static void readPad(uint64_t *bits, unsigned index, Layout layout, bool ownStick) {
     GCExtendedGamepad *g = controller(index).extendedGamepad;
     if (!g) return;
     GCControllerDirectionPad *stick = g.leftThumbstick;
-    const float edge = 0.5;
+    const float edge = ownStick ? 2 : 0.5; // Some consoles read the stick by itself.
     const bool state[] = {
         g.buttonA.pressed, g.buttonB.pressed, g.buttonX.pressed, g.buttonY.pressed,
         g.leftShoulder.pressed, g.rightShoulder.pressed, g.leftTrigger.pressed, g.rightTrigger.pressed,
@@ -27,12 +55,21 @@ static void readPad(uint64_t *bits, unsigned index) {
         g.dpad.left.pressed || stick.xAxis.value < -edge, g.dpad.right.pressed || stick.xAxis.value > edge,
     };
     for (unsigned i = 0; i < sizeof state / sizeof *state; ++i)
-        if (state[i]) bits[3] |= 1ULL << (index * 16 + i);
+        if (state[i]) bits[3] |= 1ULL << (index * 16 + layout.input[i]);
 }
 
-void gamepad_read(uint64_t *bits) {
-    readPad(bits, 0);
-    readPad(bits, 1);
+uint64_t gamepad_stick(void) {
+    GCControllerDirectionPad *stick = controller(0).extendedGamepad.leftThumbstick;
+    int x = stick.xAxis.value * 32767, y = stick.yAxis.value * 32767;
+    if (abs(x) < 4000 && abs(y) < 4000) return 0; // At rest. The touch controls count then.
+    return (uint64_t)(uint16_t)x | (uint64_t)(uint16_t)y << 16;
+}
+
+void gamepad_read(uint64_t *bits, bool ownStick) {
+    Layout layout;
+    @synchronized (GCController.class) { layout = active; }
+    readPad(bits, 0, layout, ownStick);
+    readPad(bits, 1, layout, ownStick);
 }
 
 // The first player's controller, or an empty name.

@@ -1,14 +1,20 @@
 namespace ectoplasm
 
 priv extern service Window {
-    fn open(width: u64, height: u64, clocks: u64, rate: u64, television: u64) -> u64 = "gba_window_open"
+    fn open(width: u64, height: u64, clocks: u64, rate: u64, shape: u64) -> u64 = "gba_window_open"
     fn poll() -> u64 = "gba_window_poll"
     fn inputs(bank: u64) -> u64 = "gba_input_bank"
     fn controller(mut name: [u8]) -> u64 = "gba_input_controller"
     fn pointer() -> u64 = "gba_window_pointer"
+    fn touch() -> u64 = "gba_window_touch"
+    fn stick() -> u64 = "gba_window_stick"
+    fn copy_file(from: [u8], to: [u8]) -> u64 = "gba_window_copy"
     fn chosen(mut path: [u8]) -> u64 = "gba_window_chosen"
     fn tell(text: [u8]) = "gba_window_tell"
+    fn library() -> u64 = "gba_window_library"
+    fn games(folder: [u8]) = "gba_window_games"
     fn state(bits: u64) = "gba_window_state"
+    fn game(path: [u8]) = "gba_window_game"
     fn title(text: [u8]) = "gba_window_title"
     fn has_time() -> u64 = "gba_window_has_time"
     fn present(pixels: [u8]) = "gba_window_present"
@@ -17,8 +23,14 @@ priv extern service Window {
     fn stop_audio() = "gba_window_stop_audio"
 }
 
+/// Shapes of a picture besides 0, the plain one: made for a television, and
+/// two screens of which the lower one can be touched.
+priv const TELEVISION: u64 = 1
+priv const TWO_SCREENS: u64 = 2
 /// The player ended because another cartridge was chosen from the menu.
 priv const OPEN_ANOTHER: u8 = 254
+/// The player ended to go on from another device's moment.
+priv const OPEN_NEXT: u8 = 253
 
 @derive(Copy)
 priv struct Controls {
@@ -49,23 +61,26 @@ priv fn update<C: Console>(mut m: C, mut controls: Controls, keys: u64, cart: Ve
 /// commands, so move them next to the pad.
 priv fn pad_bits(keys: u64) -> u64 { (keys & 1023) | (((keys >> 24) & 0x3fffffff) << 10) }
 
-/// Clicks on the bar at the bottom of the window arrive as status bits 8 to 11.
+/// Clicks on the bar and menu commands arrive as status bits 8 to 11 and 17.
 priv fn bar_actions(status: u64) -> u64 {
     (if (status & 256) != 0 { PAUSE } else { 0 })
         | (if (status & 512) != 0 { SAVE_STATE } else { 0 })
         | (if (status & 1024) != 0 { LOAD_STATE } else { 0 })
         | (if (status & 2048) != 0 { MUTE } else { 0 })
+        | (if (status & 131072) != 0 { UNDO_LOAD } else { 0 })
 }
 
-priv fn player<C: Console>(cart: Vec<u8>, rom_path: str, config: str, history: u64) -> u8 needs { Window, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+priv fn player<C: Console>(cart: Vec<u8>, rom_path: str, config: str, history: u64, mut sync: Sync) -> u8 needs { Window, Nearby, std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
     let m = C.power_on(cart.clone())
-    if Window.open(C.width(), C.height(), m.frame_clocks(), m.clock_rate(), if C.television() { 1 } else { 0 }) == 0 { return 1 }
+    if Window.open(C.width(), C.height(), m.frame_clocks(), m.clock_rate(), if C.television() { TELEVISION } else { 0 }) == 0 { return 1 }
     defer Window.close()
     defer Window.stop_audio()
     let muted = false
     let available = true
     let save_path = if rom_path.is_empty() { "" } else { "$rom_path.blood.sav" }
     let slots = new_slots(rom_path, cart)
+    Window.game(std.bytes.of_str(rom_path).view_of())
+    enter_game(mut sync, rom_path, slots.rom.to_vec())
     if !restore_save_data(mut m, save_path)? {
         std.sys.Stdio.eprintln("Expected exactly ${m.battery().len()} bytes in $save_path. File left unchanged.")
         return 2
@@ -93,6 +108,7 @@ priv fn player<C: Console>(cart: Vec<u8>, rom_path: str, config: str, history: u
             if (status & 5) == 0 && !auto_save(mut m, slots) {
                 std.sys.Stdio.eprintln("Could not write the automatic save state.")
             }
+            if !keep_marks(mut sync) { std.sys.Stdio.eprintln("Could not note when this game was played.") }
         }
         if (status & 16) != 0 { continue_game(mut m, mut slots) }
         if (status & 5) != 0 {
@@ -107,10 +123,12 @@ priv fn player<C: Console>(cart: Vec<u8>, rom_path: str, config: str, history: u
         let inputs: [u64; 4] = [Window.inputs(0), Window.inputs(1), Window.inputs(2), Window.inputs(3)]
         let keys = if (status & 2) != 0 { UNFOCUSED } else { actions(map, inputs) | bar_actions(status) | (Window.pointer() << 38) }
         if (keys & QUIT) != 0 { break }
+        if sync_step(mut sync, mut m, mut slots, status, pad_bits(keys & ~UNFOCUSED) != 0) { return OPEN_NEXT }
         let edge = keys & (keys ^ controls.previous)
         if (edge & MUTE) != 0 { muted = !muted }
         // Write a loaded battery save before the game can change it again.
         state_command(mut m, mut slots, edge)
+        slot_choice(mut m, mut slots, status)
         if (edge & FAST_LOCK) != 0 {
             pace.locked = !pace.locked
             notify(mut slots, if pace.locked { "Fast forward locked at ${speed_name(pace)}" } else { "Normal speed" })
@@ -167,17 +185,19 @@ priv fn player<C: Console>(cart: Vec<u8>, rom_path: str, config: str, history: u
         let notice = slots.notice.clone()
         if notice.is_empty() && rewinding { notice = "Rewinding" }
         if notice.is_empty() && fast { notice = "Fast forward, ${speed_name(pace)}" }
-        let caption = title(map, paused, notice)
+        let caption = title(notice)
         if caption != shown {
             Window.title(std.bytes.of_str(caption).view_of())
             shown = caption
         }
-        Window.state((if controls.paused { 1 } else { 0 }) | (if muted { 2 } else { 0 }))
+        Window.state((if controls.paused { 1 } else { 0 }) | (if muted { 2 } else { 0 }) | (slots.slot << 4))
         Window.present(out.view_of())
     }
     // Rewinding leaves the older battery save unwritten until play resumes.
-    flush_save_data(mut m, save_path)?
+    keep_battery(mut m, save_path)?
     if !auto_save(mut m, slots) { std.sys.Stdio.eprintln("Could not write the automatic save state.") }
+    if !keep_marks(mut sync) { std.sys.Stdio.eprintln("Could not note when this game was played.") }
+    leave_sync(mut sync, mut m, slots)
     if another { OPEN_ANOTHER } else { 0 }
 }
 
@@ -213,6 +233,7 @@ priv fn chosen_path() -> str needs { Window } {
 
 /// An empty result means some console can play the cartridge.
 priv fn cart_problem(cart: Vec<u8>) -> str {
+    if is_ctr(cart.view_of()) { return "Nintendo 3DS cartridges cannot be played on this device yet." }
     if cart.len() < 4 || cart.len() > 0x2000000 { return "Expected a 4-byte to 32 MiB ROM." }
     if is_nes(cart) { return nes_problem(cart) }
     if is_gb(cart) { return gb_problem(cart) }
@@ -221,36 +242,64 @@ priv fn cart_problem(cart: Vec<u8>) -> str {
 }
 
 /// Play cartridges until the window closes. An empty path is the built-in game.
-priv fn play_all(first: str, config: str, history: u64) -> u8 needs { Window, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
-    let path = first.clone()
-    let cart = if path.is_empty() { paddle() } else { std.sys.Fs.read(path)? }
-    let problem = cart_problem(cart)
+/// Cartridges chosen on the way are copied to the folder `games`, if it has a name.
+priv fn play_all(first: Option<str>, games: str, config: str, history: u64) -> u8 needs { std.tasks.Tasks, Window, Nearby, std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+    let picking = first is .None
+    let path = first.clone() ?? ""
+    let cart = if path.is_empty() { paddle() } else { read_cart(path)? }
+    let problem = path_problem(path, cart)
     if !problem.is_empty() {
         std.sys.Stdio.eprintln(problem)
         return 2
     }
+    let sync = new_sync(games, device_name())
+    load_peers(mut sync)
+    defer close_sync(mut sync)
     while true {
-        let code = if is_nes(cart) {
-            player<Nes>(cart, path, config, history)?
+        // The initial picker and later imports share validation and copying.
+        let code = if picking {
+            let choice = Window.library()
+            if choice != 1 { return if choice == 0 { 0 } else { 1 } }
+            OPEN_ANOTHER
+        } else if is_ctr(cart.view_of()) {
+            play_ctr(path, config)
+        } else if is_nes(cart) {
+            player<Nes>(cart, path, config, history, mut sync)?
         } else if is_gb(cart) {
-            player<Gb>(cart, path, config, history)?
+            player<Gb>(cart, path, config, history, mut sync)?
         } else if is_snes(cart) {
-            player<Snes>(cart, path, config, history)?
+            player<Snes>(cart, path, config, history, mut sync)?
         } else {
-            player<Machine>(cart, path, config, history)?
+            player<Machine>(cart, path, config, history, mut sync)?
         }
-        if code != OPEN_ANOTHER { return code }
-        let next = chosen_path()
-        let data = std.sys.Fs.read(next) catch { std.sys.IoError { .. } => [] }
-        let reason = if data.is_empty() { "The file could not be read." } else { cart_problem(data) }
+        if code != OPEN_ANOTHER && code != OPEN_NEXT { return code }
+        let next = if code == OPEN_NEXT { sync.next.clone() } else { chosen_path() }
+        if code == OPEN_NEXT { Nearby.switched(std.bytes.of_str(next).view_of()) }
+        if next.is_empty() {
+            picking = false
+            path = ""
+            cart = paddle()
+            continue
+        }
+        let data = read_cart(next) catch { std.sys.IoError { .. } => [] }
+        let reason = if data.is_empty() { "The file could not be read." } else { path_problem(next, data) }
         if reason.is_empty() {
-            path = next
+            picking = false
+            path = if is_ctr(data.view_of()) { own_ctr_copy(games, next) } else { own_copy(games, next, data) }
             cart = data
         } else {
             Window.tell(std.bytes.of_str(reason).view_of())
         }
     }
     0
+}
+
+priv fn device_name() -> str needs { Nearby } {
+    provide { std.mem.Arena } {
+        let bytes: [u8] = std.slice.new(128, 0)
+        let count = Nearby.device(mut bytes)
+        std.text.from_utf8_slice(bytes[0..count]) ?? ""
+    }
 }
 
 priv fn controller_name() -> str needs { Window } {

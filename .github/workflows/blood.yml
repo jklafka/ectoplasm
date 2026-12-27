@@ -1,7 +1,9 @@
 name: blood
 
 # Once a day, offer the newest Blood release as a pull request. check.yml
-# merges it if every check passes. Otherwise it stays open.
+# merges it if every check passes. Otherwise it stays open. GitHub holds the
+# checks of a pull request made with its own token until someone approves them.
+# With a token in the BLOOD_TOKEN secret they start at once.
 on:
   schedule:
     - cron: "17 9 * * *"
@@ -10,7 +12,6 @@ on:
 permissions:
   contents: write
   pull-requests: write
-  actions: write
 
 concurrency: blood
 
@@ -20,6 +21,7 @@ jobs:
     timeout-minutes: 10
     env:
       GH_TOKEN: ${{ github.token }}
+      BLOOD_TOKEN: ${{ secrets.BLOOD_TOKEN }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -39,6 +41,4 @@ jobs:
           git push --force origin "$branch"
           printf '%s\n' "Moves the compiler to Blood $version. It merges by itself if every check passes." "" \
             "[What changed in Blood](https://github.com/anomalyco/blood/releases/tag/v$version)" > "$RUNNER_TEMP/body"
-          gh pr create --head "$branch" --title "Use Blood $version" --body-file "$RUNNER_TEMP/body"
-          # Pushes made by a workflow start no checks, so ask for them.
-          gh workflow run check.yml --ref "$branch"
+          GH_TOKEN=${BLOOD_TOKEN:-$GH_TOKEN} gh pr create --head "$branch" --title "Use Blood $version" --body-file "$RUNNER_TEMP/body"

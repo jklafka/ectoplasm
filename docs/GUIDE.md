@@ -1,6 +1,6 @@
 # Guide
 
-A Game Boy, Game Boy Advance, NES and Super Nintendo emulator for macOS, Linux and iPhone written in [Blood](https://github.com/anomalyco/blood).
+A Game Boy, Game Boy Advance, NES and Super Nintendo emulator for macOS, Linux and iPhone, with early support for the Nintendo 3DS, written in [Blood](https://github.com/anomalyco/blood).
 Play the built-in paddle game or load an external `.gba`, `.nes` or `.sfc` file. No external ROMs or BIOS files are included.
 
 The [cartridge](../src/paddle.blood) contains
@@ -27,7 +27,9 @@ stop this, run:
 defaults write io.github.jklafka.ectoplasm AutoUpdate -bool false
 ```
 
-Open a cartridge with Command-O, or from Finder with **Open With**. The app is
+Open a cartridge with Command-O, or from Finder with **Open With**. Once is
+enough: the app copies it, and any saves next to it, to its own folder and lists it in the
+**Games** menu. See [Your games](#your-games). The app is
 not signed with an Apple developer certificate. If you download
 `Ectoplasm.zip` from the [releases](https://github.com/jklafka/ectoplasm/releases)
 in a browser instead, macOS blocks the first launch. Allow it under
@@ -50,7 +52,8 @@ blood build ectoplasm.main -o target/ectoplasm
 ./target/ectoplasm --play
 ```
 
-Press **J** or **Return** to serve. Move the paddle with **A** and **D**.
+The app and `--play` open the library. Choose **Built-in paddle game** and
+press **J** or **Return** to serve. Move the paddle with **A** and **D**.
 Keep the ball in play by catching it on the paddle. After a miss the ball
 returns to the paddle. Press J to serve again. The game uses only these
 controls. The emulator maps the full keypad for other cartridges.
@@ -67,13 +70,15 @@ also use H for X and L for Y. These are the defaults. See [Controls](#controls) 
 
 Move the pointer over the window to bring up a see-through bar at the bottom.
 It pauses, saves and loads the current state slot, mutes, and sets the volume.
+On a Mac the **Control** and **States** menus have the same commands.
 It disappears two seconds after the pointer stops. The player remembers the volume.
 Once a light gun is in use, only the bottom edge of the window brings it up.
 
 **M** toggles sound, **P** pauses or resumes, **N** advances a single paused frame, **R** resets
 and **Escape** closes the window. Switching away pauses execution and releases
 all buttons. Resize the window for integer scaling, or press Control-Command-F for full screen.
-**Command-O** opens another cartridge after saving the current game's state.
+**Command-O** opens another cartridge after saving the current game's state,
+and the **Games** menu goes back to one you have opened before.
 **View > Television Pixel Shape** shows NES and Super Nintendo games slightly
 wider, as a television did. It is on at first.
 
@@ -104,9 +109,10 @@ file on the window opens it.
 | Control-O | Open another cartridge |
 | Control-F | Full screen |
 | Control-T | Television pixel shape |
+| Control-P | [Pair with another device](#paired-devices) |
 | Control-Q or Control-W | Quit |
 
-The open dialog needs a desktop portal or `zenity`.
+The open dialog needs a desktop portal or `zenity`. It starts in the folder with your games.
 
 ### iPhone
 
@@ -126,15 +132,73 @@ renew it. Your games and saves stay unless you delete the app.
 
 **Games** lists your cartridges and imports more. They are in the Ectoplasm folder
 in the Files app, next to their saves, so back up that folder. **Menu** has save
-states, fast forward, sound and reset. Hold ◀◀ to rewind and ▶▶ to fast forward.
-Gamepads work with the default controls. The controls file, a hardware keyboard
+states, fast forward, sound and reset. The button next to it pauses the game and resumes it. Hold ◀◀ to rewind and ▶▶ to fast forward.
+Choose the gear in **Games** to change gamepad controls. The controls file, a hardware keyboard
 and the light gun are not supported on the phone.
 
-The app saves when you leave it, and a game goes on from there when you open it
-again. If the game has written a newer battery save since then, it starts from
-that save instead. The phone's silent switch also silences games.
+The app saves when you leave it. Choose **Continue** when you select the game again. If the game has written a newer battery save since then, it starts from
+that save instead. Games play sound in the phone's silent mode too. Use the volume buttons or **Menu > Sound On or Off**.
+
+## Your games
+
+A cartridge that you open in the window is copied to
+`~/Library/Application Support/Ectoplasm/Games` on macOS or
+`~/.local/share/ectoplasm/games` on Linux, with the saves next to it. From then on
+the player uses the copy, so you can delete or move the original. New saves go next to
+the copy. **Games > Show Games in Finder** opens the folder. Back it up to keep your
+progress, and delete a game there to take it off the list. A cartridge given on
+the command line plays from where it is and is not copied.
+
+Choose a system to see its games, or **Recently Played** for games with automatic
+states, newest first. Game Boy and Game Boy Color share a list. Use the arrows
+and Return, click a row, or use the D-pad and the bottom face button. Escape
+or the right face button goes back. **O** opens a file. During play, return to
+the library with **Games > Library** on Mac or **Ctrl-G** on Linux.
+
+Closing the window or switching games saves the exact moment. When you pick
+a game with an automatic state, **Continue** restores that moment. **Power On**
+starts from the cartridge's battery save. A newer battery save always takes
+precedence. The built-in game has no automatic state. An explicit
+`--play ROM` goes straight to that game and tries to continue it.
+
+## Paired devices
+
+Two devices that are paired hand your game over when both have Ectoplasm open on
+the same network: a Mac, a Linux computer or an iPhone, in any combination.
+
+1. Choose **Devices > Pair with Other Device** on a Mac, **Menu > Pair with Other
+   Device** on the phone, or press Control-P on Linux. Do it on one device or both.
+2. Scan the square on the Mac with the phone's Camera app, or type the code of one device on the other.
+
+Once is enough. While both are open, each sends the other its game a few
+seconds after you stop pressing buttons, or when you leave the app. The next time
+you use the other device, it asks whether to go on from there. **Continue** first
+keeps that device's own save and state with `.bak` added. **Not Now** goes on with
+what is there. If you played on both apart, the question says so. A game
+that the other device lacks comes along.
+
+A device can only send while it is open. To take a game along, open Ectoplasm on
+the phone before you leave. After playing on the way, open it once at home. The
+phone cannot do this in the background.
+
+The code is random and works once. Everything sent afterwards is encrypted with a
+key that only the two devices have, in `.devices` in the games folder. Keep that file private.
+Before you pair a device nothing is sent or looked for. While the player is open
+later, others on the network can see that Ectoplasm is there under a random number.
+**Forget Paired Devices** ends it on that device. Different versions of Ectoplasm
+may not read each other's exact moment. Then the game starts from its battery save.
+
+Some guest networks keep devices apart. On Linux this needs `avahi-daemon` and
+`libavahi-compat-libdnssd1`, and a firewall must let the player in.
 
 ## Controls
+
+Open **Settings** in the library (the gear on iPhone), or press **Command-,**
+on Mac or **Ctrl-,** on Linux during play. Choose a system, then a physical
+gamepad button and the input it should send. The two assignments swap so
+every input stays available. **Restore defaults** resets just that system.
+Both players share its layout. Touch controls and keyboard keys stay the same.
+On desktop the layout is applied before the bindings in `controls.conf`.
 
 Put your own choices in `~/Library/Application Support/Ectoplasm/controls.conf`
 on macOS or `~/.config/ectoplasm/controls.conf` on Linux,
@@ -215,7 +279,7 @@ and run the player from this directory after building it.
 Use J to advance, WASD to move, and Return for Start. A game decides when
 to save. The player atomically writes changed cartridge storage next to the
 ROM after a frame. For example, `2048.gba.blood.sav` stores 2048-GBA's SRAM.
-Keep the ROM in a writable folder and back up important progress. The player
+Keep a ROM that you play from the command line in a writable folder and back up important progress. The player
 rejects an unexpected save length. Reset preserves battery memory.
 
 SDK markers select Flash (64 or 128 KiB) or serial EEPROM (8 KiB backing
@@ -266,6 +330,60 @@ The picture is always 256×224. The high-resolution modes blend each pair of
 half-width pixels, interlaced pictures show one field at a time, and games
 that draw 239 lines show the middle 224.
 
+## Nintendo 3DS cartridges
+
+```sh
+./target/ectoplasm --play "$HOME/Downloads/game.3ds"
+```
+
+This is new and has only been tried with *Ocarina of Time 3D* on a Mac with Apple silicon. Other games may well stop. *Majora's Mask 3D* stays black for now. The cartridge must be decrypted,
+as a `.3ds`, `.cci` or `.cxi` file. The iPhone app plays them too, [with touch controls](#3ds-games-on-an-iphone).
+
+The window shows both screens. Click or drag on the lower one to touch it.
+
+| 3DS | Key | Gamepad |
+|---|---|---|
+| Circle pad | W / A / S / D | Left stick |
+| D-pad | Arrow keys | D-pad |
+| A / B / X / Y | J / K / H / L | A / B / X / Y |
+| L / R | U / I | L1 / R1 |
+| Start / Select | Return / Shift | Menu / Options |
+
+Save inside the game, as on the console. The player keeps everything a game
+has saved in one file next to the cartridge, such as `game.3ds.blood.sav`.
+Save states, rewind and sharing with other devices do not work for these games yet.
+In the library they always start from power-on, and **Recently Played** goes by their last save.
+The bar at the bottom stays away, because games have touch buttons there.
+
+### 3DS games on an iPhone
+
+Import the cartridge under **Games**, or copy it into the Ectoplasm folder with the
+Files app. Both screens show one above the other, upright or sideways. Touch the lower one
+as on the console. Slide the round pad on the left to move. The small D-pad is
+next to it, or below it when the phone lies sideways. With a gamepad, the left stick
+is the circle pad.
+
+The game pauses while the app is out of sight. What you saved in the game is
+kept, but there are no save states yet, so save before you close the app. **Menu >
+Pictures per Second** shows how fast the game runs in the corner of the picture, out of 60.
+It works for every console.
+
+### Speed of 3DS games
+
+```sh
+./target/ectoplasm --speed game.3ds
+```
+
+This runs the first minute of the game twice, as fast as it can and without input. It
+prints the average pictures per second, the slowest second, and how fast it is
+without drawing dots. The console shows 60.
+
+To run it on an iPhone that is connected to a Mac, with a cartridge in the app's folder:
+
+```sh
+xcrun devicectl device process launch --console --device PHONE io.github.jklafka.ectoplasm.ios --speed game.3ds
+```
+
 ## Save states
 
 | Action | Default key |
@@ -275,10 +393,15 @@ that draw 239 lines show the middle 224.
 | Previous / next slot | [ / ] |
 
 A state stores the whole machine, so it resumes exactly where you left off.
-Slots 1 to 9 are yours. Slot 0 is written when you quit, and the one before it
-is kept with `.bak` added. States sit next to the ROM as
+On a Mac, **States > Save To** and **States > Load From** list every slot with the
+time it was saved. The iPhone's menu has the same lists. The slot you choose
+there is also the one that the keys use next.
+
+Slots 1 to 10 are yours. Slot 0 is written when you quit, and the one before it
+is kept with `.bak` added. A game goes
+on from it the next time you play it. States sit next to the ROM as
 `2048.gba.blood.state1` and so on. The built-in game has no file, so it has
-no states. The window title shows the slot and the result.
+no states. The window title shows the slot and the result for a moment.
 
 Loading a state also restores the battery save from that moment. If the game
 has saved since then, the player first copies its newer save to
@@ -330,6 +453,16 @@ Use lowercase WASD, J/K and U/I, with `t` for Start, `h` for Select, `x` and
 `y` for X and Y, and `-` for no buttons. For example, `18:dj` holds Right and A together.
 Capitals are the second player's buttons. For the NES light gun, `10:-@120,80!`
 aims at a pixel and `!` holds the trigger.
+
+For Nintendo 3DS cartridges there is `--ctr` instead, which writes both screens as one
+picture. WASD moves the stick and in capitals the D-pad, and `@X,Y` touches
+the lower screen. It starts with the saves next to the cartridge, but writes
+them only with `save` at the end. `log` there lists what the game asks of the system,
+and `sound` writes everything that was heard as a WAV file instead of the picture.
+
+```sh
+./target/ectoplasm --ctr game.3ds 400:- 5:t 100:- 4:-@160,120 60:- > screens.ppm
+```
 
 ## Compare with mGBA
 

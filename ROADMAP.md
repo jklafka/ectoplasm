@@ -335,6 +335,28 @@ Fed 0.2% too fast, a real sound device settled at 15 to 44 ms of waiting sound.
 Not tried: a real Linux desktop, Wayland, a real gamepad, audible sound, the
 open dialog, and the mGBA comparison on Linux.
 
+## Games folder and continuing
+
+Opened cartridges are copied to the player's own folder with their saves.
+The library groups games by system, lists recent automatic saves and offers
+to continue or power on. Controller layouts are saved separately per system.
+Synthetic tests cover copying, equal names and button swaps. On a Mac, Fire Emblem opened as Finder does came
+back on the menu it was closed on, and the original files did not change. CI
+closes and continues the built-in game on Linux.
+
+Not tried: clicking the Games menu by hand. A program checked its entries and
+what they open.
+
+## Paired devices
+
+Synthetic tests cover the encrypted channel, codes, pairing, both answers to
+progress on two sides, backups and damaged messages. On one Mac, two copies of the
+player found each other over the real network. They paired through their panels,
+one sent a 16 MB game, and the other went on from its picture. CI pairs two players on Linux by typing the code.
+
+Not tried: two separate machines, a real iPhone, scanning with its camera (the
+square was read by a program), and a Mac with a Linux computer.
+
 ## iPhone app
 
 CI compiles it for a phone and plays the built-in game in the iPhone 16 Pro
@@ -345,10 +367,79 @@ thread, and a continued game showed the frame it had stopped on.
 Not tried: a real iPhone, its speed, sound and battery use, importing from the
 Files app, a gamepad, and phone calls or other interruptions.
 
+## Save state menus
+
+Synthetic tests cover the ten slots. On a Mac a program chose the menu commands in
+the running player: saving to and loading from a slot, undo, pause, mute and
+volume. Not tried: choosing them by hand, and the lists on a real iPhone.
+
 ## Known input gaps
 
 Controls have synthetic tests for keyboard and gamepad mappings. No physical
 gamepad has been tested, alone or as a pair, including its reported name for a controller section.
+
+## Nintendo 3DS plan
+
+Steps 1 to 4 are done, except for save states, and the iPhone can play as well. *Ocarina of Time 3D* (USA,
+revision 1) is the first test game. *Majora's Mask 3D* comes later. Only decrypted
+cartridges are planned, so no keys or system files from a console are needed.
+
+Games lean on the console's operating system for threads, memory, files and
+sound, so Ectoplasm provides those calls itself.
+
+1. **Start up.** Done. The cartridge, its memory, the processor, the system calls and the services.
+2. **First picture.** Done. The graphics chip's commands and vertex programs, drawn on the processor.
+3. **Playable on the Mac.** Done: both screens, touch by mouse, the circle pad and
+   saves on disk. Save states, rewind and sharing with other devices are missing.
+4. **Sound.** Done: 24 voices, compressed samples, filters, and the echo that games add themselves.
+5. **Majora's Mask 3D.**
+6. **iPhone.** Playable: both screens, touch, a circle pad, all buttons, sound and
+   saves. So far this was only tried in the simulator. A game that falls behind
+   there fades out briefly and does not crackle. Nothing in the way of speed
+   needs translated code, which apps there normally cannot run. Next come longer play on a phone, with
+   its heat, and drawing on the graphics chip if the numbers call for it.
+
+Pictures a second over the first minute of *Ocarina of Time 3D*. The console shows 60.
+
+| Device | Average | Slowest second | First 10 s | Last 10 s | Without dots |
+|---|---|---|---|---|---|
+| Mac, Apple M4 | 100 | 82 | 160 | 93 | 155 |
+| iPhone 16 Pro Max | 78 | 61 | 134 | 67 | 135 |
+
+The forest is heavier than that minute, so a phone may fall below 60 there. That is not measured yet.
+
+Step 3 was meant to need the graphics hardware and translated game code. A
+profile showed otherwise: game code takes a small part of the time, and most
+went into drawing dots one by one. Textures are now unpacked once and kept,
+hidden dots are dropped before their colour is worked out, vertex programs are
+decoded once, and triangles are drawn in bands on all processor cores. All of
+it stays in Blood, and the pictures are the same dot for dot as before.
+
+On an Apple M4 the title scene, tested on its first 900 pictures, went from about 53 to over 130 pictures a
+second, and the forest outside Link's house runs at about 65. The console shows 60.
+In the window the forest held 58. Larger places, such as Hyrule Field, are not tried.
+
+*Ocarina of Time 3D* was played from a new file through the opening to Link's
+house, saved there from the game's own menu, started again from that save in a
+new run, and played on through the door, the talk with Saria and a short walk
+in front of the house. No fight, dungeon or shop was tried, and nobody has
+played it by hand for long.
+
+*Majora's Mask 3D* starts but stays black: it waits for something after its first list of drawing commands.
+
+The processor was compared with Unicorn on 90,000
+random instructions. One in 200 differs, always in floating point: the last
+digit or the overflow of 64-bit numbers, or the sign of "not a number".
+
+Known gaps in sound: the sound processor's own echo and delay, voices whose piece is
+changed while it plays, surround sound, and the exact curve between samples. Other known gaps: light computed by the
+graphics chip, geometry programs, procedural, cube and shadow textures, smaller
+copies of textures, gas, the letters of the system, memory that is given back is
+not used again, and clocks are counted as one for each instruction. The clock always starts at the same date.
+
+The work follows public documentation such as
+[3dbrew](https://www.3dbrew.org/wiki/Main_Page). Existing emulators are under the GPL and this
+project under the MIT license, so their code is not copied.
 
 ## Next milestones
 

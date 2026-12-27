@@ -1,0 +1,739 @@
+namespace ectoplasm
+
+// The services of the Nintendo 3DS: programs that a game asks for files,
+// buttons, pictures and sound. Requests and answers are words in thread storage.
+priv const NOT_FOUND: u32 = 0xc8804478
+priv const NOT_FORMATTED: u32 = 0xc8a04554
+/// The game's own partition and its save data.
+priv const OWN_ARCHIVE: u32 = 3
+priv const SAVE_ARCHIVE: u32 = 4
+/// The sound processor takes and gives 160 samples at a time.
+priv const SOUND_STEP: u64 = 1310720
+priv const SHARED_FONT: u32 = 0x18000000
+
+priv struct SaveFile {
+    priv path: str
+    priv data: Vec<u8>
+}
+
+/// A picture on one of the screens: where it is, bytes between lines, format.
+@derive(Copy)
+priv struct Shown {
+    priv at: u32
+    priv stride: u32
+    priv format: u32
+}
+
+@derive(Copy)
+priv struct Later {
+    priv due: u64
+    /// A graphics interrupt.
+    priv what: u32
+}
+
+priv struct System {
+    /// Things that services hand out, or NEVER before they do.
+    priv notified: u64
+    priv resumed: u64
+    priv lock: u64
+    priv graphics: u64
+    priv ready: u64
+    /// One event for each part of the console with buttons and sensors.
+    priv sensors: [u64; 5]
+    priv sound: u64
+    priv sound_ready: u64
+    /// Pages that services share with the program.
+    priv graphics_page: u64
+    priv button_page: u64
+    priv woken: bool
+    priv files: Vec<SaveFile>
+    priv formatted: bool
+    /// The saves differ from the file on the computer since this picture.
+    priv changed: bool
+    priv changed_at: u64
+    priv format: [u32; 4]
+    priv archives: Vec<u32>
+    priv shown: [Shown; 2]
+    priv keys: u32
+    priv stick: u32
+    priv touch: u32
+    priv updates: u32
+    priv later: Vec<Later>
+    priv sound_on: bool
+    priv sound_at: u64
+    priv pipe: Vec<u32>
+    priv speech: Speech
+    /// Where the sound processor's memory starts, in bytes.
+    priv sound_from: u64
+}
+
+priv fn new_system() -> System {
+    System { notified: NEVER, resumed: NEVER, lock: NEVER, graphics: NEVER, ready: NEVER, sensors: [NEVER; 5], sound: NEVER, sound_ready: NEVER,
+        graphics_page: 0, button_page: 0, woken: false, files: [], formatted: false, changed: false, changed_at: 0, format: [0; 4], archives: [],
+        shown: [Shown { at: 0, stride: 720, format: 1 }; 2], keys: 0, stick: 0, touch: 0, updates: 0, later: [], sound_on: false, sound_at: FOREVER, pipe: [], speech: new_speech(), sound_from: 0 }
+}
+
+/// What is there before the program starts.
+priv fn open_system(mut c: Ctr) {
+    let _ = add_thing(mut c, blank_thing(.Process))
+    let page = spare_pages(mut c.cpu.memory, 2)
+    map_range(mut c.cpu.memory, 0x1ff80000, page, 2)
+    let sound = spare_pages(mut c.cpu.memory, 128)
+    map_range(mut c.cpu.memory, 0x1ff00000, sound, 128)
+    c.system.sound_from = sound * 4096
+    c.system.graphics_page = spare_pages(mut c.cpu.memory, 1)
+    c.system.button_page = spare_pages(mut c.cpu.memory, 1)
+    // The version of the system, twice, and how memory is divided.
+    let facts: [(u32, u32); 10] = [(0x00, 0x02380000), (0x10, 2), (0x14, 0x0100), (0x18, 0xf450), (0x40, 0x04000000), (0x44, 0x02c00000), (0x48, 0x01400000),
+        (0x60, 0x02380000), (0x64, 2), (0x68, 0xf450)]
+    for i in 0..10 { write32(mut c.cpu.memory, 0x1ff80000 + facts[i].0, facts[i].1) }
+    // A console in a shop, at noon on the first day of 2012. Milliseconds
+    // since 1900, so that a program always sees the same start.
+    let day: u64 = 40907
+    let now = (day * 86400 + 43200) * 1000
+    write32(mut c.cpu.memory, 0x1ff81004, 1)
+    for i in 0..2 {
+        let at = 0x1ff81020 + i.to_u32() * 32
+        write32(mut c.cpu.memory, at, (now & 0xffffffff).to_u32())
+        write32(mut c.cpu.memory, at + 4, (now >> 32).to_u32())
+        write32(mut c.cpu.memory, at + 16, 0x0ffb0ff0)
+    }
+    write32(mut c.cpu.memory, 0x1ff81084, 0x00010000)
+}
+
+priv fn event(mut c: Ctr) -> u64 { add_thing(mut c, blank_thing(.Event)) }
+
+/// Answer a request: the number of plain words after the result, then all of them.
+@overflow(wrap)
+priv fn reply(mut c: Ctr, command: u32, result: u32, plain: u32, words: [u32]) {
+    let at = c.cpu.tls + 0x80
+    write32(mut c.cpu.memory, at, (command << 16) | ((plain + 1) << 6) | (words.len().to_u32() - plain))
+    write32(mut c.cpu.memory, at + 4, result)
+    for i in 0..words.len() { write32(mut c.cpu.memory, at + 8 + i.to_u32() * 4, words[i]) }
+}
+
+priv fn done(mut c: Ctr, command: u32, result: u32) { reply(mut c, command, result, 0, []) }
+
+@overflow(wrap)
+priv fn request_word(mut c: Ctr, index: u32) -> u32 {
+    let at = c.cpu.tls + 0x80 + index * 4
+    read32(mut c.cpu.memory, at)
+}
+
+priv fn put_bytes(mut c: Ctr, addr: u32, bytes: [u8]) {
+    let at: u64 = 0
+    let to = addr
+    while at < bytes.len() {
+        if (to & 3) == 0 && at + 4 <= bytes.len() {
+            write32(mut c.cpu.memory, to, word_at(bytes, at))
+            at += 4
+            to += 4
+        } else {
+            write8(mut c.cpu.memory, to, bytes[at].to_u32())
+            at += 1
+            to += 1
+        }
+    }
+}
+
+priv fn get_bytes(mut c: Ctr, addr: u32, count: u32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..count { out.push(read8(mut c.cpu.memory, addr + i).to_u8()) }
+    out
+}
+
+priv fn serve_request(mut c: Ctr, at: u64) needs { std.tasks.Tasks, std.sys.Fs } {
+    let head = request_word(mut c, 0)
+    let command = head >> 16
+    let name = c.things[at].name.clone()
+    // Cache requests say nothing and there are thousands.
+    if c.logging && !(name == "gsp::Gpu" && command == 8) {
+        let line = "$name ${hex(head.to_u64())}"
+        let count = std.num.min(((head >> 6) & 63) + (head & 63), 12)
+        for i in 0..count { line.push(" ${hex(request_word(mut c, i + 1).to_u64())}") }
+        note(mut c, line)
+    }
+    if c.things[at].kind == .File {
+        serve_file(mut c, at, command)
+    } else if name == "srv:" {
+        serve_manager(mut c, command)
+    } else if name == "APT:U" || name == "APT:A" || name == "APT:S" {
+        serve_applet(mut c, command)
+    } else if name == "gsp::Gpu" {
+        serve_graphics(mut c, command)
+    } else if name == "hid:USER" || name == "hid:SPVR" {
+        serve_buttons(mut c, command)
+    } else if name == "fs:USER" || name == "fs:LDR" {
+        serve_files(mut c, command)
+    } else if name == "cfg:u" || name == "cfg:s" || name == "cfg:i" {
+        serve_settings(mut c, command)
+    } else if name == "dsp::DSP" {
+        serve_sound(mut c, command)
+    } else if name == "err:f" {
+        let why = request_word(mut c, 2)
+        stop(mut c, "The program reports error ${hex(why.to_u64())}")
+    } else {
+        reply(mut c, command, OK, 1, [0])
+    }
+}
+
+priv fn serve_manager(mut c: Ctr, command: u32) {
+    match command {
+        2 => {
+            if c.system.notified == NEVER { c.system.notified = add_thing(mut c, blank_thing(.Semaphore)) }
+            let at = c.system.notified
+            let handle = new_handle(mut c, at)
+            reply(mut c, command, OK, 0, [0, handle])
+        },
+        5 => {
+            let from = c.cpu.tls + 0x84
+            let name = read_name(mut c, from, std.num.min(request_word(mut c, 3), 8))
+            let thing = blank_thing(.Session)
+            thing.name = name
+            let handle = hand_out(mut c, move thing)
+            reply(mut c, command, OK, 0, [0x10, handle])
+        },
+        11 => reply(mut c, command, OK, 1, [0]),
+        _ => done(mut c, command, OK),
+    }
+}
+
+priv fn serve_applet(mut c: Ctr, command: u32) {
+    match command {
+        1 => {
+            if c.system.lock == NEVER { c.system.lock = add_thing(mut c, blank_thing(.Mutex)) }
+            let at = c.system.lock
+            let handle = new_handle(mut c, at)
+            reply(mut c, command, OK, 2, [request_word(mut c, 1), 0, 0, handle])
+        },
+        2 => {
+            let ready = event(mut c)
+            let resumed = event(mut c)
+            // The program is told at once that it may go on.
+            c.things[resumed].set = true
+            c.system.ready = ready
+            c.system.resumed = resumed
+            let first = new_handle(mut c, ready)
+            let second = new_handle(mut c, resumed)
+            reply(mut c, command, OK, 0, [0x04000000, first, second])
+        },
+        5 => reply(mut c, command, OK, 4, [0, 0, 0x101, 0x300]),
+        6 => reply(mut c, command, OK, 6, [0, 0, 0, 1, 1, 0]),
+        9 => reply(mut c, command, OK, 1, [1]),
+        11 => reply(mut c, command, OK, 1, [0]),
+        13 | 14 => {
+            let to = request_word(mut c, 0x41)
+            // Woken by the home menu, with nothing attached.
+            reply(mut c, command, OK, 3, [0x101, 1, 0, 0x10, 0, 2, to])
+        },
+        0x44 => stop(mut c, "The program asks for the letters of the system, which are not there."),
+        0x4b => {
+            // One of these asks whether the program may keep the home menu out.
+            let kind = request_word(mut c, 1)
+            let to = request_word(mut c, 0x41)
+            if to != 0 && request_word(mut c, 3) != 0 { write8(mut c.cpu.memory, to, if kind == 6 { 1 } else { 0 }) }
+            reply(mut c, command, OK, 1, [0])
+        },
+        _ => reply(mut c, command, OK, 1, [0]),
+    }
+}
+
+priv fn serve_buttons(mut c: Ctr, command: u32) {
+    match command {
+        10 => {
+            let shared = blank_thing(.Block)
+            shared.page = c.system.button_page
+            shared.pages = 1
+            let words: Vec<u32> = [0x14000000]
+            words.push(hand_out(mut c, move shared))
+            for i in 0..5 {
+                if c.system.sensors[i] == NEVER { c.system.sensors[i] = event(mut c) }
+                let at = c.system.sensors[i]
+                words.push(new_handle(mut c, at))
+            }
+            reply(mut c, command, OK, 0, words.view_of())
+        },
+        0x15 => reply(mut c, command, OK, 1, [0x41660000]),
+        0x16 => reply(mut c, command, OK, 5, [0, 0, 0, 0, 0]),
+        0x17 => reply(mut c, command, OK, 1, [0x3f]),
+        _ => done(mut c, command, OK),
+    }
+}
+
+// Settings of the console.
+
+priv fn setting(id: u32, size: u32) -> Vec<u8> {
+    let out = Vec.filled(size.to_u64(), 0u8)
+    let words: Vec<u32> = []
+    if id == 0x000a0000 {
+        // The name of the owner, two bytes a letter.
+        let name = "Player"
+        for i in 0..name.len() { if i * 2 < out.len() { out[i * 2] = name.byte(i) } }
+    } else if id == 0x000a0002 || id == 0x00070001 {
+        // English, and sound from two speakers.
+        if size > 0 { out[0] = 1 }
+    } else if id == 0x000b0000 {
+        words = [0x31020000]
+    } else if id == 0x000a0001 {
+        words = [0x0101]
+    } else if id == 0x000d0000 {
+        words = [0x01000100]
+    } else if id == 0x00050005 {
+        // How far the eyes and the screen are apart, in millimetres.
+        for value in [62.0f32, 289.0, 76.8, 46.08, 10.0, 5.0, 55.58, 21.57] { words.push(value.to_bits()) }
+    }
+    for i in 0..std.num.min(words.len() * 4, out.len()) { out[i] = ((words[i / 4] >> ((i % 4).to_u32() * 8)) & 255).to_u8() }
+    out
+}
+
+priv fn serve_settings(mut c: Ctr, command: u32) {
+    match command & 0xff {
+        1 => {
+            let size = std.num.min(request_word(mut c, 1), 0x1000u32)
+            let id = request_word(mut c, 2)
+            let to = request_word(mut c, 4)
+            let value = setting(id, size)
+            put_bytes(mut c, to, value.view_of())
+            done(mut c, command, OK)
+        },
+        3 => reply(mut c, command, OK, 2, [0x12345678, 0x9abcdef0]),
+        // America, and an ordinary Nintendo 3DS.
+        2 | 4 => reply(mut c, command, OK, 1, [1]),
+        _ => reply(mut c, command, OK, 1, [0]),
+    }
+}
+
+// Files.
+
+priv fn read_path(mut c: Ctr, kind: u32, size: u32, addr: u32) -> str {
+    let out = ""
+    let step: u32 = if kind == 4 { 2 } else { 1 }
+    if kind == 3 || kind == 4 {
+        for i in 0..std.num.min(size, 512u32) / step {
+            let byte = read8(mut c.cpu.memory, addr + i * step)
+            if byte == 0 { break }
+            if byte < 127 { out.push_byte(byte.to_u8()) }
+        }
+    } else if kind == 2 {
+        for i in 0..std.num.min(size, 64u32) / 4 { out.push(hex(read32(mut c.cpu.memory, addr + i * 4).to_u64())) }
+    }
+    out
+}
+
+priv fn mark_changed(mut c: Ctr) {
+    c.system.changed = true
+    c.system.changed_at = c.frames
+}
+
+priv fn save_file(c: Ctr, path: str) -> u64 {
+    for i in 0..c.system.files.len() { if c.system.files[i].path == path { return i } }
+    NEVER
+}
+
+/// Open a file of the program itself, or one of its save. Returns a handle or 0.
+priv fn open_path(mut c: Ctr, archive: u32, path: str, flags: u32) -> u32 {
+    let thing = blank_thing(.File)
+    if archive == OWN_ARCHIVE {
+        // The hashes before the files are not part of what a program sees.
+        thing.name = "game files"
+        thing.at = c.program.files_at + 4096
+        thing.size = c.program.files_size - std.num.min(c.program.files_size, 4096)
+        return if thing.size == 0 { 0 } else { hand_out(mut c, move thing) }
+    }
+    let at = save_file(c, path)
+    if at == NEVER {
+        if (flags & 4) == 0 { return 0 }
+        c.system.files.push(SaveFile { path: path.clone(), data: [] })
+        mark_changed(mut c)
+        at = c.system.files.len() - 1
+    }
+    thing.name = "save"
+    thing.at = at
+    hand_out(mut c, move thing)
+}
+
+priv fn archive_of(c: Ctr, low: u32) -> u32 {
+    if low == 0 || low.to_u64() > c.system.archives.len() { 0 } else { c.system.archives[low.to_u64() - 1] }
+}
+
+priv fn serve_files(mut c: Ctr, command: u32) {
+    match command {
+        0x802 => {
+            let archive = archive_of(c, request_word(mut c, 2))
+            let path = read_path(mut c, request_word(mut c, 4), request_word(mut c, 5), request_word(mut c, 9))
+            let handle = open_path(mut c, archive, path, request_word(mut c, 6))
+            note(mut c, "opens $path in archive $archive: ${handle != 0}")
+            if handle == 0 { reply(mut c, command, NOT_FOUND, 0, [0x10, 0]) } else { reply(mut c, command, OK, 0, [0x10, handle]) }
+        },
+        0x803 => {
+            let archive = request_word(mut c, 2)
+            let path = read_path(mut c, request_word(mut c, 5), request_word(mut c, 6), request_word(mut c, 12))
+            let handle = open_path(mut c, archive, path, request_word(mut c, 7))
+            note(mut c, "opens $path in archive $archive: ${handle != 0}")
+            if handle == 0 { reply(mut c, command, NOT_FOUND, 0, [0x10, 0]) } else { reply(mut c, command, OK, 0, [0x10, handle]) }
+        },
+        0x804 => {
+            let path = read_path(mut c, request_word(mut c, 4), request_word(mut c, 5), request_word(mut c, 7))
+            let at = save_file(c, path)
+            if at != NEVER { c.system.files[at] = SaveFile { path: "", data: [] } }
+            mark_changed(mut c)
+            done(mut c, command, if at == NEVER { NOT_FOUND } else { OK })
+        },
+        0x808 => {
+            let path = read_path(mut c, request_word(mut c, 4), request_word(mut c, 5), request_word(mut c, 10))
+            let size = std.num.min(request_word(mut c, 7), 0x1000000u32).to_u64()
+            note(mut c, "creates $path of $size bytes")
+            if save_file(c, path) == NEVER { c.system.files.push(SaveFile { path: path, data: Vec.filled(size, 0u8) }) }
+            mark_changed(mut c)
+            done(mut c, command, OK)
+        },
+        0x80c => {
+            let id = request_word(mut c, 1)
+            if id == SAVE_ARCHIVE && !c.system.formatted {
+                reply(mut c, command, NOT_FORMATTED, 2, [0, 0])
+            } else if id != SAVE_ARCHIVE && id != OWN_ARCHIVE {
+                reply(mut c, command, NOT_FOUND, 2, [0, 0])
+            } else {
+                c.system.archives.push(id)
+                reply(mut c, command, OK, 2, [c.system.archives.len().to_u32(), 0])
+            }
+        },
+        0x80f | 0x84c => {
+            c.system.formatted = true
+            c.system.files.clear()
+            mark_changed(mut c)
+            if command == 0x84c {
+                // Size, folders, files, and whether the console keeps two copies.
+                c.system.format = [request_word(mut c, 4) * 512, request_word(mut c, 5), request_word(mut c, 6), request_word(mut c, 9) & 255]
+            }
+            done(mut c, command, OK)
+        },
+        0x812 => reply(mut c, command, OK, 2, [0x80000, 0]),
+        0x817 | 0x818 => reply(mut c, command, OK, 1, [0]),
+        0x821 => reply(mut c, command, OK, 1, [1]),
+        0x845 => {
+            let f = c.system.format
+            if c.system.formatted { reply(mut c, command, OK, 4, [f[0], f[1], f[2], f[3]]) } else { reply(mut c, command, NOT_FORMATTED, 4, [0, 0, 0, 0]) }
+        },
+        _ => reply(mut c, command, OK, 1, [0]),
+    }
+}
+
+priv fn serve_file(mut c: Ctr, at: u64, command: u32) needs { std.sys.Fs } {
+    let start = c.things[at].at
+    let saved = c.things[at].name == "save"
+    let size = if saved { c.system.files[start].data.len() } else { c.things[at].size }
+    match command {
+        0x801 => {
+            let part = blank_thing(.File)
+            part.name = "game files"
+            part.at = start + wide(request_word(mut c, 1), request_word(mut c, 2))
+            part.size = wide(request_word(mut c, 3), request_word(mut c, 4))
+            let handle = hand_out(mut c, move part)
+            reply(mut c, command, OK, 0, [0x10, handle])
+        },
+        0x802 => {
+            let from = wide(request_word(mut c, 1), request_word(mut c, 2))
+            let count = std.num.min(request_word(mut c, 3).to_u64(), size - std.num.min(size, from))
+            let to = request_word(mut c, 5)
+            let bytes = if saved { c.system.files[start].data.slice(from, from + count) } else { read_part(c.path, start + from, count) }
+            put_bytes(mut c, to, bytes.view_of())
+            reply(mut c, command, OK, 1, [bytes.len().to_u32()])
+            // A cartridge gives about 16 bytes in a microsecond. Only this thread
+            // waits for them. Others go on, such as the one that makes the sound.
+            let done = c.ticks + bytes.len() * 16
+            park(mut c, .Asleep, done)
+        },
+        0x803 => {
+            let from = wide(request_word(mut c, 1), request_word(mut c, 2))
+            let count = request_word(mut c, 3)
+            let bytes = get_bytes(mut c, request_word(mut c, 6), count)
+            if !saved || from + bytes.len() > 0x1000000 {
+                reply(mut c, command, NOT_FOUND, 1, [0])
+                return
+            }
+            while c.system.files[start].data.len() < from + bytes.len() { c.system.files[start].data.push(0) }
+            for i in 0..bytes.len() { c.system.files[start].data[from + i] = bytes[i] }
+            mark_changed(mut c)
+            reply(mut c, command, OK, 1, [count])
+        },
+        0x804 => reply(mut c, command, OK, 2, [(size & 0xffffffff).to_u32(), (size >> 32).to_u32()]),
+        0x805 => {
+            let wanted = std.num.min(request_word(mut c, 1), 0x1000000u32).to_u64()
+            if saved {
+                let data = Vec.filled(wanted, 0u8)
+                for i in 0..std.num.min(wanted, size) { data[i] = c.system.files[start].data[i] }
+                c.system.files[start].data = data
+                mark_changed(mut c)
+            }
+            done(mut c, command, OK)
+        },
+        0x80c => {
+            let same = blank_thing(.File)
+            same.name = c.things[at].name.clone()
+            same.at = start
+            same.size = c.things[at].size
+            let handle = hand_out(mut c, move same)
+            reply(mut c, command, OK, 0, [0x10, handle])
+        },
+        _ => reply(mut c, command, OK, 1, [0]),
+    }
+}
+
+// Pictures.
+
+priv fn serve_graphics(mut c: Ctr, command: u32) needs { std.tasks.Tasks } {
+    match command {
+        1 | 2 => {
+            let to = request_word(mut c, 1)
+            let count = std.num.min(request_word(mut c, 2), 128u32) / 4
+            let from = request_word(mut c, 4)
+            for i in 0..count {
+                let value = read32(mut c.cpu.memory, from + i * 4)
+                note(mut c, "sets display register ${hex((to + i * 4).to_u64())} to ${hex(value.to_u64())}")
+            }
+            done(mut c, command, OK)
+        },
+        4 => {
+            let count = std.num.min(request_word(mut c, 2), 128u32) / 4
+            let to = request_word(mut c, 0x41)
+            for i in 0..count { write32(mut c.cpu.memory, to + i * 4, 0) }
+            done(mut c, command, OK)
+        },
+        5 => {
+            let screen = (request_word(mut c, 1) & 1).to_u64()
+            c.system.shown[screen] = Shown { at: request_word(mut c, 3), stride: request_word(mut c, 5), format: request_word(mut c, 6) & 7 }
+            done(mut c, command, OK)
+        },
+        12 => {
+            done(mut c, command, OK)
+            run_queue(mut c)
+        },
+        0x13 => {
+            c.system.graphics = thing_of(c, request_word(mut c, 3))
+            let shared = blank_thing(.Block)
+            shared.page = c.system.graphics_page
+            shared.pages = 1
+            let handle = hand_out(mut c, move shared)
+            // This result says that the program is the first to use the graphics.
+            reply(mut c, command, 0x2a07, 1, [0, 0, handle])
+        },
+        0x14 => {
+            c.system.graphics = NEVER
+            done(mut c, command, OK)
+        },
+        0x18 => reply(mut c, command, OK, 8, [0, 0, 1, 720, 0, 0, 1, 720]),
+        _ => done(mut c, command, OK),
+    }
+}
+
+/// Tell the program that something about its pictures is finished.
+@overflow(wrap)
+priv fn graphics_event(mut c: Ctr, what: u32) {
+    if c.system.graphics == NEVER { return }
+    let base = c.system.graphics_page * 1024
+    let head = c.cpu.memory.words[base]
+    let first = head & 255
+    let count = (head >> 8) & 255
+    let picture = what == 2 || what == 3
+    if !picture { note(mut c, "graphics interrupt $what, $count waiting") }
+    if picture && (head & 0x01000000) != 0 { return }
+    if count >= (if picture { 0x20 } else { 0x34 }) {
+        if picture { c.cpu.memory.words[base + what.to_u64() - 1] += 1 }
+        return
+    }
+    let slot = (first + count) % 0x34 + 12
+    let at = base + (slot / 4).to_u64()
+    let shift = (slot % 4) * 8
+    c.cpu.memory.words[at] = (c.cpu.memory.words[at] & ~(255u32 << shift)) | (what << shift)
+    c.cpu.memory.words[base] = head + 256
+    let to = c.system.graphics
+    signal(mut c, to)
+}
+
+priv fn finish_after(mut c: Ctr, wait: u64, what: u32) { c.system.later.push(Later { due: c.ticks + wait, what: what }) }
+
+/// Do the graphics commands that a program put in the shared page.
+@overflow(wrap)
+priv fn run_queue(mut c: Ctr) needs { std.tasks.Tasks } {
+    let base = c.system.graphics_page * 1024 + 0x200
+    while true {
+        let head = c.cpu.memory.words[base]
+        let count = (head >> 8) & 255
+        if count == 0 || (head & 0x01010000) != 0 { return }
+        let first = (head & 255) % 15
+        let w: [u32; 8] = [0; 8]
+        for i in 0..8 { w[i] = c.cpu.memory.words[base + 8 + first.to_u64() * 8 + i] }
+        // Most commands ask not to run while another one does.
+        if (w[0] >> 24) != 0 && !c.system.later.is_empty() { return }
+        c.cpu.memory.words[base] = (head & 0xffff0000) | ((count - 1) << 8) | ((first + 1) % 15)
+        note(mut c, "graphics ${hex(w[0].to_u64())} ${hex(w[1].to_u64())} ${hex(w[2].to_u64())} ${hex(w[3].to_u64())} ${hex(w[4].to_u64())} ${hex(w[5].to_u64())} ${hex(w[6].to_u64())} ${hex(w[7].to_u64())}")
+        match w[0] & 255 {
+            0 => {
+                let from = w[1]
+                let to = w[2]
+                for i in 0..w[3] / 4 {
+                    let value = read32(mut c.cpu.memory, from + i * 4)
+                    write32(mut c.cpu.memory, to + i * 4, value)
+                }
+                finish_after(mut c, 2000 + w[3].to_u64() / 8, 6)
+            },
+            1 => {
+                let wait = run_list(mut c, w[1], w[2])
+                note(mut c, "list takes $wait")
+                if wait != 0 { finish_after(mut c, wait, 5) }
+            },
+            2 => {
+                if w[1] != 0 {
+                    fill_memory(mut c, w[1], w[3], w[2], w[7] & 0xffff)
+                    finish_after(mut c, 2000 + (w[3] - w[1]).to_u64() / 16, 0)
+                }
+                if w[4] != 0 {
+                    fill_memory(mut c, w[4], w[6], w[5], w[7] >> 16)
+                    finish_after(mut c, 2000 + (w[6] - w[4]).to_u64() / 16, 1)
+                }
+            },
+            3 => {
+                show_transfer(mut c, w[1], w[2], w[3], w[4], w[5])
+                finish_after(mut c, 100000, 4)
+            },
+            4 => {
+                copy_lines(mut c, w[1], w[2], w[3], w[4], w[5])
+                finish_after(mut c, 2000 + w[3].to_u64() / 8, 4)
+            },
+            _ => {},
+        }
+        // A command can ask that the ones after it wait for another call.
+        if (w[0] & 0x00010000) != 0 { return }
+    }
+}
+
+/// At the end of a picture show what the program chose and read the buttons.
+priv fn end_picture(mut c: Ctr) {
+    let page = c.system.graphics_page * 1024
+    for screen in 0..2 {
+        let base = page + 0x80 + screen * 16
+        let head = c.cpu.memory.words[base]
+        if (head & 0x100) == 0 { continue }
+        let at = base + 1 + (head & 1).to_u64() * 7
+        c.system.shown[screen] = Shown { at: c.cpu.memory.words[at + 1], stride: c.cpu.memory.words[at + 3], format: c.cpu.memory.words[at + 4] & 7 }
+        c.cpu.memory.words[base] = head & ~0x100u32
+    }
+    graphics_event(mut c, 2)
+    graphics_event(mut c, 3)
+    update_buttons(mut c)
+}
+
+/// The shared page keeps the last eight readings of buttons and touches.
+priv fn update_buttons(mut c: Ctr) {
+    let base = c.system.button_page * 1024
+    let slot = (c.system.updates & 7).to_u64()
+    let before = c.cpu.memory.words[base + 7]
+    let keys = c.system.keys
+    c.system.updates = (c.system.updates + 1) & 7
+    for part in [0u64, 42] {
+        if slot == 0 {
+            c.cpu.memory.words[base + part + 2] = c.cpu.memory.words[base + part]
+            c.cpu.memory.words[base + part + 3] = c.cpu.memory.words[base + part + 1]
+            c.cpu.memory.words[base + part] = (c.ticks & 0xffffffff).to_u32()
+            c.cpu.memory.words[base + part + 1] = (c.ticks >> 32).to_u32()
+        }
+        c.cpu.memory.words[base + part + 4] = slot.to_u32()
+    }
+    c.cpu.memory.words[base + 7] = keys
+    let at = base + 10 + slot * 4
+    c.cpu.memory.words[at] = keys
+    c.cpu.memory.words[at + 1] = keys & ~before
+    c.cpu.memory.words[at + 2] = before & ~keys
+    c.cpu.memory.words[at + 3] = c.system.stick
+    c.cpu.memory.words[base + 50 + slot * 2] = c.system.touch
+    c.cpu.memory.words[base + 51 + slot * 2] = if c.system.touch == 0 { 0 } else { 1 }
+    for i in 0..2 {
+        let to = c.system.sensors[i]
+        signal(mut c, to)
+    }
+}
+
+// Sound. The program that games load into the sound processor is not run. See
+// ctr_sound.blood for what is done instead.
+
+/// Where the structures of the sound processor are, in its own addresses.
+priv const SOUND_PARTS: [u32; 15] = [0x8000, 0x8010, 0x8910, 0x89a0, 0x8b20, 0x8b90, 0x8bb0, 0x8cf0, 0x9bf0, 0xa500, 0xa510, 0xa5b0, 0xa650, 0xa6f0, 0xa700]
+
+@overflow(wrap)
+priv fn serve_sound(mut c: Ctr, command: u32) {
+    match command {
+        1 | 2 => reply(mut c, command, OK, 1, [1]),
+        12 => reply(mut c, command, OK, 1, [(request_word(mut c, 1) << 1) + 0x1ff40000]),
+        13 => {
+            let channel = request_word(mut c, 1)
+            let action = read8(mut c.cpu.memory, request_word(mut c, 4))
+            if channel == 2 {
+                if action == 0 {
+                    // Started: say where everything is.
+                    c.system.pipe = [15]
+                    for part in SOUND_PARTS { c.system.pipe.push(part) }
+                    c.system.sound_on = true
+                    c.system.speech = new_speech()
+                    c.system.sound_at = c.ticks + SOUND_STEP
+                    let to = c.system.sound
+                    signal(mut c, to)
+                } else if action == 1 {
+                    c.system.sound_on = false
+                    c.system.sound_at = FOREVER
+                }
+            }
+            done(mut c, command, OK)
+        },
+        14 | 16 => {
+            let channel = request_word(mut c, 1)
+            let wanted = (request_word(mut c, 3) & 0xffff) / 2
+            let to = request_word(mut c, 0x41)
+            let count: u32 = 0
+            while channel == 2 && count < wanted && !c.system.pipe.is_empty() {
+                let value = c.system.pipe[0]
+                c.system.pipe = c.system.pipe.slice(1, c.system.pipe.len())
+                write16(mut c.cpu.memory, to + count * 2, value)
+                count += 1
+            }
+            reply(mut c, command, OK, 1, [count * 2])
+        },
+        15 => reply(mut c, command, OK, 1, [c.system.pipe.len().to_u32() * 2]),
+        17 => reply(mut c, command, OK, 1, [1, request_word(mut c, 4), request_word(mut c, 5)]),
+        21 => {
+            let at = thing_of(c, request_word(mut c, 4))
+            if request_word(mut c, 1) == 2 && request_word(mut c, 2) == 2 { c.system.sound = at }
+            done(mut c, command, OK)
+        },
+        22 => {
+            if c.system.sound_ready == NEVER { c.system.sound_ready = event(mut c) }
+            let at = c.system.sound_ready
+            let handle = new_handle(mut c, at)
+            reply(mut c, command, OK, 0, [0, handle])
+        },
+        31 => reply(mut c, command, OK, 1, [0]),
+        _ => done(mut c, command, OK),
+    }
+}
+
+/// The sound processor took one more step.
+priv fn sound_step(mut c: Ctr) {
+    c.system.sound_at += SOUND_STEP
+    let start = c.system.sound_from
+    speak(mut c.system.speech, mut c.cpu.memory.words, [start + 0x50000, start + 0x70000])
+    let to = c.system.sound
+    signal(mut c, to)
+}
+
+/// What services have to do by now.
+priv fn run_later(mut c: Ctr) needs { std.tasks.Tasks } {
+    let left: Vec<Later> = []
+    let now: Vec<u32> = []
+    for job in c.system.later {
+        if job.due <= c.ticks { now.push(job.what) } else { left.push(Later { due: job.due, what: job.what }) }
+    }
+    c.system.later = left
+    for what in now { graphics_event(mut c, what) }
+    if !now.is_empty() { run_queue(mut c) }
+    if c.system.sound_at <= c.ticks { sound_step(mut c) }
+}

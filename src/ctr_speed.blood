@@ -1,0 +1,75 @@
+namespace ectoplasm
+
+// Measures how fast a device runs a Nintendo 3DS cartridge.
+
+/// Seconds of the game, from power-on and without any input.
+priv const SPEED_SECONDS: u64 = 60
+priv const SPEED_FRAMES: u64 = 60
+
+priv struct Timing {
+    /// Nanoseconds that each second of the game took.
+    priv taken: Vec<u64>
+    /// The same without drawing dots.
+    priv hollow: Vec<u64>
+}
+
+/// Run some pictures. Returns nanoseconds.
+priv fn time_frames(mut c: Ctr, count: u64) -> u64 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock } {
+    let start = std.sys.Clock.now()
+    for _ in 0..count { if !ctr_frame(mut c) { break } }
+    std.num.max(std.sys.Clock.now() - start, 1)
+}
+
+/// Pictures in each second of real time, over some seconds of the game.
+priv fn speed_of(taken: [u64]) -> u64 {
+    let sum: u64 = 0
+    for one in taken { sum += one }
+    if sum == 0 { 0 } else { taken.len() * SPEED_FRAMES * 1000000000 / sum }
+}
+
+priv fn speed_text(t: Timing) -> str {
+    let count = t.taken.len()
+    if count == 0 { return "Nothing was measured." }
+    let worst: u64 = 0
+    for i in 0..count { if t.taken[i] > t.taken[worst] { worst = i } }
+    let part = std.num.min(10, count)
+    let out = "Pictures per second over $count seconds of the game. The console shows 60.\n"
+    out.push("\nAverage: ${speed_of(t.taken.view_of())}")
+    out.push("\nSlowest second: ${speed_of(t.taken[worst..worst + 1])} (number ${worst + 1})")
+    out.push("\nFirst $part seconds: ${speed_of(t.taken[0..part])}")
+    out.push("\nLast $part seconds: ${speed_of(t.taken[count - part..count])}")
+    if !t.hollow.is_empty() { out.push("\nWithout drawing dots: ${speed_of(t.hollow.view_of())}") }
+    out
+}
+
+/// Measure without a window: --speed ROM.
+priv fn try_speed(path: str) -> u8 needs { std.tasks.Tasks, std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let t = Timing { taken: [], hollow: [] }
+    for turn in 0..2 {
+        let why = ""
+        let .Some(c) = start_ctr(path, mut why) else {
+            std.sys.Stdio.eprintln(why)
+            return 2
+        }
+        c.gpu.hollow = turn == 1
+        for _ in 0..SPEED_SECONDS {
+            let taken = time_frames(mut c, SPEED_FRAMES)
+            if turn == 0 { t.taken.push(taken) } else { t.hollow.push(taken) }
+            if !c.stopped.is_empty() {
+                std.sys.Stdio.eprintln(c.stopped)
+                return 1
+            }
+        }
+    }
+    let each = ""
+    for one in t.taken { each.push(" ${SPEED_FRAMES * 1000000000 / one}") }
+    std.sys.Stdio.write_out(std.bytes.of_str("${speed_text(t)}\n\nEach second:$each\n").view_of())?
+    0
+}
+
+test "the speed test finds the average and the slowest second" {
+    let t = Timing { taken: [500000000, 1000000000, 2000000000, 500000000], hollow: [250000000] }
+    let text = speed_text(t)
+    assert text.contains("over 4 seconds") && text.contains("Average: 60\n") && text.contains("Slowest second: 30 (number 3)")
+    assert text.contains("Without drawing dots: 240") && speed_text(Timing { taken: [], hollow: [] }).contains("Nothing")
+}

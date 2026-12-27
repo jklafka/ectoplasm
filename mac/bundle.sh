@@ -14,6 +14,6 @@ if [ -n "$ECTOPLASM_VERSION" ]; then
     plutil -replace CFBundleShortVersionString -string "$ECTOPLASM_VERSION" "$app/Contents/Info.plist"
     plutil -replace CFBundleVersion -string "$ECTOPLASM_VERSION" "$app/Contents/Info.plist"
 fi
-cp install.sh mac/update.sh "$app/Contents/Resources/"
+cp assets/valley.bmp install.sh mac/update.sh mac/Ectoplasm.icns "$app/Contents/Resources/"
 codesign --force --deep --sign - "$app"
 echo "Built $app"

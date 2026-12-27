@@ -179,8 +179,22 @@ test "slots save, load, undo and back up the battery save" {
         assert auto_save(mut m, s) && auto_save(mut m, s)
         assert std.sys.Fs.exists("game.gba.blood.state0.bak")?
         state_command(mut m, mut s, PREVIOUS_SLOT)
-        assert s.slot == 9
-        for _ in 0..150 { state_command(mut m, mut s, 0) }
+        assert s.slot == 10
+
+        // A menu names the slot itself.
+        slot_choice(mut m, mut s, (1 << 18) | (3 << 20))
+        assert s.slot == 3 && s.notice == "Saved slot 3"
+        assert std.sys.Fs.exists("game.gba.blood.state3")?
+        slot_choice(mut m, mut s, (1 << 19) | (10 << 20))
+        assert s.notice == "Slot 10 is empty"
+        slot_choice(mut m, mut s, (1 << 19) | (3 << 20))
+        assert s.slot == 3 && s.notice == "Loaded slot 3"
+        slot_choice(mut m, mut s, 1 << 18)
+        assert s.notice == "Slot 0 is kept for the automatic save"
+        slot_choice(mut m, mut s, (1 << 18) | (11 << 20))
+        slot_choice(mut m, mut s, 5 << 20)
+        assert s.slot == 0
+        for _ in 0..240 { state_command(mut m, mut s, 0) }
         assert s.notice == ""
     }
 }
@@ -216,6 +230,13 @@ test "a game continues from the automatic state unless its battery save is newer
         continue_game(mut later, mut s)
         assert s.notice == "Started from the newer battery save"
         assert later.ticks == 0 && later.save_data[0] == 2 && !later.dirty
+
+        // Without a save file nothing can be newer than the state.
+        std.sys.Fs.remove(sav)?
+        let unsaved = boot(cart.clone())
+        continue_game(mut unsaved, mut s)
+        let same_moment = freeze(mut unsaved)
+        assert s.notice == "Continued where you left off" && same(same_moment, left)
 
         std.sys.Fs.write("game.gba.blood.state0", [1, 2, 3])?
         continue_game(mut later, mut s)

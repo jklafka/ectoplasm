@@ -1,0 +1,219 @@
+namespace ectoplasm
+
+@overflow(wrap)
+priv fn thumb_run(mut a: Arm, ins: u32) {
+    let d = (ins & 7).to_u64()
+    let n = ((ins >> 3) & 7).to_u64()
+    let m = ((ins >> 6) & 7).to_u64()
+    let x = a.r[n]
+    let wide = ((ins >> 8) & 7).to_u64()
+    let byte = ins & 255
+    match ins >> 11 {
+        0 | 1 | 2 => {
+            let out = shift_by(mut a, x, ins >> 11, (ins >> 6) & 31)
+            a.r[d] = logic(mut a, out, true)
+        },
+        3 => {
+            let y = if bit(ins, 10) { (ins >> 6) & 7 } else { a.r[m] }
+            a.r[d] = if bit(ins, 9) { sum(mut a, x, ~y, true, true) } else { sum(mut a, x, y, false, true) }
+        },
+        4 => {
+            a.r[wide] = byte
+            a.n = false
+            a.z = byte == 0
+        },
+        5 => {
+            let y = a.r[wide]
+            let _ = sum(mut a, y, ~byte, true, true)
+        },
+        6 => {
+            let y = a.r[wide]
+            a.r[wide] = sum(mut a, y, byte, false, true)
+        },
+        7 => {
+            let y = a.r[wide]
+            a.r[wide] = sum(mut a, y, ~byte, true, true)
+        },
+        8 => if bit(ins, 10) { thumb_high(mut a, ins) } else { thumb_logic(mut a, ins) },
+        9 => a.r[wide] = read32(mut a.memory, (a.r[15] & 0xfffffffc) + byte * 4),
+        10 | 11 => {
+            let addr = x + a.r[m]
+            let value = a.r[d]
+            match (ins >> 9) & 7 {
+                0 => write32(mut a.memory, addr, value),
+                1 => write16(mut a.memory, addr, value),
+                2 => write8(mut a.memory, addr, value),
+                3 => a.r[d] = read8(mut a.memory, addr).to_u8().to_i8().to_u32(),
+                4 => a.r[d] = read32(mut a.memory, addr),
+                5 => a.r[d] = read16(mut a.memory, addr),
+                6 => a.r[d] = read8(mut a.memory, addr),
+                _ => a.r[d] = read16(mut a.memory, addr).to_u16().to_i16().to_u32(),
+            }
+        },
+        12 => {
+            let value = a.r[d]
+            write32(mut a.memory, x + ((ins >> 6) & 31) * 4, value)
+        },
+        13 => a.r[d] = read32(mut a.memory, x + ((ins >> 6) & 31) * 4),
+        14 => {
+            let value = a.r[d]
+            write8(mut a.memory, x + ((ins >> 6) & 31), value)
+        },
+        15 => a.r[d] = read8(mut a.memory, x + ((ins >> 6) & 31)),
+        16 => {
+            let value = a.r[d]
+            write16(mut a.memory, x + ((ins >> 6) & 31) * 2, value)
+        },
+        17 => a.r[d] = read16(mut a.memory, x + ((ins >> 6) & 31) * 2),
+        18 => {
+            let value = a.r[wide]
+            let addr = a.r[13] + byte * 4
+            write32(mut a.memory, addr, value)
+        },
+        19 => {
+            let addr = a.r[13] + byte * 4
+            a.r[wide] = read32(mut a.memory, addr)
+        },
+        20 => a.r[wide] = (a.r[15] & 0xfffffffc) + byte * 4,
+        21 => a.r[wide] = a.r[13] + byte * 4,
+        22 | 23 => thumb_misc(mut a, ins),
+        24 | 25 => {
+            let addr = a.r[wide]
+            let loading = bit(ins, 11)
+            for i in 0..8 {
+                if !bit(ins, i.to_u32()) { continue }
+                if loading {
+                    a.r[i] = read32(mut a.memory, addr)
+                } else {
+                    let value = a.r[i]
+                    write32(mut a.memory, addr, value)
+                }
+                addr += 4
+            }
+            if !loading || !bit(ins, (ins >> 8) & 7) { a.r[wide] = addr }
+        },
+        26 | 27 => {
+            let cond = (ins >> 8) & 15
+            if cond == 15 {
+                a.call = byte + 1
+            } else if cond == 14 {
+                a.unknown = true
+            } else if holds(a, cond) {
+                a.next = a.r[15] + (byte.to_u8().to_i8().to_u32() << 1)
+            }
+        },
+        28 => a.next = a.r[15] + ((ins << 21).cast_signed() >> 20).cast_unsigned(),
+        30 => a.r[14] = a.r[15] + ((ins << 21).cast_signed() >> 9).cast_unsigned(),
+        _ => {
+            // The second half of a long call. The first form changes to ARM.
+            let back = a.next | 1
+            let to = a.r[14] + (ins & 0x7ff) * 2
+            if (ins >> 11) == 29 {
+                a.next = to & 0xfffffffc
+                a.thumb = false
+            } else {
+                a.next = to
+            }
+            a.r[14] = back
+        },
+    }
+}
+
+@overflow(wrap)
+priv fn thumb_logic(mut a: Arm, ins: u32) {
+    let d = (ins & 7).to_u64()
+    let x = a.r[d]
+    let y = a.r[((ins >> 3) & 7).to_u64()]
+    let op = (ins >> 6) & 15
+    a.shifted = a.c
+    let carry = a.c
+    match op {
+        0 => a.r[d] = logic(mut a, x & y, true),
+        1 => a.r[d] = logic(mut a, x ^ y, true),
+        2 | 3 | 4 | 7 => {
+            let out = shift_by_register(mut a, x, if op == 7 { 3 } else { op - 2 }, y)
+            a.r[d] = logic(mut a, out, true)
+        },
+        5 => a.r[d] = sum(mut a, x, y, carry, true),
+        6 => a.r[d] = sum(mut a, x, ~y, carry, true),
+        8 => { let _ = logic(mut a, x & y, true) },
+        9 => a.r[d] = sum(mut a, 0, ~y, true, true),
+        10 => { let _ = sum(mut a, x, ~y, true, true) },
+        11 => { let _ = sum(mut a, x, y, false, true) },
+        12 => a.r[d] = logic(mut a, x | y, true),
+        13 => a.r[d] = logic(mut a, x * y, true),
+        14 => a.r[d] = logic(mut a, x & ~y, true),
+        _ => a.r[d] = logic(mut a, ~y, true),
+    }
+}
+
+/// Operations that reach the upper registers, and the jumps between states.
+@overflow(wrap)
+priv fn thumb_high(mut a: Arm, ins: u32) {
+    let d = ((ins & 7) | ((ins >> 4) & 8)).to_u64()
+    let y = a.r[field(ins, 3)]
+    let x = a.r[d]
+    match (ins >> 8) & 3 {
+        0 => if d == 15 { a.next = (x + y) & 0xfffffffe } else { a.r[d] = x + y },
+        1 => { let _ = sum(mut a, x, ~y, true, true) },
+        2 => if d == 15 { a.next = y & 0xfffffffe } else { a.r[d] = y },
+        _ => {
+            if bit(ins, 7) { a.r[14] = a.next | 1 }
+            go(mut a, y)
+        },
+    }
+}
+
+@overflow(wrap)
+priv fn thumb_misc(mut a: Arm, ins: u32) {
+    let d = (ins & 7).to_u64()
+    let y = a.r[((ins >> 3) & 7).to_u64()]
+    match (ins >> 8) & 15 {
+        0 => {
+            let by = (ins & 127) * 4
+            a.r[13] = if bit(ins, 7) { a.r[13] - by } else { a.r[13] + by }
+        },
+        2 => {
+            a.r[d] = match (ins >> 6) & 3 {
+                0 => y.to_u16().to_i16().to_u32(),
+                1 => y.to_u8().to_i8().to_u32(),
+                2 => y & 0xffff,
+                _ => y & 255,
+            }
+        },
+        4 | 5 => {
+            let list = (ins & 255) | (if bit(ins, 8) { 0x4000u32 } else { 0 })
+            a.r[13] = a.r[13] - list.popcount() * 4
+            let addr = a.r[13]
+            for i in 0..15 {
+                if !bit(list, i.to_u32()) { continue }
+                let value = a.r[i]
+                write32(mut a.memory, addr, value)
+                addr += 4
+            }
+        },
+        12 | 13 => {
+            let addr = a.r[13]
+            for i in 0..8 {
+                if !bit(ins, i.to_u32()) { continue }
+                a.r[i] = read32(mut a.memory, addr)
+                addr += 4
+            }
+            if bit(ins, 8) {
+                let to = read32(mut a.memory, addr)
+                addr += 4
+                go(mut a, to)
+            }
+            a.r[13] = addr
+        },
+        10 => {
+            match (ins >> 6) & 3 {
+                0 => a.r[d] = y.swap_bytes(),
+                1 => a.r[d] = y.swap_bytes().rotate_right(16),
+                3 => a.r[d] = y.swap_bytes().rotate_right(16).to_u16().to_i16().to_u32(),
+                _ => { a.unknown = true },
+            }
+        },
+        _ => { a.unknown = true },
+    }
+}

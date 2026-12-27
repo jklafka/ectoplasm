@@ -14,6 +14,9 @@
     XCUIDevice.sharedDevice.orientation = UIDeviceOrientationPortrait;
     app = [XCUIApplication new];
     [app launch];
+    XCTAssert([app.navigationBars[@"Library"] waitForExistenceWithTimeout:20]);
+    [self keep:@"library"];
+    [app.staticTexts[@"Built-in paddle game"] tap];
     XCTAssert([[self picture] waitForExistenceWithTimeout:20]);
     sleep(2);
 }
@@ -53,7 +56,7 @@ static int differing(NSData *a, NSData *b) {
 - (void)checkLayout:(NSString *)when {
     CGRect screen = app.windows.firstMatch.frame;
     NSArray *names = @[@"Up", @"Down", @"Left", @"Right", @"A", @"B", @"L", @"R", @"Select", @"Start",
-                       @"Rewind", @"Fast forward", @"Games", @"Menu"];
+                       @"Rewind", @"Fast forward", @"Games", @"Pause", @"Menu"];
     NSMutableArray<NSValue *> *frames = [NSMutableArray array];
     for (NSString *name in names) {
         CGRect frame = [self control:name].frame;
@@ -92,6 +95,15 @@ static int differing(NSData *a, NSData *b) {
     XCTAssertGreaterThan(differing(before, [self look]), 10, @"The paddle ignored the touch");
     [self keep:@"moved"];
 
+    [app.buttons[@"Pause"] tap];
+    XCTAssert([app.buttons[@"Resume"] waitForExistenceWithTimeout:5], @"The button does not show the pause");
+    [self keep:@"paused"];
+    NSData *paused = [self look];
+    [[self control:@"Left"] pressForDuration:0.7];
+    XCTAssertLessThan(differing(paused, [self look]), 5, @"The game went on while paused");
+    [app.buttons[@"Resume"] tap];
+    XCTAssert([app.buttons[@"Pause"] waitForExistenceWithTimeout:5], @"The game did not resume");
+
     // Thumbs can press at the edge of the direction pad as well.
     NSData *moved = [self look];
     [[[self control:@"Left"] coordinateWithNormalizedOffset:CGVectorMake(-0.1, 0.5)] pressForDuration:0.4];
@@ -108,9 +120,10 @@ static int differing(NSData *a, NSData *b) {
 
 - (void)testMenusAndContinuing {
     [app.buttons[@"Games"] tap];
-    XCTAssert([app.staticTexts[@"paddle"] waitForExistenceWithTimeout:5], @"The cartridge is not listed");
+    XCTAssert([app.staticTexts[@"paddle"].firstMatch waitForExistenceWithTimeout:5], @"The cartridge is not listed");
     [self keep:@"games"];
-    [app.staticTexts[@"paddle"] tap];
+    [app.staticTexts[@"paddle"].firstMatch tap];
+    if ([app.buttons[@"Power On"] waitForExistenceWithTimeout:1]) [app.buttons[@"Power On"] tap];
     sleep(2);
     NSData *start = [self look];
     [[self control:@"Right"] pressForDuration:0.7];
@@ -129,6 +142,10 @@ static int differing(NSData *a, NSData *b) {
     sleep(3);
     [app terminate];
     [app launch];
+    XCTAssert([app.staticTexts[@"paddle"].firstMatch waitForExistenceWithTimeout:10]);
+    [app.staticTexts[@"paddle"].firstMatch tap];
+    XCTAssert([app.buttons[@"Continue"] waitForExistenceWithTimeout:5]);
+    [app.buttons[@"Continue"] tap];
     XCTAssert([app.staticTexts[@"Continued where you left off"] waitForExistenceWithTimeout:10]);
     sleep(1);
     [self keep:@"continued"];

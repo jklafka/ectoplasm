@@ -1,0 +1,298 @@
+namespace ectoplasm
+
+// Floating point. Programs start with results rounded towards zero, tiny
+// numbers made zero and one single kind of "not a number", as bits 22 to 25 of
+// the control register ask. Doubles multiply and divide to the nearest, and rounding
+// up or down is only done when making whole numbers.
+
+/// Tiny inputs count as zero too.
+@inline
+priv fn single(a: Arm, at: u64) -> f64 {
+    let bits = a.s[at]
+    if (bits & 0x7f800000) == 0 && bit(a.fpscr, 24) { bits = bits & 0x80000000 }
+    std.f32.from_bits(bits).to_f64()
+}
+
+/// A sum of singles as a double. When it is not exact and came out too large,
+/// step back, so that rounding towards zero gives what the exact sum would.
+@inline
+@overflow(wrap)
+priv fn add(x: f64, y: f64) -> f64 {
+    let sum = x + y
+    let part = sum - x
+    let rest = (x - (sum - part)) + (y - part)
+    if (rest < 0.0 && sum > 0.0) || (rest > 0.0 && sum < 0.0) { std.f64.from_bits(sum.to_bits() - 1) } else { sum }
+}
+
+/// The product as the multiplier hands it to the adder.
+@inline
+priv fn product(mut a: Arm, x: f64, y: f64) -> f64 {
+    let kept = a.s[0]
+    put_single(mut a, 0, x * y)
+    let out = std.f32.from_bits(a.s[0]).to_f64()
+    a.s[0] = kept
+    out
+}
+
+/// Round a result that is exact, or closer than a single can tell, and keep it.
+@inline
+@overflow(wrap)
+priv fn put_single(mut a: Arm, at: u64, value: f64) {
+    let bits = value.to_f32().to_bits()
+    if (a.fpscr & 0x00c00000) == 0x00c00000 && std.f64.abs(std.f32.from_bits(bits).to_f64()) > std.f64.abs(value) { bits -= 1 }
+    let size = bits & 0x7fffffff
+    if size < 0x00800000 {
+        if bit(a.fpscr, 24) { bits = bits & 0x80000000 }
+    } else if size > 0x7f800000 && bit(a.fpscr, 25) {
+        bits = 0x7fc00000
+    }
+    a.s[at] = bits
+}
+
+priv fn double_at(a: Arm, at: u64) -> f64 {
+    let bits = a.s[at * 2].to_u64() | (a.s[at * 2 + 1].to_u64() << 32)
+    if (bits & 0x7ff0000000000000) == 0 && bit(a.fpscr, 24) { bits = bits & 0x8000000000000000 }
+    std.f64.from_bits(bits)
+}
+
+priv fn add_doubles(a: Arm, x: f64, y: f64) -> f64 { if (a.fpscr & 0x00c00000) == 0x00c00000 { add(x, y) } else { x + y } }
+
+@overflow(wrap)
+priv fn put_double(mut a: Arm, at: u64, value: f64) {
+    let bits = value.to_bits()
+    let size = bits & 0x7fffffffffffffff
+    if size < 0x0010000000000000 && bit(a.fpscr, 24) { bits = bits ^ size }
+    if size > 0x7ff0000000000000 && bit(a.fpscr, 25) { bits = 0x7ff8000000000000 }
+    a.s[at * 2] = bits.to_u32()
+    a.s[at * 2 + 1] = (bits >> 32).to_u32()
+}
+
+@inline
+priv fn single_d(ins: u32) -> u64 { (((ins >> 11) & 30) | ((ins >> 22) & 1)).to_u64() }
+@inline
+priv fn single_n(ins: u32) -> u64 { (((ins >> 15) & 30) | ((ins >> 7) & 1)).to_u64() }
+@inline
+priv fn single_m(ins: u32) -> u64 { (((ins << 1) & 30) | ((ins >> 5) & 1)).to_u64() }
+
+/// Tell the comparison to the status bits: negative, zero, carry, overflow.
+priv fn compared(mut a: Arm, x: f64, y: f64) {
+    let bits: u32 = if x == y { 6 } else if x < y { 8 } else if x > y { 2 } else { 3 }
+    a.fpscr = (a.fpscr & 0x0fffffff) | (bits << 28)
+}
+
+/// To a whole number, as the rounding bits ask unless `cut` drops the rest.
+priv fn whole(a: Arm, value: f64, cut: bool) -> f64 {
+    if value != value { return 0.0 }
+    if cut { return std.f64.trunc(value) }
+    match (a.fpscr >> 22) & 3 {
+        0 => {
+            let low = std.f64.floor(value)
+            let rest = value - low
+            if rest > 0.5 || (rest == 0.5 && std.f64.floor(low / 2.0) * 2.0 != low) { low + 1.0 } else { low }
+        },
+        1 => std.f64.ceil(value),
+        2 => std.f64.floor(value),
+        _ => std.f64.trunc(value),
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn float_run(mut a: Arm, ins: u32) {
+    let d = single_d(ins)
+    let m = single(a, single_m(ins))
+    let op = ((ins >> 21) & 4) | ((ins >> 20) & 3)
+    if op == 7 {
+        float_other(mut a, ins, d)
+        return
+    }
+    if (a.fpscr & 0x00370000) != 0 {
+        a.unknown = true // Short vectors.
+        return
+    }
+    let n = single(a, single_n(ins))
+    let minus = bit(ins, 6)
+    let out = match op {
+        0 => {
+            let more = product(mut a, n, m)
+            let old = single(a, d)
+            add(old, if minus { -more } else { more })
+        },
+        1 => {
+            let more = product(mut a, n, m)
+            let old = single(a, d)
+            add(-old, if minus { -more } else { more })
+        },
+        2 => if minus { -(n * m) } else { n * m },
+        3 => add(n, if minus { -m } else { m }),
+        4 => n / m,
+        _ => {
+            a.unknown = true
+            return
+        },
+    }
+    put_single(mut a, d, out)
+}
+
+@overflow(wrap)
+priv fn float_other(mut a: Arm, ins: u32, d: u64) {
+    let from = single_m(ins)
+    let bits = a.s[from]
+    let m = single(a, from)
+    let high = bit(ins, 7)
+    match field(ins, 16) {
+        0 => a.s[d] = if high { bits & 0x7fffffff } else { bits },
+        1 => if high { put_single(mut a, d, m.sqrt()) } else { a.s[d] = bits ^ 0x80000000 },
+        4 => {
+            let x = single(a, d)
+            compared(mut a, x, m)
+        },
+        5 => {
+            let x = single(a, d)
+            compared(mut a, x, 0.0)
+        },
+        7 => put_double(mut a, field(ins, 12), m),
+        8 => {
+            let value = if high { bits.cast_signed().to_f64() } else { bits.to_f64() }
+            put_single(mut a, d, value)
+        },
+        12 => a.s[d] = whole(a, m, high).to_u32(),
+        13 => a.s[d] = whole(a, m, high).to_i32().cast_unsigned(),
+        _ => { a.unknown = true },
+    }
+}
+
+@overflow(wrap)
+priv fn double_run(mut a: Arm, ins: u32) {
+    let d = field(ins, 12)
+    let m = double_at(a, field(ins, 0))
+    let op = ((ins >> 21) & 4) | ((ins >> 20) & 3)
+    let minus = bit(ins, 6)
+    if op == 7 {
+        double_other(mut a, ins, d, m)
+        return
+    }
+    let n = double_at(a, field(ins, 16))
+    let old = double_at(a, d)
+    let out = match op {
+        0 => add_doubles(a, old, if minus { -(n * m) } else { n * m }),
+        1 => add_doubles(a, -old, if minus { -(n * m) } else { n * m }),
+        2 => if minus { -(n * m) } else { n * m },
+        3 => add_doubles(a, n, if minus { -m } else { m }),
+        4 => n / m,
+        _ => {
+            a.unknown = true
+            return
+        },
+    }
+    put_double(mut a, d, out)
+}
+
+@overflow(wrap)
+priv fn double_other(mut a: Arm, ins: u32, d: u64, m: f64) {
+    let high = bit(ins, 7)
+    match field(ins, 16) {
+        0 => put_double(mut a, d, if high { std.f64.abs(m) } else { m }),
+        1 => put_double(mut a, d, if high { std.f64.sqrt(m) } else { -m }),
+        4 => {
+            let x = double_at(a, d)
+            compared(mut a, x, m)
+        },
+        5 => {
+            let x = double_at(a, d)
+            compared(mut a, x, 0.0)
+        },
+        7 => put_single(mut a, single_d(ins), m),
+        8 => {
+            let bits = a.s[single_m(ins)]
+            put_double(mut a, d, if high { bits.cast_signed().to_f64() } else { bits.to_f64() })
+        },
+        12 => a.s[single_d(ins)] = whole(a, m, high).to_u32(),
+        13 => a.s[single_d(ins)] = whole(a, m, high).to_i32().cast_unsigned(),
+        _ => { a.unknown = true },
+    }
+}
+
+/// Moves between the two kinds of registers.
+priv fn float_move(mut a: Arm, ins: u32) {
+    let t = field(ins, 12)
+    let op = (ins >> 21) & 7
+    let loading = bit(ins, 20)
+    if bit(ins, 8) {
+        // Half of a double.
+        let at = field(ins, 16) * 2 + (op & 1).to_u64()
+        if op > 1 { a.unknown = true } else if loading { a.r[t] = a.s[at] } else { a.s[at] = a.r[t] }
+    } else if op == 0 {
+        if loading { a.r[t] = a.s[single_n(ins)] } else { a.s[single_n(ins)] = a.r[t] }
+    } else if op == 7 {
+        let which = field(ins, 16)
+        if which == 1 && loading {
+            if t == 15 {
+                a.n = bit(a.fpscr, 31)
+                a.z = bit(a.fpscr, 30)
+                a.c = bit(a.fpscr, 29)
+                a.v = bit(a.fpscr, 28)
+            } else {
+                a.r[t] = a.fpscr
+            }
+        } else if which == 1 {
+            a.fpscr = a.r[t]
+        } else if which == 0 && loading {
+            a.r[t] = 0x410120b4
+        } else {
+            a.unknown = true
+        }
+    } else {
+        a.unknown = true
+    }
+}
+
+@overflow(wrap)
+priv fn float_memory(mut a: Arm, ins: u32) {
+    let doubles = bit(ins, 8)
+    let n = field(ins, 16)
+    let loading = bit(ins, 20)
+    if (ins & 0x0fe00000) == 0x0c400000 {
+        // Two registers at once.
+        let at = if doubles { field(ins, 0) * 2 } else { single_m(ins) }
+        let t = field(ins, 12)
+        if at > 30 {
+            a.unknown = true
+        } else if loading {
+            a.r[t] = a.s[at]
+            a.r[n] = a.s[at + 1]
+        } else {
+            a.s[at] = a.r[t]
+            a.s[at + 1] = a.r[n]
+        }
+        return
+    }
+    let first = if doubles { field(ins, 12) * 2 } else { single_d(ins) }
+    let words = ins & 255
+    let base = a.r[n]
+    let up = bit(ins, 23)
+    if bit(ins, 24) && !bit(ins, 21) {
+        let addr = if up { base + words * 4 } else { base - words * 4 }
+        words = if doubles { 2 } else { 1 }
+        base = addr
+    } else {
+        let end = if up { base + words * 4 } else { base - words * 4 }
+        if bit(ins, 21) { a.r[n] = end }
+        if !up { base = end }
+        // An odd count of an old form of storing doubles has one word to skip.
+        if doubles { words = words & 0xfe }
+    }
+    if first + words.to_u64() > 32 {
+        a.unknown = true
+        return
+    }
+    for i in 0..words {
+        let at = first + i.to_u64()
+        if loading {
+            a.s[at] = read32(mut a.memory, base + i * 4)
+        } else {
+            let value = a.s[at]
+            write32(mut a.memory, base + i * 4, value)
+        }
+    }
+}

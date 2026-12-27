@@ -37,6 +37,9 @@ blood build ectoplasm.main -o target/ectoplasm
 cmp target/frame.ppm target/replay.ppm
 ```
 
+CI checks a pull request on Linux first. If that passes and a file that the Apple
+apps use changed, one Mac then checks both apps. Macs are scarce, so batch pushes.
+
 For interactive changes run `./target/ectoplasm --play` and serve with J.
 For compatibility fixes record the replay inputs, frame number and observed
 result. Distinguish booting, reaching gameplay and verified save restoration.
@@ -50,6 +53,8 @@ of Git. Check the staged diff before committing.
 
 Use a topic branch and a pull request into `main`. Include checks run and
 any remaining verification gaps. Keep the repository's PR restrictions intact.
+Agents may merge a pull request without asking for further approval once it
+is ready to merge and all applicable checks have passed on the latest commit.
 
 ## Releases
 
@@ -61,5 +66,6 @@ play. For a bigger step raise the version in `mac/Info.plist`.
 ## Blood updates
 
 `.github/workflows/blood.yml` looks for a new Blood release once a day and opens
-a pull request. If all of `check.yml` passes it merges itself. If not, fix the
+a pull request. Without a `BLOOD_TOKEN` secret someone must approve its checks
+there first. If all of `check.yml` passes it merges itself. If not, fix the
 code on that branch. `retry.yml` repeats runs that never got a machine. To move by hand run `sh .github/blood.sh X.Y.Z`.

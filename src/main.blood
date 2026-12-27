@@ -1,6 +1,6 @@
 namespace ectoplasm
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
     let args = std.os.args()
     if args.len() > 0 && (args[0] == "--replay" || args[0] == "--diff-mgba") {
         provide { Reference } { return replay(args)? }
@@ -26,7 +26,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std
             std.sys.Stdio.eprintln("ECTOPLASM_REWIND_MB must be a whole number from 0 to 4096.")
             return 2
         }
-        provide { Window } { return play_all(if args.len() == 2 { args[1] } else { "" }, config, history << 20)? }
+        let games = games_folder(std.os.target_os() == 1u8, std.sys.Env.var("HOME") ?? "", std.sys.Env.var("XDG_DATA_HOME") ?? "")
+        let first: Option<str> = if args.len() == 2 { .Some(args[1].clone()) } else { .None }
+        provide { Window, Nearby, std.tasks.PoolTasks } {
+            Window.games(std.bytes.of_str(games).view_of())
+            return play_all(first, games, config, history << 20)?
+        }
     }
     if args.len() == 2 && args[0] == "--state-image" {
         let file = std.sys.Fs.read(args[1])?
@@ -48,6 +53,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std
         std.sys.Stdio.write_out(ppm(picture, width))?
         return 0
     }
+    if args.len() == 2 && args[0] == "--speed" {
+        provide { std.tasks.PoolTasks } { return try_speed(args[1])? }
+    }
+    // Nintendo 3DS cartridges without a window.
+    if args.len() >= 3 && args[0] == "--ctr" {
+        provide { std.tasks.PoolTasks } { return try_ctr(args)? }
+    }
     if args.len() == 1 && args[0] == "--controls" {
         let .Some(config) = read_controls()? else { return 2 }
         let map = load_controls(config, "") catch { BadControls { .. } => return 2 }
@@ -59,7 +71,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std
         return 0
     }
     if args.len() > 2 || (args.len() > 0 && args[0].starts_with("-")) {
-        std.sys.Stdio.eprintln("usage: ectoplasm --diff-mgba LIB ROM FRAMES:KEYS... | ectoplasm [--probe] [ROM [ticks]] | ectoplasm --replay ROM FRAMES:KEYS... > frame.ppm  |  ectoplasm --play [ROM]  |  ectoplasm --controls  |  ectoplasm --state-image STATE > frame.ppm  |  ectoplasm --demo-rom or --paddle-rom > ROM")
+        std.sys.Stdio.eprintln("usage: ectoplasm --diff-mgba LIB ROM FRAMES:KEYS... | ectoplasm [--probe] [ROM [ticks]] | ectoplasm --replay ROM FRAMES:KEYS... > frame.ppm  |  ectoplasm --play [ROM]  |  ectoplasm --speed ROM  |  ectoplasm --controls  |  ectoplasm --state-image STATE > frame.ppm  |  ectoplasm --demo-rom or --paddle-rom > ROM")
         return 2
     }
     let budget: u64 = if args.len() == 2 { std.num.parse_u64(args[1]) ?? 0 } else { 4000000 }

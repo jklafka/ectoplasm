@@ -1,0 +1,850 @@
+namespace ectoplasm
+
+// Paired devices on one network hand each other the newest moment of the game
+// they play. The receiver keeps it aside and asks before using it. Nothing is
+// sent and nobody is looked for until the player pairs a device.
+
+priv extern service Nearby {
+    fn start() -> u64 = "gba_window_net_start"
+    fn stop() = "gba_window_net_stop"
+    fn call_me(name: [u8]) = "gba_window_net_name"
+    fn found(mut lines: [u8]) -> u64 = "gba_window_net_found"
+    fn accept() -> u64 = "gba_window_net_accept"
+    fn connect(address: [u8], port: u64) -> u64 = "gba_window_net_connect"
+    fn receive(connection: u64, mut bytes: [u8]) -> u64 = "gba_window_net_receive"
+    fn send(connection: u64, bytes: [u8]) -> u64 = "gba_window_net_send"
+    fn hang_up(connection: u64) = "gba_window_net_close"
+    fn device(mut name: [u8]) -> u64 = "gba_window_device"
+    fn pairing(code: [u8]) = "gba_window_pairing"
+    fn entered(mut code: [u8]) -> u64 = "gba_window_code"
+    fn ask(question: [u8]) = "gba_window_ask"
+    fn busy(yes: u64) = "gba_window_busy"
+    fn switched(path: [u8]) = "gba_window_switched"
+}
+
+// Status bits from the host, after those for the bar.
+priv const PAIR: u64 = 1 << 12
+priv const STOP_PAIRING: u64 = 1 << 13
+priv const YES: u64 = 1 << 14
+priv const NO: u64 = 1 << 15
+priv const FORGET: u64 = 1 << 16
+
+// The first byte of a message.
+priv const NAME: u8 = 1
+priv const KEY: u8 = 2
+priv const KEPT: u8 = 3
+priv const PING: u8 = 4
+priv const MOMENT: u8 = 5
+priv const GOT: u8 = 6
+priv const NEED: u8 = 7
+priv const MERGED: u8 = 8
+
+priv const SECOND: u64 = 1000000000
+priv const LETTERS: str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+priv struct Peer {
+    priv id: u64
+    priv key: Vec<u8>
+    priv name: str
+}
+
+priv struct Link {
+    priv connection: u64
+    priv channel: Channel
+    priv peer: u64
+    priv pairing: bool
+    /// A message arrived that only a device with the secret can write.
+    priv proven: bool
+    priv name: str
+    priv key: Vec<u8>
+    priv begun: u64
+    priv heard: u64
+    priv spoke: u64
+    /// The marks of the last moment sent, and whether it has not arrived yet.
+    priv told: str
+    priv waiting: bool
+    priv over: bool
+}
+
+priv struct Sync {
+    /// The games folder. Empty when this player shares nothing.
+    priv folder: str
+    priv me: u64
+    priv name: str
+    priv peers: Vec<Peer>
+    priv links: Vec<Link>
+    priv running: bool
+    /// The code to show, and one that was entered here.
+    priv code: str
+    priv typed: str
+    priv typed_at: u64
+    priv notice: str
+    /// The game being played. The path is empty if it is not in the folder.
+    priv path: str
+    priv rom: Vec<u8>
+    priv marks: Vec<Mark>
+    priv changed: bool
+    priv last: Option<Moment>
+    /// Times in nanoseconds, from a clock that starts anywhere.
+    priv now: u64
+    priv opened: u64
+    priv touched: u64
+    priv tried: u64
+    priv turn: u64
+    priv away: bool
+    /// Look for moments kept aside. The one that the player is asked about.
+    priv look: bool
+    priv offer: str
+    priv next: str
+}
+
+priv fn new_sync(folder: str, name: str) -> Sync {
+    Sync { folder: folder.clone(), me: 0, name: plain_name(name), peers: [], links: [], running: false, code: "", typed: "",
+        typed_at: 0, notice: "", path: "", rom: [], marks: [], changed: false, last: .None, now: 0, opened: 0, touched: 0,
+        tried: 0, turn: 0, away: false, look: true, offer: "", next: "" }
+}
+
+priv fn hex_word(value: u64) -> str { "${hex(value >> 32)[2..10]}${hex(value & 0xffffffff)[2..10]}" }
+
+priv fn hex_text(bytes: Vec<u8>) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for i in 0..bytes.len() {
+        let high = (bytes[i] >> 4).to_u64()
+        let low = (bytes[i] & 15).to_u64()
+        out.push(digits[high..high + 1])
+        out.push(digits[low..low + 1])
+    }
+    out
+}
+
+/// Empty when the text is not hexadecimal.
+priv fn hex_bytes(text: str) -> Vec<u8> {
+    if text.len() % 2 != 0 { return [] }
+    let out: Vec<u8> = []
+    let value: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i).to_u64()
+        let digit = if c > 47 && c < 58 { c - 48 } else if c > 96 && c < 103 { c - 87 } else { return [] }
+        value = value * 16 + digit
+        if i % 2 == 1 {
+            out.push(value.to_u8())
+            value = 0
+        }
+    }
+    out
+}
+
+priv fn hex_number(text: str) -> u64 {
+    let bytes = hex_bytes(text)
+    if bytes.len() != 8 { return 0 }
+    let out: u64 = 0
+    for i in 0..8 { out = out * 256 + bytes[i].to_u64() }
+    out
+}
+
+// The paired devices and their keys are in one file in the games folder.
+priv fn load_peers(mut y: Sync) needs { std.sys.Fs } {
+    if y.folder.is_empty() { return }
+    let text = std.sys.Fs.read_text("${y.folder}/.devices") catch {
+        std.sys.IoError { .. } => return,
+        std.Malformed { .. } => return,
+    }
+    for line in text.lines() {
+        let parts = line.split(" ")
+        if parts.len() == 2 && parts[0] == "me" { y.me = hex_number(parts[1]) }
+        if parts.len() < 4 || parts[0] != "peer" { continue }
+        let id = hex_number(parts[1])
+        let key = hex_bytes(parts[2])
+        let name = line[parts[0].len() + parts[1].len() + parts[2].len() + 3..line.len()]
+        if id != 0 && key.len() == 32 { y.peers.push(Peer { id: id, key: key, name: plain_name(name) }) }
+    }
+}
+
+/// Only this user may read the file, since it holds the keys.
+priv fn save_peers(y: Sync) -> bool needs { std.sys.Fs } {
+    let text = "me ${hex_word(y.me)}\n"
+    for i in 0..y.peers.len() { text.push("peer ${hex_word(y.peers[i].id)} ${hex_text(y.peers[i].key)} ${y.peers[i].name}\n") }
+    try {
+        std.sys.Fs.make_dir_all(y.folder)?
+        std.sys.Fs.write("${y.folder}/.devices", std.bytes.of_str(text))?
+    } catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+priv fn peer_at(y: Sync, id: u64) -> u64 {
+    for i in 0..y.peers.len() {
+        if y.peers[i].id == id { return i }
+    }
+    y.peers.len()
+}
+
+priv fn add_peer(mut y: Sync, id: u64, key: Vec<u8>, name: str) needs { std.sys.Fs } {
+    let peers: Vec<Peer> = [Peer { id: id, key: key.clone(), name: name.clone() }]
+    for i in 0..y.peers.len() {
+        if y.peers[i].id != id { peers.push(Peer { id: y.peers[i].id, key: y.peers[i].key.clone(), name: y.peers[i].name.clone() }) }
+    }
+    y.peers = peers
+    y.code = ""
+    y.typed = ""
+    y.notice = if save_peers(y) { "Paired with $name" } else { "Could not save the pairing" }
+}
+
+/// Sixteen letters that are hard to mix up, 80 random bits in all.
+priv fn new_code(random: Vec<u8>) -> str {
+    let out = ""
+    for i in 0..16 {
+        let at = (random[i] & 31).to_u64()
+        out.push(LETTERS[at..at + 1])
+    }
+    out
+}
+
+priv fn shown_code(code: str) -> str {
+    if code.len() != 16 { return "" }
+    "${code[0..4]}-${code[4..8]}-${code[8..12]}-${code[12..16]}"
+}
+
+/// A code as typed, or the link that a QR code holds. Empty if it is neither.
+priv fn read_code(text: str) -> str {
+    let parts = text.trim().split("/")
+    let out = ""
+    let word = parts[parts.len() - 1]
+    for i in 0..word.len() {
+        let c = word.byte(i)
+        if c == 45 || c == 32 { continue }
+        let upper = if c > 96 && c < 123 { c - 32 } else { c }
+        let known = false
+        for j in 0..LETTERS.len() {
+            if LETTERS.byte(j) == upper {
+                out.push(LETTERS[j..j + 1])
+                known = true
+            }
+        }
+        if !known { return "" }
+    }
+    if out.len() == 16 { out } else { "" }
+}
+
+priv fn code_hash(purpose: str, code: str) -> Vec<u8> { std.crypto.sha256(std.bytes.of_str("ectoplasm $purpose $code").view_of()).to_vec() }
+
+/// What the device that shows a code adds to its name, so that the other finds it.
+priv fn code_tag(code: str) -> str { hex_text(code_hash("tag", code))[0..8].clone() }
+
+priv fn new_link(y: Sync, connection: u64, move channel: Channel, peer: u64, pairing: bool) -> Link {
+    Link { connection: connection, channel: move channel, peer: peer, pairing: pairing, proven: false, name: "", key: [],
+        begun: y.now, heard: y.now, spoke: y.now, told: "", waiting: false, over: false }
+}
+
+priv fn name_message(y: Sync) -> Vec<u8> {
+    let out: Vec<u8> = [NAME]
+    put_word(mut out, y.me)
+    let name = std.bytes.of_str(y.name)
+    for i in 0..name.len() { out.push(name[i]) }
+    out
+}
+
+priv fn tell(now: u64, mut link: Link, message: Vec<u8>) {
+    say(mut link.channel, message)
+    link.spoke = now
+}
+
+/// Act on everything that arrived from one device.
+priv fn serve(mut y: Sync, mut link: Link) needs { std.sys.Fs, std.sys.Random } {
+    if !link.channel.ready && link.channel.inbox.len() > 4096 { link.over = true }
+    if read_hello(mut link.channel) is .Some(hello) {
+        let id = hex_number(hello.id)
+        let at = peer_at(y, id)
+        let secret: Vec<u8> = []
+        if hello.pairing && !y.code.is_empty() { secret = code_hash("key", y.code) }
+        if !hello.pairing && at < y.peers.len() { secret = y.peers[at].key.clone() }
+        let random = std.sys.Random.bytes(NONCE_LENGTH) catch { std.os.Errno { .. } => [] }
+        if secret.is_empty() || random.is_empty() || id == y.me {
+            link.over = true
+            return
+        }
+        link.peer = id
+        link.pairing = hello.pairing
+        answer(mut link.channel, secret, random)
+        tell(y.now, mut link, name_message(y))
+    }
+    let was_ready = link.channel.ready
+    while !link.over {
+        let .Some(message) = hear(mut link.channel) else { break }
+        link.heard = y.now
+        if message.is_empty() { continue }
+        if !link.proven && message[0] != NAME { link.over = true } else { obey(mut y, mut link, message) }
+    }
+    // The caller can only speak once the other side's random bytes are here.
+    if link.channel.caller && !was_ready && link.channel.ready && !link.channel.failed { tell(y.now, mut link, name_message(y)) }
+    if link.channel.failed { link.over = true }
+}
+
+priv fn obey(mut y: Sync, mut link: Link, message: Vec<u8>) needs { std.sys.Fs, std.sys.Random } {
+    let kind = message[0]
+    let rest = message.slice(1, message.len())
+    if kind == NAME {
+        if link.proven || rest.len() < 8 || get_word(rest, 0) == 0 || get_word(rest, 0) == y.me ||
+            (link.peer != 0 && link.peer != get_word(rest, 0)) {
+            link.over = true
+            return
+        }
+        link.proven = true
+        link.peer = get_word(rest, 0)
+        link.name = plain_name(block_text(rest.slice(8, rest.len())))
+        // The device that shows the code makes the key.
+        if link.pairing && !link.channel.caller {
+            link.key = std.sys.Random.bytes(32) catch { std.os.Errno { .. } => [] }
+            if link.key.is_empty() {
+                link.over = true
+                return
+            }
+            let out: Vec<u8> = [KEY]
+            for i in 0..32 { out.push(link.key[i]) }
+            tell(y.now, mut link, out)
+        }
+    } else if kind == KEY && link.pairing && link.channel.caller && rest.len() == 32 {
+        add_peer(mut y, link.peer, rest, link.name)
+        tell(y.now, mut link, [KEPT])
+    } else if kind == KEPT && link.pairing && !link.channel.caller && link.key.len() == 32 {
+        add_peer(mut y, link.peer, link.key, link.name)
+        link.over = true
+    } else if link.pairing || kind == PING {
+        return
+    } else if kind == MOMENT {
+        receive_moment(mut y, mut link, message)
+    } else if kind == GOT {
+        link.waiting = false
+    } else if kind == NEED {
+        send_cart(y, mut link, rest)
+    } else if kind == MERGED {
+        // The other device chose this one's moment over its own. Agree on that,
+        // unless the game was played here since.
+        let at: u64 = 0
+        let .Some(rom) = take_block(rest, mut at) else { return }
+        let .Some(before) = take_block(rest, mut at) else { return }
+        let .Some(after) = take_block(rest, mut at) else { return }
+        if rom == y.rom && covers(parse_marks(block_text(before)), y.marks) {
+            y.marks = merged(y.marks, parse_marks(block_text(after)))
+            link.told = marks_text(y.marks)
+            y.changed = true
+        }
+    }
+}
+
+priv fn send_cart(y: Sync, mut link: Link, rom: Vec<u8>) needs { std.sys.Fs } {
+    let .Some(last) = y.last else { return }
+    if last.rom != rom || y.rom != rom || y.path.is_empty() { return }
+    let cart = std.sys.Fs.read(y.path) catch { std.sys.IoError { .. } => return }
+    let whole = Moment { rom: rom.clone(), name: last.name.clone(), from: last.from.clone(), marks: last.marks.clone(),
+        battery: last.battery.clone(), state: last.state.clone(), cart: cart }
+    tell(y.now, mut link, moment_message(whole))
+}
+
+priv fn moment_message(m: Moment) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(m.state.len() + m.battery.len() + m.cart.len() + 1000)
+    out.push_byte(MOMENT)
+    pack_moment(mut out, m)
+    out.into_vec()
+}
+
+priv fn aside(y: Sync, rom: Vec<u8>) -> str { "${y.folder}/.incoming/${hex_text(rom)}" }
+
+/// Where the folder has this cartridge, or an empty path. Names can differ
+/// between devices, so look into the files, those with the same name first.
+priv fn find_game(y: Sync, rom: Vec<u8>, name: str) -> str needs { std.sys.Fs } {
+    if rom == y.rom { return y.path.clone() }
+    let first = "${y.folder}/$name"
+    if same_cart(first, rom) { return first }
+    let files = std.sys.Fs.list(y.folder) catch { std.sys.IoError { .. } => return "" }
+    for i in 0..files.len() {
+        let other = files[i].name.clone()
+        if files[i].kind != std.sys.FileKind.File || !good_name(other) || other == name { continue }
+        if same_cart("${y.folder}/$other", rom) { return "${y.folder}/$other" }
+    }
+    ""
+}
+
+priv fn same_cart(path: str, rom: Vec<u8>) -> bool needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(path) ?? false) { return false }
+    // Nintendo 3DS cartridges are far larger and do not go to other devices.
+    let stat = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return false }
+    if stat.len > 0x2000000 { return false }
+    let data = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return false }
+    std.crypto.sha256(data.view_of()).to_vec() == rom
+}
+
+/// What the copy at `path` holds. Progress from before marks existed counts as old.
+priv fn read_marks(y: Sync, path: str) -> Vec<Mark> needs { std.sys.Fs } {
+    if path.is_empty() || y.me == 0 { return [] }
+    if path == y.path && !y.marks.is_empty() { return y.marks.clone() }
+    let marks: Vec<Mark> = []
+    if std.sys.Fs.exists("$path.blood.marks") ?? false {
+        let bytes = std.sys.Fs.read("$path.blood.marks") ?? []
+        marks = parse_marks(block_text(bytes))
+    }
+    for kind in ["state0", "sav"] {
+        if !marks.is_empty() { break }
+        let stat = std.sys.Fs.stat("$path.blood.$kind") catch { std.sys.IoError { .. } => continue }
+        raise_mark(mut marks, y.me, std.num.max(stat.modified.ns, SECOND.to_i64()).to_u64() / SECOND)
+    }
+    marks
+}
+
+priv fn write_marks(path: str, marks: Vec<Mark>) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.write_atomic("$path.blood.marks", std.bytes.of_str(marks_text(marks)).view_of()) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+priv fn receive_moment(mut y: Sync, mut link: Link, message: Vec<u8>) needs { std.sys.Fs } {
+    let .Some(m) = unpack_moment(message, 1) else {
+        link.over = true
+        return
+    }
+    let path = find_game(y, m.rom, m.name)
+    let known = read_marks(y, path)
+    if !covers(known, m.marks) {
+        if path.is_empty() && m.cart.is_empty() {
+            let out: Vec<u8> = [NEED]
+            for i in 0..m.rom.len() { out.push(m.rom[i]) }
+            tell(y.now, mut link, out)
+            return
+        }
+        try {
+            std.sys.Fs.make_dir_all("${y.folder}/.incoming")?
+            std.sys.Fs.write_atomic(aside(y, m.rom), message.view_of())?
+        } catch { std.sys.IoError { .. } => return }
+        y.look = true
+    }
+    tell(y.now, mut link, [GOT])
+}
+
+priv fn read_aside(path: str) -> Option<Moment> needs { std.sys.Fs } {
+    let data = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return .None }
+    if data.is_empty() { .None } else { unpack_moment(data, 1) }
+}
+
+priv fn discard(path: str) needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(path) ?? false) { return }
+    std.sys.Fs.remove(path) catch { e => ignore(e) }
+}
+
+/// A file that cannot be removed is only looked at again.
+priv fn ignore(_e: std.sys.IoError) {}
+
+/// Find a kept moment that this device does not have. Returns the question to
+/// ask, or an empty text.
+priv fn find_offer(mut y: Sync, seconds: u64) -> str needs { std.sys.Fs } {
+    y.look = false
+    let folder = "${y.folder}/.incoming"
+    if y.folder.is_empty() || !(std.sys.Fs.exists(folder) ?? false) { return "" }
+    let files = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => return "" }
+    let best = ""
+    let question = ""
+    let time: u64 = 0
+    for i in 0..files.len() {
+        let path = "$folder/${files[i].name}"
+        if files[i].name.len() != 64 { continue }
+        let .Some(m) = read_aside(path) else {
+            discard(path)
+            continue
+        }
+        let own = find_game(y, m.rom, m.name)
+        let known = read_marks(y, own)
+        if covers(known, m.marks) || (own.is_empty() && m.cart.is_empty()) {
+            discard(path)
+            continue
+        }
+        if newest(m.marks) < time { continue }
+        time = newest(m.marks)
+        best = path
+        let parts = m.name.split(".")
+        let title = if parts.len() < 2 { m.name.clone() } else { m.name[0..m.name.len() - parts[parts.len() - 1].len() - 1].clone() }
+        question = "Continue $title from ${m.from}?\nPlayed there ${ago(time, seconds)}."
+        if !known.is_empty() {
+            question.push(" Played here ${ago(newest(known), seconds)}.")
+            if !covers(m.marks, known) { question.push(" Each device has progress that the other does not.") }
+            question.push(" Your save here is backed up first.")
+        }
+    }
+    y.offer = best
+    question
+}
+
+/// Keep playing here. This copy then counts as newer than the one offered.
+priv fn refuse(mut y: Sync) needs { std.sys.Fs } {
+    let path = std.mem.replace(mut y.offer, "")
+    if read_aside(path) is .Some(m) {
+        let own = find_game(y, m.rom, m.name)
+        if !own.is_empty() {
+            let marks = merged(read_marks(y, own), m.marks)
+            if own == y.path {
+                y.marks = marks.clone()
+                y.changed = true
+            }
+            if !write_marks(own, marks) { y.notice = "Could not note the answer" }
+        }
+    }
+    discard(path)
+    y.look = true
+}
+
+/// Put the offered moment in place of this device's own, which is kept with
+/// `.bak` added. The running game must have written its own files first.
+/// Returns whether `y.next` should be opened.
+priv fn take_offer(mut y: Sync) -> bool needs { std.sys.Fs } {
+    let from = std.mem.replace(mut y.offer, "")
+    let .Some(m) = read_aside(from) else { return false }
+    let own = find_game(y, m.rom, m.name)
+    let known = read_marks(y, own)
+    let marks = merged(known, m.marks)
+    try {
+        if own.is_empty() {
+            let n: u64 = 1
+            own = "${y.folder}/${m.name}"
+            while std.sys.Fs.exists(own)? {
+                n += 1
+                own = "${y.folder}/${numbered(m.name, n)}"
+            }
+        }
+        for kind in ["sav", "state0"] {
+            let old = "$own.blood.$kind"
+            if std.sys.Fs.exists(old)? { std.sys.Fs.rename(old, "$old.bak")? }
+        }
+        // Without a battery save the state brings that memory itself.
+        if !m.battery.is_empty() { std.sys.Fs.write_atomic("$own.blood.sav", m.battery.view_of())? }
+        std.sys.Fs.write_atomic("$own.blood.state0", m.state.view_of())?
+        std.sys.Fs.write_atomic("$own.blood.marks", std.bytes.of_str(marks_text(marks)).view_of())?
+        if !m.cart.is_empty() && !std.sys.Fs.exists(own)? { std.sys.Fs.write_atomic(own, m.cart.view_of())? }
+    } catch {
+        std.sys.IoError { .. } => {
+            y.notice = "Could not write the game from ${m.from}"
+            return false
+        },
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_byte(MERGED)
+    put_block(mut out, m.rom.view_of())
+    put_block(mut out, std.bytes.of_str(marks_text(m.marks)).view_of())
+    put_block(mut out, std.bytes.of_str(marks_text(marks)).view_of())
+    let note = out.into_vec()
+    let now = y.now
+    for i in 0..y.links.len() {
+        if y.links[i].proven && !y.links[i].pairing { tell(now, mut y.links[i], note) }
+    }
+    discard(from)
+    y.path = ""
+    y.next = own
+    true
+}
+
+/// Start a new connection for each line that calls for one. Of two paired
+/// devices the one with the lower number calls.
+priv fn reach_out(mut y: Sync, lines: str) needs { Nearby, std.sys.Random } {
+    y.tried += 1
+    for line in lines.lines() {
+        let parts = line.split(" ")
+        if parts.len() != 3 { continue }
+        let name = parts[0].split("-")
+        let id = hex_number(name[0])
+        let tag = if name.len() == 2 { name[1].clone() } else { "" }
+        let pairing = !y.typed.is_empty() && tag == code_tag(y.typed)
+        let at = peer_at(y, id)
+        if id == 0 || id == y.me || (!pairing && (at == y.peers.len() || y.me > id)) { continue }
+        let busy = false
+        for i in 0..y.links.len() {
+            if y.links[i].peer == id { busy = true }
+        }
+        // A device with several addresses gets a line for each. Take turns.
+        let same: u64 = 0
+        let before: u64 = 0
+        for other in lines.lines() {
+            if !other.starts_with("${parts[0]} ") { continue }
+            if other == line { before = same }
+            same += 1
+        }
+        if busy || y.tried % same != before { continue }
+        let random = std.sys.Random.bytes(NONCE_LENGTH) catch { std.os.Errno { .. } => return }
+        let connection = Nearby.connect(std.bytes.of_str(parts[1]).view_of(), std.num.parse_u64(parts[2]) ?? 0)
+        if connection == 0 { continue }
+        let secret = if pairing { code_hash("key", y.typed) } else { y.peers[at].key.clone() }
+        let link = new_link(y, connection, call(hex_word(y.me), pairing, secret, random), id, pairing)
+        y.links.push(move link)
+    }
+}
+
+/// Move bytes for one device without waiting. A large game takes several frames.
+priv fn collect(now: u64, mut link: Link) needs { Nearby } {
+    let bytes = Vec.filled(65536, 0u8)
+    for _ in 0..16 {
+        let count = Nearby.receive(link.connection, mut bytes.view_of_mut())
+        if count > bytes.len() { link.over = true }
+        if count == 0 || count > bytes.len() { break }
+        link.channel.inbox.push_bytes(bytes.view_of()[0..count])
+        link.heard = now
+    }
+}
+
+priv fn deliver(now: u64, mut link: Link) needs { Nearby } {
+    let sent: u64 = 0
+    let total = link.channel.outbox.len()
+    while sent < total {
+        let end = std.num.min(sent + 262144, total)
+        let count = Nearby.send(link.connection, link.channel.outbox.view_of()[sent..end])
+        if count > end - sent {
+            link.over = true
+            break
+        }
+        if count == 0 { break }
+        sent += count
+        link.heard = now
+    }
+    if sent > 0 { link.channel.outbox.consume(sent) }
+}
+
+priv fn drop_links(mut y: Sync) needs { Nearby } {
+    for i in 0..y.links.len() { Nearby.hang_up(y.links[i].connection) }
+    y.links = []
+}
+
+/// Everything about other devices that must happen once per frame.
+priv fn network(mut y: Sync, now: u64) needs { Nearby, std.sys.Fs, std.sys.Random } {
+    // A phone or laptop that slept has dead connections.
+    if y.running && now > y.now + 5 * SECOND {
+        drop_links(mut y)
+        Nearby.stop()
+        y.running = false
+        y.turn = 0
+    }
+    y.now = now
+    y.turn += 1
+    if y.folder.is_empty() || (y.peers.is_empty() && y.code.is_empty() && y.typed.is_empty()) {
+        if y.running {
+            drop_links(mut y)
+            Nearby.stop()
+            y.running = false
+        }
+        return
+    }
+    if !y.running {
+        if y.turn % 120 != 1 { return }
+        y.running = Nearby.start() != 0
+        if !y.running {
+            if !y.code.is_empty() || !y.typed.is_empty() { y.notice = "Other devices cannot be found on this network" }
+            return
+        }
+    }
+    if y.turn % 30 == 1 {
+        let name = hex_word(y.me)
+        if !y.code.is_empty() { name.push("-${code_tag(y.code)}") }
+        Nearby.call_me(std.bytes.of_str(name).view_of())
+        let bytes = Vec.filled(8192, 0u8)
+        let count = Nearby.found(mut bytes.view_of_mut())
+        reach_out(mut y, std.text.from_utf8_slice(bytes.view_of()[0..count]) ?? "")
+    }
+    if !y.typed.is_empty() && now > y.typed_at + 30 * SECOND {
+        y.typed = ""
+        y.notice = "No device with that code was found"
+    }
+    let connection = Nearby.accept()
+    if connection != 0 {
+        if y.links.len() < 8 {
+            let link = new_link(y, connection, empty_channel(false), 0, false)
+            y.links.push(move link)
+        } else {
+            Nearby.hang_up(connection)
+        }
+    }
+    let links = std.mem.replace(mut y.links, [])
+    let kept: Vec<Link> = []
+    while !links.is_empty() {
+        let link = links.pop() catch { std.NotFound => break }
+        collect(now, mut link)
+        serve(mut y, mut link)
+        if link.proven && now > link.spoke + 5 * SECOND { tell(now, mut link, [PING]) }
+        deliver(now, mut link)
+        if now > link.heard + 15 * SECOND || (!link.proven && now > link.begun + 10 * SECOND) { link.over = true }
+        if link.over { Nearby.hang_up(link.connection) } else { kept.push(move link) }
+    }
+    y.links = kept
+}
+
+/// Tell the devices that lack it about this game as it is now.
+priv fn share<C: Console>(mut y: Sync, mut m: C, slots: Slots) needs { std.sys.Fs } {
+    if y.path.is_empty() || y.marks.is_empty() || m.clock() == 0 { return }
+    let text = marks_text(y.marks)
+    let wanted = false
+    for i in 0..y.links.len() {
+        if y.links[i].proven && !y.links[i].pairing && y.links[i].told != text { wanted = true }
+    }
+    if !wanted { return }
+    let battery: Vec<u8> = []
+    if std.sys.Fs.exists("${y.path}.blood.sav") ?? false { battery = m.battery().to_owned() }
+    let moment = Moment { rom: y.rom.clone(), name: file_name(y.path), from: y.name.clone(), marks: y.marks.clone(),
+        battery: battery, state: save_state(mut m, slots.rom), cart: [] }
+    let message = moment_message(moment)
+    y.last = .Some(move moment)
+    let now = y.now
+    for i in 0..y.links.len() {
+        if !y.links[i].proven || y.links[i].pairing || y.links[i].told == text { continue }
+        tell(now, mut y.links[i], message)
+        y.links[i].told = text.clone()
+        y.links[i].waiting = true
+    }
+}
+
+priv fn any_waiting(y: Sync) -> bool {
+    for i in 0..y.links.len() {
+        if y.links[i].waiting { return true }
+    }
+    false
+}
+
+/// A game starts. Its marks tell what this copy of it already contains.
+priv fn enter_game(mut y: Sync, path: str, rom: Vec<u8>) needs { std.sys.Fs, std.sys.Clock } {
+    let own = !y.folder.is_empty() && !path.is_empty() && path == "${y.folder}/${file_name(path)}"
+    y.path = ""
+    y.marks = []
+    y.rom = rom.clone()
+    y.last = .None
+    y.changed = false
+    y.now = std.sys.Clock.now()
+    y.opened = y.now
+    y.touched = 0
+    y.look = true
+    y.offer = "" // An unanswered question went with the last window.
+    for link in mut y.links {
+        link.told = ""
+        link.waiting = false
+    }
+    if own {
+        let marks = read_marks(y, path)
+        y.path = path.clone()
+        y.marks = marks
+    }
+}
+
+/// Write what the files next to the cartridge now contain.
+priv fn keep_marks(mut y: Sync) -> bool needs { std.sys.Fs } {
+    if !y.changed || y.path.is_empty() { return true }
+    y.changed = false
+    write_marks(y.path, y.marks)
+}
+
+priv fn seconds_now() -> u64 needs { std.sys.Clock } { std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / SECOND }
+
+/// Once per frame. True when the player should open `y.next` instead, without
+/// writing this game's files again.
+priv fn sync_step<C: Console>(mut y: Sync, mut m: C, mut slots: Slots, status: u64, playing: bool) -> bool needs { Nearby, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if y.folder.is_empty() { return false }
+    let now = std.sys.Clock.now()
+    if playing && !y.path.is_empty() {
+        y.touched = now
+        if y.me != 0 {
+            raise_mark(mut y.marks, y.me, seconds_now())
+            y.changed = true
+        }
+    }
+    let away = (status & 2) != 0
+    if y.away && !away {
+        y.opened = now
+        y.look = true
+    }
+    y.away = away
+
+    let code = y.code.clone()
+    if (status & PAIR) != 0 { start_pairing(mut y) }
+    if (status & STOP_PAIRING) != 0 { y.code = "" }
+    if (status & FORGET) != 0 {
+        y.peers = []
+        y.code = ""
+        y.notice = if save_peers(y) { "Paired devices forgotten" } else { "Could not write the list of devices" }
+    }
+    let bytes = Vec.filled(256, 0u8)
+    let count = Nearby.entered(mut bytes.view_of_mut())
+    if count > 0 { enter_code(mut y, std.text.from_utf8_slice(bytes.view_of()[0..count]) ?? "", now) }
+    network(mut y, now)
+    if y.code != code { Nearby.pairing(std.bytes.of_str(shown_code(y.code)).view_of()) }
+
+    if away || now > y.touched + 5 * SECOND { share(mut y, mut m, slots) }
+    // The host may stop this thread once a moment on its way has arrived.
+    Nearby.busy(if any_waiting(y) { 1 } else { 0 })
+
+    if !y.offer.is_empty() {
+        if (status & NO) != 0 { refuse(mut y) }
+        if (status & YES) != 0 {
+            let path = y.path.clone()
+            if !path.is_empty() {
+                keep_battery(mut m, "$path.blood.sav") catch { std.sys.IoError { .. } => y.notice = "Could not write the battery save" }
+                if !y.notice.is_empty() || !auto_save(mut m, slots) || !keep_marks(mut y) {
+                    // Without a copy of this game's progress, do not replace it.
+                    y.offer = ""
+                    notify(mut slots, "Not continued, this game could not be saved")
+                    return false
+                }
+            }
+            if take_offer(mut y) { return true }
+        }
+    } else if y.look && !away && (now < y.opened + 60 * SECOND || now > y.touched + 5 * SECOND) {
+        let question = find_offer(mut y, seconds_now())
+        if !question.is_empty() { Nearby.ask(std.bytes.of_str(question).view_of()) }
+    }
+    if !y.notice.is_empty() {
+        notify(mut slots, y.notice)
+        y.notice = ""
+    }
+    false
+}
+
+priv fn start_pairing(mut y: Sync) needs { std.sys.Fs, std.sys.Random } {
+    let random = std.sys.Random.bytes(16) catch { std.os.Errno { .. } => [] }
+    if random.len() != 16 { return }
+    if get_identity(mut y) && y.code.is_empty() { y.code = new_code(random) }
+    y.turn = 0
+}
+
+/// Give this device a random number to be known by, the first time it pairs.
+priv fn get_identity(mut y: Sync) -> bool needs { std.sys.Fs, std.sys.Random } {
+    if y.me != 0 { return true }
+    let random = std.sys.Random.bytes(8) catch { std.os.Errno { .. } => [] }
+    if random.is_empty() { return false }
+    y.me = std.num.max(get_word(random, 0), 1)
+    if !save_peers(y) {
+        y.me = 0
+        y.notice = "Could not write the list of devices"
+        return false
+    }
+    y.marks = read_marks(y, y.path)
+    true
+}
+
+priv fn enter_code(mut y: Sync, text: str, now: u64) needs { std.sys.Fs, std.sys.Random } {
+    let code = read_code(text)
+    if code.is_empty() || code == y.code {
+        y.notice = "That is not the other device's code"
+        return
+    }
+    if !get_identity(mut y) { return }
+    y.typed = code
+    y.code = ""
+    y.turn = 0
+    y.typed_at = now
+    y.notice = "Looking for the other device"
+}
+
+/// Before the player closes, give what is on its way a moment to arrive.
+priv fn leave_sync<C: Console>(mut y: Sync, mut m: C, slots: Slots) needs { Nearby, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if y.folder.is_empty() || !y.running { return }
+    share(mut y, mut m, slots)
+    let end = std.sys.Clock.now() + 3 * SECOND / 2
+    while any_waiting(y) && std.sys.Clock.now() < end {
+        network(mut y, std.sys.Clock.now())
+        std.sys.Clock.sleep(std.time.Duration { ns: 5000000 })
+    }
+}
+
+priv fn close_sync(mut y: Sync) needs { Nearby } {
+    drop_links(mut y)
+    if y.running { Nearby.stop() }
+    y.running = false
+}
