@@ -13,8 +13,8 @@ Compatibility reflects tests of the shared emulator core. Individual games may v
 
 | System | Cartridge formats | Compatibility |
 | --- | --- | --- |
-| 8-bit handheld | `.gb` | Test ROMs checked. Commercial games untested |
-| 8-bit color handheld | `.gbc` | Test ROMs checked. Commercial games untested |
+| 8-bit handheld | `.gb` | Playable. One commercial game tested |
+| 8-bit color handheld | `.gbc` | Playable. One commercial game tested |
 | 32-bit handheld | `.gba` | Playable |
 | Dual-screen handheld | `.3ds`, `.cci`, `.cxi` | Experimental. Requires decrypted cartridges |
 | 8-bit home console | `.nes` | Playable with select cartridge boards |
