@@ -146,10 +146,15 @@ question=$(xdotool search --onlyvisible --name '^Ectoplasm$' | head -1)
 [ -n "$question" ] || fail "nothing was asked"
 xdotool windowfocus --sync "$question"
 xdotool key Return # Continue.
-sleep 3
-name=$(xdotool getwindowname "$two")
-echo "window: $name"
+# The game opens in a new window.
+taken=
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    sleep 0.5
+    taken=$(xdotool search --onlyvisible --name 'Continued where you left off' 2>/dev/null | head -1 || true)
+    [ -z "$taken" ] || break
+done
 shot taken
+[ -n "$taken" ] || fail "the second player did not continue the game"
 cmp "$games/paddle.gba" "$first/.local/share/ectoplasm/games/paddle.gba" || fail "the game was not taken over"
 kill $twin $game
 wait $twin $game || fail "a player ended with an error"
