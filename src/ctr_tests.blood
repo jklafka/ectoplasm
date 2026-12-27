@@ -95,6 +95,33 @@ test "only the 3DS thread that reads a file waits for it" {
     }
 }
 
+test "a 3DS picture that is left out leaves the last one on the screen" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let c = ctr_program([0xeafffffe])
+        // Two screens' worth of memory take turns, and one place is drawn on.
+        let shown: [u32; 2] = [0x1f300000, 0x1f400000]
+        let drawn: u32 = 0x1f000000
+        let out: Vec<u8> = []
+        c.gpu.skips.wanted = true
+        for turn in 0..5u64 {
+            // Every picture has its own brightness.
+            let color = (turn.to_u32() + 1) * 0x01010101
+            fill_memory(mut c, drawn, drawn + 240 * 400 * 4, color, 0x200)
+            // Something else, which is drawn just once, always counts.
+            fill_memory(mut c, 0x1f200000, 0x1f201000, color, 0x200)
+            show_transfer(mut c, drawn, shown[turn % 2], 0x019000f0, 0x019000f0, 0)
+            c.system.shown[0] = Shown { at: shown[turn % 2], stride: 960, format: 0 }
+            screen_turned(mut c.gpu, 0, shown_place(shown[turn % 2]))
+            assert next_picture(mut c, mut out) && !next_picture(mut c, mut out)
+            // Both screens and where they come from have to be known first.
+            let seen: [u8; 5] = [1, 2, 3, 3, 5]
+            assert out[0] == seen[turn] && out[3] == 255
+            assert c.cpu.memory.words[shown_place(0x1f200000)] == color
+        }
+        assert c.gpu.skips.count == 3
+    }
+}
+
 test "a packed 3DS program unpacks from its end" {
     // One plain byte. Then, read backwards: marks, three bytes and an order to
     // copy eighteen from three places on. The end gives the lengths.
