@@ -72,6 +72,7 @@ leave() {
     xdotool key Escape
     wait $game || fail "the player ended with an error"
 }
+xdotool mousemove 2 2 # Away from the window, so that the bar stays hidden.
 printf paddle.gba > "$games/.last"
 again
 sleep 2
