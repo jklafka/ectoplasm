@@ -225,6 +225,7 @@ priv fn chosen_path() -> str needs { Window } {
 
 /// An empty result means some console can play the cartridge.
 priv fn cart_problem(cart: Vec<u8>) -> str {
+    if is_ctr(cart.view_of()) { return "Nintendo 3DS cartridges cannot be played yet." }
     if cart.len() < 4 || cart.len() > 0x2000000 { return "Expected a 4-byte to 32 MiB ROM." }
     if is_nes(cart) { return nes_problem(cart) }
     if is_gb(cart) { return gb_problem(cart) }

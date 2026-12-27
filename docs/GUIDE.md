@@ -387,6 +387,15 @@ Use lowercase WASD, J/K and U/I, with `t` for Start, `h` for Select, `x` and
 Capitals are the second player's buttons. For the NES light gun, `10:-@120,80!`
 aims at a pixel and `!` holds the trigger.
 
+Nintendo 3DS cartridges cannot be played yet. For work on them a decrypted one
+can be run like a replay, and both screens are written as one picture. WASD
+moves the circle pad and in capitals the D-pad, and `@X,Y` touches the lower
+screen. `log` at the end lists what the game asks of the system.
+
+```sh
+./target/ectoplasm --ctr game.3ds 400:- 5:t 100:- 4:-@160,120 60:- > screens.ppm
+```
+
 ## Compare with mGBA
 
 The optional `--diff-mgba` command plays the same input sequence in Blood

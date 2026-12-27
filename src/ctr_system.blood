@@ -24,6 +24,7 @@ priv struct Shown {
     priv format: u32
 }
 
+@derive(Copy)
 priv struct Later {
     priv due: u64
     /// A graphics interrupt.
@@ -81,7 +82,7 @@ priv fn open_system(mut c: Ctr) {
     for i in 0..10 { write32(mut c.cpu.memory, 0x1ff80000 + facts[i].0, facts[i].1) }
     // A console in a shop, at noon on the first day of 2012. Milliseconds
     // since 1900, so that a program always sees the same start.
-    let day: u64 = 40906
+    let day: u64 = 40907
     let now = (day * 86400 + 43200) * 1000
     write32(mut c.cpu.memory, 0x1ff81004, 1)
     for i in 0..2 {

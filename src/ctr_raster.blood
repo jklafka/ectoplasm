@@ -64,6 +64,7 @@ priv fn triangle(mut c: Ctr, a: Corner, b: Corner, d: Corner) {
 }
 
 /// Which registers matter for every dot of a triangle, read once.
+@derive(Copy)
 priv struct Paint {
     priv color_at: u64
     priv depth_at: u64
@@ -99,6 +100,7 @@ priv fn paint_of(c: Ctr) -> Paint {
 }
 
 @inline
+@overflow(wrap)
 priv fn stage_at(index: u64) -> u64 { if index < 4 { 0xc0 + index * 8 } else { 0xd0 + index * 8 } }
 
 /// A value that changes evenly over a triangle.
@@ -313,6 +315,7 @@ priv fn logic_op(kind: u32, a: u32, b: u32) -> u32 {
 
 /// How much of a colour goes into the mix, for one of its four parts.
 @inline
+@overflow(wrap)
 priv fn factor(kind: u32, part: u32, new: u32, old: u32, fixed: u32) -> u32 {
     let shift = 24 - part * 8
     match kind {
@@ -486,6 +489,7 @@ priv fn fogged(c: Ctr, color: u32, depth: f32) -> u32 {
 
 /// A place along one side of a texture, or -1 for its border.
 @inline
+@overflow(wrap)
 priv fn wrapped(at: i64, size: i64, kind: u32) -> i64 {
     match kind {
         0 => std.num.min(std.num.max(at, 0), size - 1),
@@ -573,8 +577,10 @@ priv fn texel_at(c: Ctr, unit: u64, format: u32, base: u64, wide: i64, high: i64
 }
 
 @inline
+@overflow(wrap)
 priv fn byte_at(m: Memory, base: u64, at: u32) -> u32 { (m.words[base + (at >> 2).to_u64()] >> ((at & 3) * 8)) & 255 }
 @inline
+@overflow(wrap)
 priv fn nibble_at(m: Memory, base: u64, at: u32) -> u32 { (m.words[base + (at >> 3).to_u64()] >> ((at & 7) * 4)) & 15 }
 
 priv const CHANGES: [i32; 16] = [2, 8, 5, 17, 9, 29, 13, 42, 18, 60, 24, 80, 33, 106, 47, 183]

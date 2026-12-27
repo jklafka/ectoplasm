@@ -37,9 +37,11 @@ priv fn new_arm() -> Arm {
 }
 
 @inline
+@overflow(wrap)
 priv fn field(ins: u32, shift: u32) -> u64 { ((ins >> shift) & 15).to_u64() }
 
 @inline
+@overflow(wrap)
 priv fn bit(ins: u32, at: u32) -> bool { ((ins >> at) & 1) != 0 }
 
 priv fn arm_status(a: Arm) -> u32 {

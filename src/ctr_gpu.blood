@@ -58,6 +58,7 @@ priv fn fill_memory(mut c: Ctr, from: u32, to: u32, value: u32, control: u32) {
 
 /// Where a dot is in a picture made of tiles of 8 by 8, in dots.
 @inline
+@overflow(wrap)
 priv fn tiled(x: u32, y: u32, width: u32) -> u32 {
     let a = x & 7
     let b = y & 7
@@ -347,6 +348,9 @@ priv fn draw(mut c: Ctr, listed: bool) {
         if (fixed & (1u32 << i.to_u32())) == 0 { continue }
         let reg = input_register(c, i)
         for j in 0..4 { c.gpu.shader.input[reg * 4 + j] = c.gpu.fixed[i * 4 + j] }
+    }
+    if c.logging {
+        note(mut c, "draw lit ${c.gpu.regs[0x8f] & 1} units ${hex(c.gpu.regs[0x80].to_u64())} kinds ${c.gpu.regs[0x83] >> 28} ${c.gpu.regs[0x8e]} ${c.gpu.regs[0x96]} ${c.gpu.regs[0x9e]} fog ${hex(c.gpu.regs[0xe0].to_u64())} geometry ${hex(c.gpu.regs[0x229].to_u64())} mode ${c.gpu.regs[0x100] & 3} light ${hex(c.gpu.regs[0x1c3].to_u64())} ${hex(c.gpu.regs[0x1c4].to_u64())} count ${c.gpu.regs[0x1c2]} block ${c.gpu.regs[0x11b]}")
     }
     let total = c.gpu.regs[0x228].to_u64()
     if total > 0x100000 { return }

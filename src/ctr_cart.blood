@@ -3,6 +3,7 @@ namespace ectoplasm
 // Nintendo 3DS cartridge files, which hold partitions. The first one is the game.
 priv const UNIT: u64 = 512
 
+@derive(Copy)
 priv struct Segment {
     priv addr: u32
     priv pages: u32
@@ -130,7 +131,8 @@ priv fn read_program(path: str, mut why: str) -> Option<Program> needs { std.sys
     }
     let name = ""
     for i in 0..8 {
-        if info[i] > 32 && info[i] < 127 { name.push_byte(info[i]) }
+        let letter = info[i]
+        if letter > 32 && letter < 127 { name.push_byte(letter) }
     }
     let id = word_at(head.view_of(), 0x118).to_u64() | (word_at(head.view_of(), 0x11c).to_u64() << 32)
     .Some(Program { name: name, segments: segments, code: code, bss: word_at(info.view_of(), 0x3c), stack: word_at(info.view_of(), 0x1c),
