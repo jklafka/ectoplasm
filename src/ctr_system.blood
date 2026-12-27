@@ -33,6 +33,10 @@ priv struct Later {
     priv what: u32
 }
 
+/// The console's keyboard among the programs of the system.
+priv const KEYBOARD: u32 = 0x401
+priv const OWNER: str = "Player"
+
 priv struct System {
     /// Things that services hand out, or NEVER before they do.
     priv notified: u64
@@ -47,6 +51,12 @@ priv struct System {
     /// Pages that services share with the program.
     priv graphics_page: u64
     priv button_page: u64
+    /// Where a program leaves a picture of its screens for the keyboard.
+    priv capture: u64
+    /// Would be set when something answers by infrared.
+    priv infrared: u64
+    /// A message to the program: what it is, a handle and the words with it.
+    priv parcel: Vec<u32>
     priv woken: bool
     priv files: Vec<SaveFile>
     priv formatted: bool
@@ -73,7 +83,7 @@ priv struct System {
 
 priv fn new_system() -> System {
     System { notified: NEVER, resumed: NEVER, lock: NEVER, graphics: NEVER, ready: NEVER, sensors: [NEVER; 5], sound: NEVER, sound_ready: NEVER,
-        graphics_page: 0, button_page: 0, woken: false, files: [], formatted: false, changed: false, changed_at: 0, format: [0; 4], archives: [],
+        graphics_page: 0, button_page: 0, capture: NEVER, infrared: NEVER, parcel: [], woken: false, files: [], formatted: false, changed: false, changed_at: 0, format: [0; 4], archives: [],
         shown: [Shown { at: 0, stride: 720, format: 1 }; 2], keys: 0, stick: 0, touch: 0, updates: 0, motion: 0, later: [], sound_on: false, sound_at: FOREVER, pipe: [], speech: new_speech(), sound_from: 0 }
 }
 
@@ -173,6 +183,8 @@ priv fn serve_request(mut c: Ctr, at: u64) needs { std.tasks.Tasks, std.sys.Fs }
         serve_settings(mut c, command)
     } else if name == "dsp::DSP" {
         serve_sound(mut c, command)
+    } else if name == "ir:USER" {
+        serve_infrared(mut c, command)
     } else if name == "err:f" {
         let why = request_word(mut c, 2)
         stop(mut c, "The program reports error ${hex(why.to_u64())}")
@@ -225,10 +237,37 @@ priv fn serve_applet(mut c: Ctr, command: u32) {
         6 => reply(mut c, command, OK, 6, [0, 0, 0, 1, 1, 0]),
         9 => reply(mut c, command, OK, 1, [1]),
         11 => reply(mut c, command, OK, 1, [0]),
+        12 => {
+            // The keyboard asks where the screens may be left.
+            let from = request_word(mut c, 8)
+            if request_word(mut c, 2) == KEYBOARD && request_word(mut c, 3) == 2 {
+                let size = read32(mut c.cpu.memory, from)
+                let handle = capture_block(mut c, size)
+                send_parcel(mut c, [3, handle])
+            }
+            done(mut c, command, OK)
+        },
         13 | 14 => {
             let to = request_word(mut c, 0x41)
-            // Woken by the home menu, with nothing attached.
-            reply(mut c, command, OK, 3, [0x101, 1, 0, 0x10, 0, 2, to])
+            if c.system.parcel.len() < 2 {
+                // Woken by the home menu, with nothing attached.
+                reply(mut c, command, OK, 3, [0x101, 1, 0, 0x10, 0, 2, to])
+                return
+            }
+            let parcel = c.system.parcel.clone()
+            let room = request_word(mut c, 2) / 4
+            let count = std.num.min(parcel.len().to_u32() - 2, room)
+            for i in 0..count { write32(mut c.cpu.memory, to + i * 4, parcel[i.to_u64() + 2]) }
+            if command == 13 { c.system.parcel = [] }
+            reply(mut c, command, OK, 3, [KEYBOARD, parcel[0], count * 4, 0x10, parcel[1], (count << 16) | 2, to])
+        },
+        0x1e => {
+            if request_word(mut c, 1) == KEYBOARD {
+                type_text(mut c)
+            } else {
+                stop(mut c, "The game starts a program of the console that is not there.")
+            }
+            done(mut c, command, OK)
         },
         0x44 => stop(mut c, "The program asks for the letters of the system, which are not there."),
         0x4b => {
@@ -240,6 +279,78 @@ priv fn serve_applet(mut c: Ctr, command: u32) {
         },
         _ => reply(mut c, command, OK, 1, [0]),
     }
+}
+
+/// Nothing is there to answer, such as a second stick, so that programs wait
+/// as long as they like to and go on without.
+priv fn serve_infrared(mut c: Ctr, command: u32) {
+    match command {
+        10 | 11 | 12 => {
+            if c.system.infrared == NEVER { c.system.infrared = event(mut c) }
+            let at = c.system.infrared
+            let handle = new_handle(mut c, at)
+            reply(mut c, command, OK, 0, [0, handle])
+        },
+        _ => done(mut c, command, OK),
+    }
+}
+
+/// Tell the program that a message waits for it.
+priv fn send_parcel(mut c: Ctr, words: [u32]) {
+    c.system.parcel = []
+    for word in words { c.system.parcel.push(word) }
+    let to = c.system.resumed
+    signal(mut c, to)
+}
+
+/// A handle to memory for the screens, the same each time, or 0.
+priv fn capture_block(mut c: Ctr, size: u32) -> u32 {
+    let pages = ((size.to_u64() + 4095) >> 12)
+    if c.system.capture == NEVER || c.things[c.system.capture].pages < pages {
+        if c.cpu.memory.spare + pages > SPARE_FIRST + SPARE_PAGES { return 0 }
+        let shared = blank_thing(.Block)
+        shared.page = spare_pages(mut c.cpu.memory, pages)
+        shared.pages = pages
+        c.system.capture = add_thing(mut c, move shared)
+    }
+    let at = c.system.capture
+    new_handle(mut c, at)
+}
+
+/// The console's keyboard, on which the owner's name is always typed. A program
+/// describes what it wants in 1024 bytes and shares memory for the text.
+@overflow(wrap)
+priv fn type_text(mut c: Ctr) {
+    let from = request_word(mut c, 6)
+    let handle = request_word(mut c, 4)
+    let block = thing_of_kind(c, handle, .Block)
+    let words: Vec<u32> = []
+    for i in 0..std.num.min(request_word(mut c, 2) / 4, 256u32) { words.push(read32(mut c.cpu.memory, from + i * 4)) }
+    if block == NEVER || words.len() < 0x54 {
+        send_parcel(mut c, [10, 0])
+        return
+    }
+    let name = OWNER
+    let most = (words[8] & 0xffff).to_u64()
+    let count = if most == 0 { name.len() } else { std.num.min(name.len(), most) }
+    // Behind a text to start with, or at the start.
+    let place = if words[0x48] < 0x10000 { words[0x48] & ~3u32 } else { 0 }
+    let thing = c.things[block]
+    if place.to_u64() + count * 2 + 2 <= thing.pages * 4096 {
+        for i in 0..count + 1 {
+            let at = thing.page * 1024 + (place.to_u64() + i * 2) / 4
+            let shift = ((i & 1) * 16).to_u32()
+            let letter = if i < count { name.byte(i).to_u32() } else { 0 }
+            c.cpu.memory.words[at] = (c.cpu.memory.words[at] & ~(0xffffu32 << shift)) | (letter << shift)
+        }
+    }
+    // The last of one, two or three buttons, and where the text is.
+    words[0x4e] = match words[1] { 0 => 0, 1 => 2, _ => 5 }
+    words[0x51] = place
+    words[0x52] = (words[0x52] & 0xffff0000) | count.to_u32()
+    let message: Vec<u32> = [10, 0]
+    for word in words { message.push(word) }
+    send_parcel(mut c, message.view_of())
 }
 
 priv fn serve_buttons(mut c: Ctr, command: u32) {
@@ -279,7 +390,7 @@ priv fn setting(id: u32, size: u32) -> Vec<u8> {
     let words: Vec<u32> = []
     if id == 0x000a0000 {
         // The name of the owner, two bytes a letter.
-        let name = "Player"
+        let name = OWNER
         for i in 0..name.len() { if i * 2 < out.len() { out[i * 2] = name.byte(i) } }
     } else if id == 0x000a0002 || id == 0x00070001 {
         // English, and sound from two speakers.
@@ -596,14 +707,18 @@ priv fn run_queue(mut c: Ctr) needs { std.tasks.Tasks } {
                 if wait != 0 { finish_after(mut c, wait, 5) }
             },
             2 => {
+                // Two places at once end with the first one's interrupt alone:
+                // programs count each interrupt as a finished command.
+                let size: u32 = 0
                 if w[1] != 0 {
                     fill_memory(mut c, w[1], w[3], w[2], w[7] & 0xffff)
-                    finish_after(mut c, 2000 + (w[3] - w[1]).to_u64() / 16, 0)
+                    size = w[3] - w[1]
                 }
                 if w[4] != 0 {
                     fill_memory(mut c, w[4], w[6], w[5], w[7] >> 16)
-                    finish_after(mut c, 2000 + (w[6] - w[4]).to_u64() / 16, 1)
+                    if w[6] - w[4] > size { size = w[6] - w[4] }
                 }
+                if w[1] != 0 || w[4] != 0 { finish_after(mut c, 2000 + size.to_u64() / 16, if w[1] != 0 { 0 } else { 1 }) }
             },
             3 => {
                 show_transfer(mut c, w[1], w[2], w[3], w[4], w[5])

@@ -246,6 +246,9 @@ priv fn visit_system(mut s: System, mut c: Codec) {
     word(mut c, mut s.sound_ready)
     word(mut c, mut s.graphics_page)
     word(mut c, mut s.button_page)
+    word(mut c, mut s.capture)
+    word(mut c, mut s.infrared)
+    long_small(mut c, mut s.parcel)
     flag(mut c, mut s.woken)
     let files = entries(mut c, s.files.len(), 16)
     if c.loading {
@@ -358,7 +361,7 @@ priv fn plausible_ctr(m: Ctr) -> bool {
     }
     for thing in m.things { if thing.page + thing.pages > ALL_PAGES { return false } }
     let s = m.system
-    for at in [s.notified, s.resumed, s.lock, s.graphics, s.ready, s.sound, s.sound_ready] { if at != NEVER && at >= things { return false } }
+    for at in [s.notified, s.resumed, s.lock, s.graphics, s.ready, s.sound, s.sound_ready, s.capture, s.infrared] { if at != NEVER && at >= things { return false } }
     for at in s.sensors { if at != NEVER && at >= things { return false } }
     m.cpu.memory.spare <= ALL_PAGES && s.graphics_page < ALL_PAGES && s.button_page < ALL_PAGES && s.sound_from <= (ALL_PAGES - 128) * 4096
         && m.linear <= MAIN_PAGES && m.heap <= MAIN_PAGES && m.gpu.held < 3 && m.gpu.shader.top <= 4096
