@@ -9,7 +9,7 @@ priv fn games_folder(mac: bool, home: str, data: str) -> str {
 }
 
 priv fn file_name(path: str) -> str {
-    let parts = path.split("/")
+    let parts = if std.os.target() is .Windows { path.replace("\\", "/").split("/") } else { path.split("/") }
     parts[parts.len() - 1].clone()
 }
 
@@ -51,6 +51,11 @@ priv fn copy_new(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoErro
     if !std.sys.Fs.exists(from)? || std.sys.Fs.exists(to)? { return }
     let data = std.sys.Fs.read(from)?
     std.sys.Fs.write_atomic(to, data.view_of())?
+}
+
+test "import uses the cartridge name without its drive or directories" {
+    assert file_name("C:/Games/paddle.gba") == "paddle.gba"
+    if std.os.target() is .Windows { assert file_name("C:\\Games\\paddle.gba") == "paddle.gba" }
 }
 
 test "each system has its own games folder" {

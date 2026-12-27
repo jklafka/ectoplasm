@@ -2,7 +2,7 @@
 # Install the newest Ectoplasm release on a Mac and open it.
 set -e
 
-[ "$(uname)" = Darwin ] || { echo "This installs the Mac app. On Linux, build it as docs/GUIDE.md describes." >&2; exit 1; }
+[ "$(uname)" = Darwin ] || { echo "This installs the Mac app. For other systems see https://github.com/jklafka/ectoplasm/blob/main/installation.md" >&2; exit 1; }
 [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] || { echo "The released app needs a Mac with Apple silicon." >&2; exit 1; }
 
 folder=${ECTOPLASM_FOLDER:-/Applications}

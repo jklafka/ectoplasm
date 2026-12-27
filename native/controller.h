@@ -2,7 +2,11 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
+#ifdef _WIN32
+#define strcasecmp _stricmp
+#else
 #include <strings.h>
+#endif
 
 // Profiles translate physical buttons to the pad inputs in controls.blood.
 // Both players share a layout but retain their separate input banks.

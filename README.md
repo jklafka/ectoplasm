@@ -7,8 +7,7 @@
 
 A Game Boy, Game Boy Advance, NES and Super Nintendo emulator written in [Blood](https://github.com/anomalyco/blood).
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/jklafka/ectoplasm/main/install.sh | sh
-```
+**[Download and install Ectoplasm](installation.md)** for macOS, iPhone, Windows or Linux.
+The packaged apps run without Blood.
 
 [Guide](docs/GUIDE.md) · [Architecture](architecture.md) · [Roadmap](ROADMAP.md)

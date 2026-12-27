@@ -1,13 +1,18 @@
 # Guide
 
-A Game Boy, Game Boy Advance, NES and Super Nintendo emulator for macOS, Linux and iPhone, with early support for the Nintendo 3DS on computers, written in [Blood](https://github.com/anomalyco/blood).
+A Game Boy, Game Boy Advance, NES and Super Nintendo emulator for macOS, Windows, Linux and iPhone, with early support for the Nintendo 3DS on computers, written in [Blood](https://github.com/anomalyco/blood).
 Play the built-in paddle game or load an external `.gba`, `.nes` or `.sfc` file. No external ROMs or BIOS files are included.
 
 The [cartridge](../src/paddle.blood) contains
 original ARM instructions for input, movement, collisions and drawing. The
 [Blood interpreter](../src/machine.blood) executes them. The window, input and
-sound go through [SDL3](https://libsdl.org) in [one file](../sdl/player.c) for both systems.
+sound go through [SDL3](https://libsdl.org) in [one file](../sdl/player.c) on desktop systems.
 [`ios/`](../ios/host.m) holds the iPhone app.
+
+## Installation
+
+[Download a packaged app](../installation.md) for your device. Only developers
+building from source need Blood.
 
 ## Install on a Mac
 
@@ -95,6 +100,13 @@ This builds the same application as the releases, as `target/Ectoplasm.app`.
 sh mac/bundle.sh
 ```
 
+### Windows
+
+The [portable ZIP](../installation.md#windows) opens the library when launched
+without arguments. Use the Linux shortcuts below except Control-P. Windows
+doesn't support device pairing or `--diff-mgba`. Games and controls are in
+`%LOCALAPPDATA%\Ectoplasm\games` and `%LOCALAPPDATA%\Ectoplasm\controls.conf`.
+
 ### Linux
 
 On Debian 13, install `clang`, `lld` and `libsdl3-dev`, then use the build
@@ -116,7 +128,7 @@ The open dialog needs a desktop portal or `zenity`. It starts in the folder with
 
 ### iPhone
 
-The iPhone app is new and needs iOS 17 or later. Build it on a Mac with Apple
+For the [prebuilt IPA](../installation.md#iphone), use iOS 17.4 or later. To build from source, use a Mac with Apple
 silicon, Xcode and Blood. The folder with `blood` must be on the PATH
 that your shell sets, because Xcode asks it.
 

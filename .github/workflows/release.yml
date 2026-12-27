@@ -5,21 +5,64 @@ name: release
 on:
   push:
     branches: [main]
-    paths: ["src/**", "native/**", "sdl/**", "mac/**", "assets/**", "package.blood", "install.sh"]
+    paths: ["src/**", "native/**", "sdl/**", "mac/**", "assets/**", "package.blood", "install.sh",
+            "ios/**", "packaging/**", ".github/workflows/release.yml", ".github/workflows/windows.yml"]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 # One after another, so that each gets its own number.
 concurrency: release
 
 jobs:
+  windows:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/windows.yml
+
+  linux:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.number.outputs.version }}
+    steps:
+      - run: |
+          apt-get update -q
+          apt-get install -qy --no-install-recommends ca-certificates clang lld curl git jq libc6-dev libsdl3-dev
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - id: number
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          newest=$(curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" \
+            "${{ github.api_url }}/repos/${{ github.repository }}/releases/latest" | jq -er .tag_name)
+          echo "version=$(sh mac/version.sh "${newest#v}")" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/blood
+      - run: |
+          blood load .
+          mkdir -p target
+          blood build ectoplasm.main -o target/ectoplasm
+          ./target/ectoplasm > target/frame.ppm
+          ECTOPLASM_VERSION=${{ steps.number.outputs.version }} sh packaging/linux.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-package
+          path: target/ectoplasm-linux-amd64.deb
+          if-no-files-found: error
+
   mac:
+    needs: [linux, windows]
+    permissions:
+      contents: write
     if: github.ref == 'refs/heads/main'
     runs-on: macos-15
-    timeout-minutes: 20
+    timeout-minutes: 35
     env:
+      ECTOPLASM_VERSION: ${{ needs.linux.outputs.version }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v5
@@ -32,10 +75,7 @@ jobs:
       - run: blood test
       - name: Build the app
         run: |
-          newest=$(gh release view --json tagName --jq .tagName)
-          version=$(sh mac/version.sh "${newest#v}")
-          echo "version=$version" >> "$GITHUB_ENV"
-          ECTOPLASM_VERSION=$version sh mac/bundle.sh
+          sh mac/bundle.sh
           otool -L target/Ectoplasm.app/Contents/MacOS/ectoplasm | grep -q "@executable_path/../Frameworks/libSDL3.dylib"
           ditto -ck --keepParent target/Ectoplasm.app target/Ectoplasm.zip
       - name: Install it as a player would
@@ -44,5 +84,15 @@ jobs:
             ECTOPLASM_QUIET=1 sh install.sh
           "$RUNNER_TEMP/Ectoplasm.app/Contents/MacOS/ectoplasm" > target/frame.ppm
           test -s target/frame.ppm
+      - run: sh packaging/iphone.sh
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '*-package'
+          merge-multiple: true
+          path: target
       - name: Publish
-        run: gh release create "v$version" target/Ectoplasm.zip --target "$GITHUB_SHA" --title "Ectoplasm v$version" --generate-notes
+        run: |
+          gh release create "v$ECTOPLASM_VERSION" target/Ectoplasm.zip target/Ectoplasm.ipa \
+            target/Ectoplasm-windows-x64.zip target/ectoplasm-linux-amd64.deb \
+            --target "$GITHUB_SHA" --title "Ectoplasm v$ECTOPLASM_VERSION" --generate-notes \
+            --notes "See the [installation guide](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/installation.md) for your platform. The iPhone IPA requires signing."

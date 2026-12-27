@@ -5,8 +5,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
     if args.len() > 0 && (args[0] == "--replay" || args[0] == "--diff-mgba") {
         provide { Reference } { return replay(args)? }
     }
-    // The app bundle starts without arguments but sets this variable.
-    if args.is_empty() && std.sys.Env.var("ECTOPLASM_APP") is .Some(_) { args = ["--play"] }
+    // Explorer launches the Windows executable with no arguments.
+    if args.is_empty() && (std.os.target() is .Windows || std.sys.Env.var("ECTOPLASM_APP") is .Some(_)) { args = ["--play"] }
     let probe = args.len() > 0 && args[0] == "--probe"
     if probe {
         if args.len() < 2 || args.len() > 3 {
@@ -26,7 +26,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
             std.sys.Stdio.eprintln("ECTOPLASM_REWIND_MB must be a whole number from 0 to 4096.")
             return 2
         }
-        let games = games_folder(std.os.target_os() == 1u8, std.sys.Env.var("HOME") ?? "", std.sys.Env.var("XDG_DATA_HOME") ?? "")
+        let games = if std.os.target() is .Windows {
+            "${windows_folder()}/games"
+        } else {
+            games_folder(std.os.target_os() == 1u8, std.sys.Env.var("HOME") ?? "", std.sys.Env.var("XDG_DATA_HOME") ?? "")
+        }
         let first: Option<str> = if args.len() == 2 { .Some(args[1].clone()) } else { .None }
         provide { Window, Nearby, std.tasks.PoolTasks } {
             Window.games(std.bytes.of_str(games).view_of())
@@ -143,6 +147,12 @@ priv fn report_text(m: Machine) -> str {
     out.trim()
 }
 
+priv fn windows_folder() -> str needs { std.sys.Env } {
+    let base = std.sys.Env.var("LOCALAPPDATA") ?? std.sys.Env.var("USERPROFILE") ?? "."
+    let folder = base.replace("\\", "/")
+    "$folder/Ectoplasm"
+}
+
 /// Where each system keeps settings. Linux lets the user move the folder.
 priv fn controls_path(mac: bool, home: str, config: str) -> str {
     if mac { return "$home/Library/Application Support/Ectoplasm/controls.conf" }
@@ -155,7 +165,11 @@ priv fn controls_path(mac: bool, home: str, config: str) -> str {
 priv fn read_controls() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let path = std.sys.Env.var("ECTOPLASM_CONTROLS") ?? ""
     if path.is_empty() {
-        path = controls_path(std.os.target_os() == 1u8, std.sys.Env.var("HOME") ?? "", std.sys.Env.var("XDG_CONFIG_HOME") ?? "")
+        path = if std.os.target() is .Windows {
+            "${windows_folder()}/controls.conf"
+        } else {
+            controls_path(std.os.target_os() == 1u8, std.sys.Env.var("HOME") ?? "", std.sys.Env.var("XDG_CONFIG_HOME") ?? "")
+        }
         if !std.sys.Fs.exists(path)? { return .Some("") }
     }
     let text = std.sys.Fs.read_text(path) catch {
