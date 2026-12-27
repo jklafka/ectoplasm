@@ -1,0 +1,142 @@
+namespace ectoplasm
+
+// Nintendo 3DS memory. One block of words holds everything, and a table says
+// which page of it is behind each page of the 4 GiB that a program sees.
+priv const PAGE: u32 = 4096
+priv const MAIN_PAGES: u64 = 32768
+priv const VIDEO_PAGES: u64 = 1536
+/// Shared pages, thread storage and the sound processor's memory.
+priv const SPARE_PAGES: u64 = 1024
+/// Page 0 of the block stays unused, since 0 in the table means nothing there.
+priv const MAIN_FIRST: u64 = 1
+priv const VIDEO_FIRST: u64 = 32769
+priv const SPARE_FIRST: u64 = 34305
+
+priv struct Memory {
+    priv words: Vec<u32>
+    priv table: Vec<u32>
+    /// The first address that nothing was behind.
+    priv missed: bool
+    priv missed_at: u32
+    priv spare: u64
+}
+
+priv fn new_memory() -> Memory {
+    Memory { words: Vec.filled((SPARE_FIRST + SPARE_PAGES) * 1024, 0u32), table: Vec.filled(1048576, 0u32),
+        missed: false, missed_at: 0, spare: SPARE_FIRST }
+}
+
+priv fn map_range(mut m: Memory, addr: u32, page: u64, count: u64) {
+    let first = (addr >> 12).to_u64()
+    for i in 0..count { m.table[first + i] = (page + i).to_u32() }
+}
+
+priv fn unmap_range(mut m: Memory, addr: u32, count: u64) {
+    let first = (addr >> 12).to_u64()
+    for i in 0..count { m.table[first + i] = 0 }
+}
+
+priv fn is_mapped(m: Memory, addr: u32) -> bool { m.table[(addr >> 12).to_u64()] != 0 }
+
+/// Take pages that are not part of main memory. Returns the first.
+priv fn spare_pages(mut m: Memory, count: u64) -> u64 {
+    let first = m.spare
+    m.spare += count
+    assert m.spare <= SPARE_FIRST + SPARE_PAGES
+    first
+}
+
+@cold
+priv fn miss(mut m: Memory, addr: u32) {
+    if !m.missed {
+        m.missed = true
+        m.missed_at = addr
+    }
+}
+
+/// The place of an address in the block. Place 0 is a dummy that reads zero.
+@inline
+priv fn place(mut m: Memory, addr: u32) -> u64 {
+    let page = m.table[(addr >> 12).to_u64()].to_u64()
+    if page == 0 {
+        miss(mut m, addr)
+        return 0
+    }
+    page * 1024 + ((addr >> 2) & 1023).to_u64()
+}
+
+@inline
+priv fn read32(mut m: Memory, addr: u32) -> u32 {
+    if (addr & 3) != 0 { return read_across(mut m, addr) }
+    let at = place(mut m, addr)
+    m.words[at]
+}
+
+/// This processor allows words and halves at any address.
+@overflow(wrap)
+priv fn read_across(mut m: Memory, addr: u32) -> u32 {
+    let shift = (addr & 3) * 8
+    let low = read32(mut m, addr & 0xfffffffc)
+    let high = read32(mut m, (addr & 0xfffffffc) + 4)
+    (low >> shift) | (high << (32 - shift))
+}
+
+@inline
+priv fn read8(mut m: Memory, addr: u32) -> u32 {
+    let at = place(mut m, addr)
+    (m.words[at] >> ((addr & 3) * 8)) & 255
+}
+
+@inline
+priv fn read16(mut m: Memory, addr: u32) -> u32 {
+    if (addr & 3) == 3 { return read_across(mut m, addr) & 0xffff }
+    let at = place(mut m, addr)
+    (m.words[at] >> ((addr & 3) * 8)) & 0xffff
+}
+
+@inline
+priv fn write32(mut m: Memory, addr: u32, value: u32) {
+    if (addr & 3) != 0 {
+        write_bytes(mut m, addr, value, 4)
+        return
+    }
+    let at = place(mut m, addr)
+    if at != 0 { m.words[at] = value }
+}
+
+@inline
+priv fn write8(mut m: Memory, addr: u32, value: u32) {
+    let at = place(mut m, addr)
+    if at == 0 { return }
+    let shift = (addr & 3) * 8
+    m.words[at] = (m.words[at] & ~(255u32 << shift)) | ((value & 255) << shift)
+}
+
+@inline
+priv fn write16(mut m: Memory, addr: u32, value: u32) {
+    if (addr & 3) == 3 {
+        write_bytes(mut m, addr, value, 2)
+        return
+    }
+    let at = place(mut m, addr)
+    if at == 0 { return }
+    let shift = (addr & 3) * 8
+    m.words[at] = (m.words[at] & ~(0xffffu32 << shift)) | ((value & 0xffff) << shift)
+}
+
+@overflow(wrap)
+priv fn write_bytes(mut m: Memory, addr: u32, value: u32, count: u32) {
+    for i in 0..count { write8(mut m, addr + i, value >> (i * 8)) }
+}
+
+/// Copy bytes to pages of the block, whether or not a program sees them.
+priv fn fill_pages(mut m: Memory, page: u64, bytes: [u8]) {
+    let whole = bytes.len() / 4
+    for i in 0..whole {
+        let at = i * 4
+        m.words[page * 1024 + i] = bytes[at].to_u32() | (bytes[at + 1].to_u32() << 8) | (bytes[at + 2].to_u32() << 16) | (bytes[at + 3].to_u32() << 24)
+    }
+    let last: u32 = 0
+    for i in whole * 4..bytes.len() { last = last | (bytes[i].to_u32() << ((i % 4).to_u32() * 8)) }
+    if whole * 4 < bytes.len() { m.words[page * 1024 + whole] = last }
+}
