@@ -162,6 +162,7 @@ priv fn play_ctr(path: str, config: str) -> u8 needs { std.tasks.Tasks, Window, 
     }
     if Window.open(CTR_WIDTH, CTR_HEIGHT, CTR_FRAME, CTR_CLOCK, TWO_SCREENS) == 0 { return 1 }
     defer Window.close()
+    defer Window.stop_audio()
     // Save states are not made yet, so the menu gets no game to list them for.
     Window.game([])
     let gamepad = ""
@@ -169,6 +170,10 @@ priv fn play_ctr(path: str, config: str) -> u8 needs { std.tasks.Tasks, Window, 
     let previous: u64 = 0
     let paused = false
     let locked = false
+    let muted = false
+    let available = true
+    // Sound of several fast frames, waiting to be squeezed into one.
+    let squeezed: Vec<i16> = []
     let notice = ""
     let notice_left: u64 = 0
     let shown = ""
@@ -201,6 +206,7 @@ priv fn play_ctr(path: str, config: str) -> u8 needs { std.tasks.Tasks, Window, 
         }
         if (edge & PAUSE) != 0 { paused = !paused }
         if (edge & FAST_LOCK) != 0 { locked = !locked }
+        if (edge & MUTE) != 0 { muted = !muted }
         if (edge & (SAVE_STATE | LOAD_STATE | UNDO_LOAD | PREVIOUS_SLOT | NEXT_SLOT)) != 0 || (status & (3 << 18)) != 0 {
             notice = "No save states for 3DS games yet. Save in the game."
             notice_left = 240
@@ -222,9 +228,14 @@ priv fn play_ctr(path: str, config: str) -> u8 needs { std.tasks.Tasks, Window, 
             press_ctr(mut c.system, keyboard, buttons, arrow_keys(map, Window.inputs(2)), Window.stick())
             c.system.touch = Window.touch().to_u32()
             let going = ctr_frame(mut c)
+            let frames: u64 = 1
             if locked || (keys & FAST_FORWARD) != 0 {
-                for _ in 0..3 { if going && Window.has_time() != 0 { going = ctr_frame(mut c) } }
+                while going && frames < 4 && Window.has_time() != 0 {
+                    going = ctr_frame(mut c)
+                    frames += 1
+                }
             }
+            squeeze(mut c.system.speech.pcm, frames, mut squeezed)
             if !going {
                 let _ = keep_saves(mut c, true)
                 std.sys.Stdio.eprintln(c.stopped)
@@ -233,13 +244,20 @@ priv fn play_ctr(path: str, config: str) -> u8 needs { std.tasks.Tasks, Window, 
                 break
             }
         }
+        if away || paused || muted {
+            Window.stop_audio()
+        } else if available && !squeezed.is_empty() && Window.audio(squeezed.view_of()) == 0 {
+            std.sys.Stdio.eprintln("Audio output unavailable. Continuing silently.")
+            available = false
+        }
+        squeezed.clear()
         if notice_left > 0 { notice_left -= 1 } else { notice = "" }
         let caption = title(notice)
         if caption != shown {
             Window.title(std.bytes.of_str(caption).view_of())
             shown = caption
         }
-        Window.state(if paused { 1 } else { 0 })
+        Window.state((if paused { 1 } else { 0 }) | (if muted { 2 } else { 0 }))
         ctr_picture(mut c, true, mut out)
         Window.present(out.view_of())
     }

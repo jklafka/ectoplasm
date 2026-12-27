@@ -62,12 +62,15 @@ priv struct System {
     priv sound_on: bool
     priv sound_at: u64
     priv pipe: Vec<u32>
+    priv speech: Speech
+    /// Where the sound processor's memory starts, in bytes.
+    priv sound_from: u64
 }
 
 priv fn new_system() -> System {
     System { notified: NEVER, resumed: NEVER, lock: NEVER, graphics: NEVER, ready: NEVER, sensors: [NEVER; 5], sound: NEVER, sound_ready: NEVER,
         graphics_page: 0, button_page: 0, woken: false, files: [], formatted: false, changed: false, changed_at: 0, format: [0; 4], archives: [],
-        shown: [Shown { at: 0, stride: 720, format: 1 }; 2], keys: 0, stick: 0, touch: 0, updates: 0, later: [], sound_on: false, sound_at: FOREVER, pipe: [] }
+        shown: [Shown { at: 0, stride: 720, format: 1 }; 2], keys: 0, stick: 0, touch: 0, updates: 0, later: [], sound_on: false, sound_at: FOREVER, pipe: [], speech: new_speech(), sound_from: 0 }
 }
 
 /// What is there before the program starts.
@@ -77,6 +80,7 @@ priv fn open_system(mut c: Ctr) {
     map_range(mut c.cpu.memory, 0x1ff80000, page, 2)
     let sound = spare_pages(mut c.cpu.memory, 128)
     map_range(mut c.cpu.memory, 0x1ff00000, sound, 128)
+    c.system.sound_from = sound * 4096
     c.system.graphics_page = spare_pages(mut c.cpu.memory, 1)
     c.system.button_page = spare_pages(mut c.cpu.memory, 1)
     // The version of the system, twice, and how memory is divided.
@@ -648,8 +652,8 @@ priv fn update_buttons(mut c: Ctr) {
     }
 }
 
-// Sound. The program that games load into the sound processor is not run. It
-// is answered for, so that games go on, but nothing is heard yet.
+// Sound. The program that games load into the sound processor is not run. See
+// ctr_sound.blood for what is done instead.
 
 /// Where the structures of the sound processor are, in its own addresses.
 priv const SOUND_PARTS: [u32; 15] = [0x8000, 0x8010, 0x8910, 0x89a0, 0x8b20, 0x8b90, 0x8bb0, 0x8cf0, 0x9bf0, 0xa500, 0xa510, 0xa5b0, 0xa650, 0xa6f0, 0xa700]
@@ -668,6 +672,7 @@ priv fn serve_sound(mut c: Ctr, command: u32) {
                     c.system.pipe = [15]
                     for part in SOUND_PARTS { c.system.pipe.push(part) }
                     c.system.sound_on = true
+                    c.system.speech = new_speech()
                     c.system.sound_at = c.ticks + SOUND_STEP
                     let to = c.system.sound
                     signal(mut c, to)
@@ -712,6 +717,8 @@ priv fn serve_sound(mut c: Ctr, command: u32) {
 /// The sound processor took one more step.
 priv fn sound_step(mut c: Ctr) {
     c.system.sound_at += SOUND_STEP
+    let start = c.system.sound_from
+    speak(mut c.system.speech, mut c.cpu.memory.words, [start + 0x50000, start + 0x70000])
     let to = c.system.sound
     signal(mut c, to)
 }

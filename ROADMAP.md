@@ -390,8 +390,9 @@ sound, so Ectoplasm provides those calls itself.
 2. **First picture.** Done. The graphics chip's commands and vertex programs, drawn on the processor.
 3. **Playable on the Mac.** Done: both screens, touch by mouse, the circle pad and
    saves on disk. Save states, rewind and sharing with other devices are missing.
-4. **Sound, then Majora's Mask 3D.**
-5. **iPhone.** Nothing in the way of speed needs translated code, which apps there
+4. **Sound.** Done: 24 voices, compressed samples, filters, and the echo that games add themselves.
+5. **Majora's Mask 3D.**
+6. **iPhone.** Nothing in the way of speed needs translated code, which apps there
    normally cannot run. Measure first, then decide.
 
 Step 3 was meant to need the graphics hardware and translated game code. A
@@ -417,7 +418,8 @@ The processor was compared with Unicorn on 90,000
 random instructions. One in 200 differs, always in floating point: the last
 digit or the overflow of 64-bit numbers, or the sign of "not a number".
 
-Known gaps: no sound (games are told that it works), light computed by the
+Known gaps in sound: the sound processor's own echo and delay, voices whose piece is
+changed while it plays, surround sound, and the exact curve between samples. Other known gaps: light computed by the
 graphics chip, geometry programs, procedural, cube and shadow textures, smaller
 copies of textures, gas, the letters of the system, memory that is given back is
 not used again, and clocks are counted as one for each instruction. The clock always starts at the same date.

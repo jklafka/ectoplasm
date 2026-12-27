@@ -1,0 +1,472 @@
+namespace ectoplasm
+
+// The sound processor of the Nintendo 3DS. Games load a program from Nintendo
+// into it, which is not run here. This does the same job instead: 24 voices
+// play samples from memory at any speed, and are mixed for two speakers.
+//
+// A game and the processor share two halves of memory in turn. The game writes
+// its wishes into one with a counter, and finds answers in the other.
+
+/// Moments of sound in one step.
+priv const SOUND_COUNT: u64 = 160
+priv const VOICES: u64 = 24
+/// Bytes from the start of a half to its parts. They match SOUND_PARTS.
+priv const WISHES: u64 = 0x20
+priv const ANSWERS: u64 = 0x1220
+priv const PREDICTORS: u64 = 0x1340
+priv const MASTER: u64 = 0x1640
+priv const HEARD: u64 = 0x1760
+/// Two more mixes that a game can change on their way, such as for an echo.
+/// Each has 160 whole words for each of front left and right, back left and right.
+priv const EXTRAS: u64 = 0x19e0
+priv const LANE: u64 = 640
+/// Bytes that the wishes of a voice take.
+priv const WISH_SIZE: u64 = 192
+
+/// Samples in memory that a voice plays from start to end.
+@derive(Copy)
+priv struct Piece {
+    priv at: u32
+    priv count: u32
+    priv looping: bool
+    /// Where compressed samples start from, if `known`.
+    priv known: bool
+    priv scale: u32
+    priv last: [i64; 2]
+    priv id: u32
+}
+
+priv struct Speaker {
+    priv on: bool
+    priv paused: bool
+    priv sync: u32
+    /// Another piece has started or the last one has ended.
+    priv news: bool
+    priv ended: u32
+    priv piece: Piece
+    priv queue: Vec<Piece>
+    /// Samples played of the piece, and how far the next moment is past them.
+    priv position: u32
+    priv part: f32
+    priv rate: f32
+    /// 0 smooth, 1 straight lines, 2 steps.
+    priv curve: u32
+    priv format: u32
+    priv scale: u32
+    /// The last two decoded samples, for compressed ones.
+    priv last: [i64; 2]
+    priv factors: [i64; 16]
+    /// The last four samples of each side.
+    priv recent: [[f32; 4]; 2]
+    /// Front left and right, then back left and right. First what is heard
+    /// directly, then the two extra mixes.
+    priv loud: [f32; 12]
+    priv filters: u32
+    priv simple: [f32; 2]
+    priv double: [f32; 5]
+    /// What the filters remember of each side: one value, then two in and two out.
+    priv kept: [[f32; 5]; 2]
+}
+
+priv fn no_piece() -> Piece { Piece { at: 0, count: 0, looping: false, known: false, scale: 0, last: [0; 2], id: 0 } }
+
+priv fn new_speaker() -> Speaker {
+    Speaker { on: false, paused: false, sync: 0, news: false, ended: 0, piece: no_piece(), queue: [], position: 0, part: 0.0, rate: 1.0, curve: 0, format: 5,
+        scale: 0, last: [0; 2], factors: [0; 16], recent: [[0.0; 4]; 2], loud: [0.0; 12], filters: 0, simple: [0.0; 2], double: [0.0; 5], kept: [[0.0; 5]; 2] }
+}
+
+priv struct Speech {
+    priv voices: Vec<Speaker>
+    priv loud: f32
+    /// How loud the extra mixes come back, and whether the game changes them.
+    priv extra: [f32; 2]
+    priv shared: [bool; 2]
+    /// What was mixed since the player last took it: left and right in turn.
+    priv pcm: Vec<i16>
+}
+
+priv fn new_speech() -> Speech {
+    let voices: Vec<Speaker> = []
+    for _ in 0..VOICES { voices.push(new_speaker()) }
+    Speech { voices: voices, loud: 1.0, extra: [0.0; 2], shared: [false; 2], pcm: [] }
+}
+
+/// Bytes, halves and words of memory at a byte offset.
+@inline
+priv fn byte_in(words: [u32], at: u64) -> u32 { (words[at >> 2] >> ((at & 3).to_u32() * 8)) & 255 }
+@inline
+priv fn half_in(words: [u32], at: u64) -> u32 { (words[at >> 2] >> ((at & 2).to_u32() * 8)) & 0xffff }
+@inline
+priv fn signed_in(words: [u32], at: u64) -> i64 { (half_in(words, at) ^ 0x8000).to_i64() - 0x8000 }
+priv fn float_in(words: [u32], at: u64) -> f32 {
+    let value = std.f32.from_bits(words[at >> 2])
+    if std.f32.abs(value) < 65536.0 { value } else { 0.0 }
+}
+/// The sound processor keeps whole words with their halves swapped.
+priv fn swapped_in(words: [u32], at: u64) -> u32 { (half_in(words, at) << 16) | half_in(words, at + 2) }
+
+priv fn put_half(mut words: Vec<u32>, at: u64, value: u32) {
+    let shift = (at & 2).to_u32() * 8
+    words[at >> 2] = (words[at >> 2] & ~(0xffffu32 << shift)) | ((value & 0xffff) << shift)
+}
+
+/// Whether the first counter is ahead. They start again at a small number.
+priv fn is_ahead(one: u32, two: u32) -> bool { if one > two { one - two < 0x8000 } else { two - one > 0x8000 } }
+
+/// Do one step with the two halves, which start at these bytes of memory.
+priv fn speak(mut s: Speech, mut words: Vec<u32>, halves: [u64; 2]) {
+    let second = is_ahead(half_in(words.view_of(), halves[1]), half_in(words.view_of(), halves[0]))
+    let from = halves[if second { 1 } else { 0 }]
+    let to = halves[if second { 0 } else { 1 }]
+    let changed = words[(from + MASTER) >> 2]
+    if bit(changed, 16) { s.loud = float_in(words.view_of(), from + MASTER + 4) }
+    for i in 0..2 {
+        if bit(changed, 24 + i.to_u32()) { s.extra[i] = float_in(words.view_of(), from + MASTER + 8 + i * 4) }
+        if bit(changed, 8 + i.to_u32()) { s.shared[i] = half_in(words.view_of(), from + MASTER + 40 + i * 2) != 0 }
+    }
+    words[(from + MASTER) >> 2] = 0
+    // The direct mix, then the extra ones, with four lanes each.
+    let mix: Vec<f32> = Vec.filled(SOUND_COUNT * 12, 0.0f32)
+    for i in 0..VOICES {
+        let at = from + WISHES + i * WISH_SIZE
+        if words[at >> 2] != 0 {
+            hear_wishes(mut s.voices[i], words.view_of(), at, from + PREDICTORS + i * 32)
+            words[at >> 2] = 0
+            put_half(mut words, at + 74, 0)
+        }
+        play_voice(mut s.voices[i], words.view_of(), mut mix)
+        report_voice(mut s.voices[i], mut words, to + ANSWERS + i * 12)
+    }
+    // The game had the extra mixes of the last step to work on. Give it these.
+    for i in 0..2 {
+        if !s.shared[i] { continue }
+        for j in 0..SOUND_COUNT * 4 {
+            let at = EXTRAS + i * LANE * 4 + j * 4
+            let place = SOUND_COUNT * 4 * (i + 1) + j
+            let back = (words[(from + at) >> 2] ^ 0x80000000).to_i64() - 0x80000000
+            words[(to + at) >> 2] = (std.f32.trunc(mix[place]).to_i64() & 0xffffffff).to_u32()
+            mix[place] = back.to_f32()
+        }
+    }
+    for i in 0..SOUND_COUNT {
+        for side in 0..2 {
+            let sum = mix[side * SOUND_COUNT + i] + mix[(side + 2) * SOUND_COUNT + i]
+            for j in 0..2 { sum += (mix[((j + 1) * 4 + side) * SOUND_COUNT + i] + mix[((j + 1) * 4 + side + 2) * SOUND_COUNT + i]) * s.extra[j] }
+            let value = std.num.clamp(std.f32.trunc(sum * s.loud).to_i64(), -32768, 32767)
+            s.pcm.push(value.to_i16())
+            put_half(mut words, to + HEARD + side * 320 + i * 2, (value & 0xffff).to_u32())
+        }
+    }
+}
+
+/// Take over what a game changed. Each bit of the first word stands for a part.
+priv fn hear_wishes(mut v: Speaker, words: [u32], at: u64, predictors: u64) {
+    let changed = words[at >> 2]
+    if bit(changed, 29) { v = new_speaker() }
+    if bit(changed, 28) { v.sync = half_in(words, at + 162) }
+    if bit(changed, 2) { for i in 0..16 { v.factors[i] = signed_in(words, predictors + i * 2) } }
+    if bit(changed, 17) { v.curve = byte_in(words, at + 56) & 3 }
+    if bit(changed, 18) { v.rate = std.num.clamp(float_in(words, at + 52), 0.0, 64.0) }
+    if bit(changed, 22) { v.filters = half_in(words, at + 58) & 3 }
+    if bit(changed, 23) { for i in 0..2 { v.simple[i] = signed_in(words, at + 60 + i * 2).to_f32() / 32768.0 } }
+    if bit(changed, 24) { for i in 0..5 { v.double[i] = signed_in(words, at + 64 + i * 2).to_f32() / 16384.0 } }
+    for i in 0..12 { if bit(changed, 25 + i.to_u32() / 4) { v.loud[i] = float_in(words, at + 4 + i * 4) } }
+    if bit(changed, 30) {
+        // A first piece, with its description next to the voice's own.
+        v.format = half_in(words, at + 180)
+        let more = half_in(words, at + 188)
+        v.queue.clear()
+        begin_piece(mut v, Piece { at: swapped_in(words, at + 172), count: swapped_in(words, at + 176), looping: bit(more, 1), known: bit(more, 0),
+            scale: half_in(words, at + 182), last: [signed_in(words, at + 184), signed_in(words, at + 186)], id: half_in(words, at + 190) })
+        skip_to(mut v, words, swapped_in(words, at + 164))
+        v.part = 1.0
+        v.recent = [[0.0; 4]; 2]
+        v.kept = [[0.0; 5]; 2]
+        v.on = v.piece.count > 0
+        v.news = false
+        v.ended = 0
+    }
+    if bit(changed, 19) {
+        let which = half_in(words, at + 74)
+        for i in 0..4 {
+            if !bit(which, i.to_u32()) { continue }
+            let from = at + 76 + i * 20
+            add_piece(mut v, Piece { at: swapped_in(words, from), count: swapped_in(words, from + 4), looping: byte_in(words, from + 15) != 0,
+                known: byte_in(words, from + 14) != 0, scale: half_in(words, from + 8), last: [signed_in(words, from + 10), signed_in(words, from + 12)],
+                id: half_in(words, from + 16) })
+        }
+    }
+    if bit(changed, 16) { v.paused = (half_in(words, at + 160) & 255) == 0 }
+}
+
+/// Pieces play in the order of their numbers, wherever they are in the list.
+priv fn add_piece(mut v: Speaker, piece: Piece) {
+    if piece.count == 0 { return }
+    v.queue.push(piece)
+    let at = v.queue.len() - 1
+    while at > 0 && is_ahead(v.queue[at - 1].id, piece.id) {
+        v.queue[at] = v.queue[at - 1]
+        v.queue[at - 1] = piece
+        at -= 1
+    }
+}
+
+priv fn begin_piece(mut v: Speaker, piece: Piece) {
+    v.piece = piece
+    v.position = 0
+    if piece.known {
+        v.scale = piece.scale
+        v.last = piece.last
+    }
+}
+
+/// Start in the middle of a piece. Compressed samples build on those before.
+priv fn skip_to(mut v: Speaker, words: [u32], position: u32) {
+    if position == 0 || position >= v.piece.count { return }
+    if ((v.format >> 2) & 3) < 2 {
+        v.position = position
+        return
+    }
+    while v.position < position { let _ = next_sample(mut v, words, 0) }
+}
+
+/// The next sample of a side, between -32768 and 32767. The last side moves on.
+@overflow(wrap)
+priv fn next_sample(mut v: Speaker, words: [u32], side: u64) -> i64 {
+    let sides: u64 = if (v.format & 3) == 2 { 2 } else { 1 }
+    let kind = (v.format >> 2) & 3
+    let index = v.position.to_u64()
+    let place = picture_place(v.piece.at & 0xfffffffc) * 4 + (v.piece.at & 3).to_u64()
+    let out: i64 = 0
+    if kind == 0 {
+        out = ((heard_byte(words, place, index * sides + side) ^ 128).to_i64() - 128) * 256
+    } else if kind == 1 {
+        let at = (index * sides + side) * 2
+        out = ((heard_byte(words, place, at) | (heard_byte(words, place, at + 1) << 8)) ^ 0x8000).to_i64() - 0x8000
+    } else {
+        // Eight bytes hold how to go on and 14 differences of four bits.
+        let start = (index / 14) * 8
+        let turn = index % 14
+        if turn == 0 { v.scale = heard_byte(words, place, start) }
+        let pair = heard_byte(words, place, start + 1 + turn / 2)
+        let four = if turn % 2 == 0 { pair >> 4 } else { pair & 15 }
+        let step = ((four ^ 8).to_i64() - 8) << (v.scale & 15).to_i64()
+        let factor = ((v.scale >> 4) & 7).to_u64() * 2
+        out = std.num.clamp((step * 2048 + 1024 + v.factors[factor] * v.last[0] + v.factors[factor + 1] * v.last[1]) >> 11, -32768, 32767)
+        v.last[1] = v.last[0]
+        v.last[0] = out
+    }
+    if side + 1 == sides || kind > 1 { v.position += 1 }
+    out
+}
+
+/// A byte of a piece. Pieces outside of memory are silent.
+@inline
+@overflow(wrap)
+priv fn heard_byte(words: [u32], place: u64, at: u64) -> u32 {
+    let from = place + at
+    if place < 4096 || (from >> 2) >= words.len() { 0 } else { byte_in(words, from) }
+}
+
+/// Decode one more sample of each side. False when everything has been played.
+priv fn move_on(mut v: Speaker, words: [u32]) -> bool {
+    if v.position >= v.piece.count {
+        if v.piece.looping {
+            let same = v.piece
+            begin_piece(mut v, same)
+        } else if v.queue.is_empty() {
+            v.ended = v.piece.id
+            v.piece = no_piece()
+            v.position = 0
+            v.news = true
+            return false
+        } else {
+            let next = v.queue.remove(0) ?? no_piece()
+            begin_piece(mut v, next)
+            v.news = true
+        }
+    }
+    for side in 0..2 { for i in 0..3 { v.recent[side][i] = v.recent[side][i + 1] } }
+    v.recent[0][3] = next_sample(mut v, words, 0).to_f32()
+    v.recent[1][3] = if (v.format & 15) == 2 || (v.format & 15) == 6 { next_sample(mut v, words, 1).to_f32() } else { v.recent[0][3] }
+    true
+}
+
+/// Between the second and the third of four samples.
+@inline
+priv fn smoothed(four: [f32; 4], part: f32, curve: u32) -> f32 {
+    if curve == 2 { return four[1] }
+    if curve == 1 { return four[1] + (four[2] - four[1]) * part }
+    let one = (four[2] - four[0]) * 0.5
+    let two = four[0] - four[1] * 2.5 + four[2] * 2.0 - four[3] * 0.5
+    let three = (four[3] - four[0]) * 0.5 + (four[1] - four[2]) * 1.5
+    four[1] + part * (one + part * (two + part * three))
+}
+
+/// Add the next moments of a voice to the lanes of the mixes.
+priv fn play_voice(mut v: Speaker, words: [u32], mut mix: [f32]) {
+    if !v.on || v.paused { return }
+    // Most lanes are silent.
+    let used: [u64; 12] = [0; 12]
+    let count: u64 = 0
+    for lane in 0..12 {
+        if v.loud[lane] != 0.0 {
+            used[count] = lane
+            count += 1
+        }
+    }
+    for i in 0..SOUND_COUNT {
+        while v.part >= 1.0 {
+            if !move_on(mut v, words) {
+                v.on = false
+                return
+            }
+            v.part -= 1.0
+        }
+        let one = filtered(mut v, 0, smoothed(v.recent[0], v.part, v.curve))
+        let two = filtered(mut v, 1, smoothed(v.recent[1], v.part, v.curve))
+        for j in 0..count {
+            let lane = used[j]
+            mix[lane * SOUND_COUNT + i] += (if lane % 2 == 0 { one } else { two }) * v.loud[lane]
+        }
+        v.part += v.rate
+    }
+}
+
+@inline
+priv fn filtered(mut v: Speaker, side: u64, value: f32) -> f32 {
+    let out = value
+    if (v.filters & 1) != 0 {
+        out = std.num.clamp(out * v.simple[0] + v.kept[side][0] * v.simple[1], -32768.0, 32767.0)
+        v.kept[side][0] = out
+    }
+    if (v.filters & 2) != 0 {
+        let k = v.kept[side]
+        let sum = std.num.clamp(out * v.double[4] + k[1] * v.double[3] + k[2] * v.double[2] + k[3] * v.double[1] + k[4] * v.double[0], -32768.0, 32767.0)
+        v.kept[side] = [k[0], out, k[1], sum, k[3]]
+        out = sum
+    }
+    out
+}
+
+/// Say what a voice is doing.
+priv fn report_voice(mut v: Speaker, mut words: Vec<u32>, at: u64) {
+    put_half(mut words, at, (if v.on && !v.paused { 1 } else { 0 }) | (if v.news { 256 } else { 0 }))
+    put_half(mut words, at + 2, v.sync)
+    put_half(mut words, at + 4, v.position >> 16)
+    put_half(mut words, at + 6, v.position)
+    put_half(mut words, at + 8, v.piece.id)
+    put_half(mut words, at + 10, v.ended)
+    v.news = false
+}
+
+// Tests use a small memory: samples from its second page on, and two halves.
+priv const TEST_HALVES: [u64; 2] = [0x10000, 0x20000]
+priv const TEST_WISH: u64 = 0x10000 + WISHES
+
+/// Memory where voice 0 is asked for a piece of 16-bit samples, played as they are.
+priv fn sound_memory(samples: Vec<i64>, looping: bool) -> Vec<u32> {
+    let words = Vec.filled(0x9000, 0u32)
+    for i in 0..samples.len() { put_half(mut words, 4096 + i * 2, (samples[i] & 0xffff).to_u32()) }
+    put_half(mut words, TEST_HALVES[0], 4)
+    words[(0x10000 + MASTER) >> 2] = 0x10000
+    words[(0x10000 + MASTER + 4) >> 2] = 0x3f800000
+    words[TEST_WISH >> 2] = 0x5e6f0000
+    // Loud on the left, half as loud on the right.
+    words[(TEST_WISH + 4) >> 2] = 0x3f800000
+    words[(TEST_WISH + 8) >> 2] = 0x3f000000
+    words[(TEST_WISH + 52) >> 2] = 0x3f800000
+    put_half(mut words, TEST_WISH + 56, 2)
+    put_half(mut words, TEST_WISH + 160, 1)
+    put_half(mut words, TEST_WISH + 162, 9)
+    put_half(mut words, TEST_WISH + 172, 0x2000)
+    put_half(mut words, TEST_WISH + 178, samples.len().to_u32())
+    put_half(mut words, TEST_WISH + 180, 5)
+    put_half(mut words, TEST_WISH + 188, if looping { 2 } else { 0 })
+    put_half(mut words, TEST_WISH + 190, 7)
+    words
+}
+
+test "a 3DS voice plays its samples in a loop and tells how far it is" {
+    let words = sound_memory([100, -200, 300], true)
+    let s = new_speech()
+    speak(mut s, mut words, TEST_HALVES)
+    assert s.pcm.len() == 320
+    // Two moments pass before a voice is heard, as four samples are looked at.
+    let first: u64 = 0
+    while first < 320 && s.pcm[first] == 0 { first += 1 }
+    assert first == 4
+    assert s.pcm[4] == 100 && s.pcm[5] == 50 && s.pcm[6] == -200 && s.pcm[7] == -100 && s.pcm[8] == 300 && s.pcm[10] == 100
+    // The answer is in the other half: playing, its number and the count of changes.
+    let at = TEST_HALVES[1] + ANSWERS
+    assert half_in(words.view_of(), at) == 1 && half_in(words.view_of(), at + 2) == 9 && half_in(words.view_of(), at + 8) == 7
+    assert signed_in(words.view_of(), TEST_HALVES[1] + HEARD + 4) == 100 && signed_in(words.view_of(), TEST_HALVES[1] + HEARD + 320 + 4) == 50
+    // The wishes are taken once.
+    assert words[TEST_WISH >> 2] == 0
+}
+
+test "3DS pieces follow each other by number, and the last one ends the voice" {
+    let words = sound_memory([1000, 1000, 1000, 1000, 2000, 2000, 3000, 3000], false)
+    put_half(mut words, TEST_WISH + 178, 4)
+    // Number 9 comes first in the list, but plays after number 8.
+    put_half(mut words, TEST_WISH + 74, 3)
+    for i in 0..2 {
+        let from = TEST_WISH + 76 + i * 20
+        put_half(mut words, from, 0x2000)
+        put_half(mut words, from + 2, if i == 0 { 12 } else { 8 })
+        put_half(mut words, from + 6, 2)
+        put_half(mut words, from + 16, if i == 0 { 9 } else { 8 })
+    }
+    let s = new_speech()
+    speak(mut s, mut words, TEST_HALVES)
+    let left: Vec<i16> = []
+    // The two samples that the smoothing looks ahead to are not heard at the end.
+    for i in 2..10 { left.push(s.pcm[i * 2]) }
+    assert left == [1000, 1000, 1000, 1000, 2000, 2000, 0, 0]
+    let at = TEST_HALVES[1] + ANSWERS
+    assert half_in(words.view_of(), at) == 256
+    assert half_in(words.view_of(), at + 8) == 0
+    assert half_in(words.view_of(), at + 10) == 9
+    assert s.pcm[200] == 0 && !s.voices[0].on
+}
+
+test "compressed 3DS samples are unpacked with their predictors" {
+    // Scale 2^1 and the second pair of factors: 1.0 and -0.5 of the last two.
+    let words = Vec.filled(2048, 0u32)
+    words[1024] = 0x00f17211
+    let v = new_speaker()
+    v.format = 9
+    v.factors[2] = 2048
+    v.factors[3] = -1024
+    v.piece = Piece { at: 0x20000000, count: 14, looping: false, known: false, scale: 0, last: [0; 2], id: 1 }
+    let out: Vec<i64> = []
+    for _ in 0..6 { out.push(next_sample(mut v, words.view_of(), 0)) }
+    // Differences 7, 2, -1, 1, 0, 0, each doubled.
+    assert out == [14, 18, 9, 2, -2, -3]
+    assert v.position == 6
+}
+
+test "a 3DS game can change an extra mix before it is heard" {
+    let words = sound_memory([1000], true)
+    // Nothing directly, everything to the second extra mix, which the game takes.
+    words[(TEST_WISH + 4) >> 2] = 0
+    words[(TEST_WISH + 8) >> 2] = 0
+    words[(TEST_WISH + 36) >> 2] = 0x3f800000
+    words[(0x10000 + MASTER) >> 2] = 0x02010200
+    words[(0x10000 + MASTER + 12) >> 2] = 0x3f000000
+    put_half(mut words, 0x10000 + MASTER + 42, 1)
+    let s = new_speech()
+    speak(mut s, mut words, TEST_HALVES)
+    let lane = (TEST_HALVES[1] + EXTRAS + LANE * 4) >> 2
+    assert s.pcm[100] == 0 && words[lane + 50] == 1000 && words[lane + SOUND_COUNT + 50] == 0
+    // The game turns it over and says that this half is next.
+    words[lane + 50] = 0xfffffc18
+    put_half(mut words, TEST_HALVES[1], 5)
+    speak(mut s, mut words, TEST_HALVES)
+    assert s.pcm[320 + 100] == -500 && s.pcm[320 + 101] == 0 && s.pcm[320 + 102] == 500
+}
+
+test "3DS sound counters start again after their last number" {
+    assert is_ahead(5, 4) && !is_ahead(4, 5) && !is_ahead(4, 4)
+    assert is_ahead(2, 0xffff) && !is_ahead(0xffff, 2)
+}
