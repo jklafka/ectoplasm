@@ -9,8 +9,8 @@ enum { keyTab = 133, padA = 192, padB, padX, padY, padL, padR, padStart = 202, p
 enum { statusPair = 1 << 12, statusStopPairing = 1 << 13, statusYes = 1 << 14, statusNo = 1 << 15, statusForget = 1 << 16 };
 
 // Between the main thread and the one that runs the emulator. In host.m.
-void host_start(NSString *path);     // Begin playing. An empty path is the built-in game.
-void host_play(NSString *path);      // Change to another game.
+void host_start(NSString *path, BOOL resume);     // Begin playing. An empty path is the built-in game.
+void host_play(NSString *path, BOOL resume);      // Change to another game.
 void host_hold(const uint64_t *bits); // The 256 inputs the touch controls hold now.
 void host_tap(unsigned code);        // Press an input for one frame.
 void host_pause(BOOL paused);
@@ -42,6 +42,6 @@ void host_screen(id<HostScreen> screen);
 + (NSString *)folder;
 // Copy a file in unless it is there already. Nil and a reason when it cannot be used.
 + (NSString *)import:(NSURL *)file problem:(NSString **)problem;
-@property (copy) void (^choose)(NSString *path);
-@property (copy) void (^tell)(NSString *problem);
+@property BOOL initial;
+@property (copy) void (^choose)(NSString *path, BOOL resume);
 @end

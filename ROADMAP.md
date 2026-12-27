@@ -337,9 +337,10 @@ open dialog, and the mGBA comparison on Linux.
 
 ## Games folder and continuing
 
-Opened cartridges are copied to the player's own folder with their saves, and
-the next start continues the last game. Synthetic tests cover copying, equal
-names and what is remembered. On a Mac, Fire Emblem opened as Finder does came
+Opened cartridges are copied to the player's own folder with their saves.
+The library groups games by system, lists recent automatic saves and offers
+to continue or power on. Controller layouts are saved separately per system.
+Synthetic tests cover copying, equal names and button swaps. On a Mac, Fire Emblem opened as Finder does came
 back on the menu it was closed on, and the original files did not change. CI
 closes and continues the built-in game on Linux.
 

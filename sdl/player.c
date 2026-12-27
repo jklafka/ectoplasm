@@ -345,6 +345,8 @@ static void changeShape(void) {
     saveSettings();
 }
 
+static void browse(bool settings);
+
 // Commands that a menu bar would hold. True when the game should not see the key.
 static bool shortcut(const SDL_KeyboardEvent *key) {
     if (!(key->mod & COMMAND)) return false;
@@ -352,6 +354,8 @@ static bool shortcut(const SDL_KeyboardEvent *key) {
     return true; // The menu bar has them.
 #endif
     switch (SDL_GetKeyFromScancode(key->scancode, SDL_KMOD_NONE, false)) {
+        case SDLK_COMMA: browse(true); return true;
+        case SDLK_G: browse(false); return true;
         case SDLK_O: openDialog(); return true;
         case SDLK_F: SDL_SetWindowFullscreen(window, !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN)); return true;
         case SDLK_T: changeShape(); return true;
@@ -485,6 +489,8 @@ static void handle(const SDL_Event *event) {
     }
 }
 
+#include "library.h"
+
 static void readPad(int index) {
     static const SDL_GamepadButton order[] = {
         SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH,
@@ -508,7 +514,7 @@ static void readPad(int index) {
         state[15] |= x > edge;
     }
     for (unsigned i = 0; i < SDL_arraysize(order); ++i)
-        if (state[i]) set(current, pad + index * 16 + i);
+        if (state[i]) set(current, pad + index * 16 + layout.input[i]);
 }
 
 static void readInput(void) {
@@ -555,6 +561,8 @@ uint64_t gba_window_poll(void) {
 #ifdef __APPLE__
     int command = menu_take();
     switch (command) {
+        case menuLibrary: browse(false); break;
+        case menuSettings: browse(true); break;
         case menuOpen: openDialog(); break;
         case menuShape: changeShape(); break;
         case menuPair: answers |= 1 << 12; break;
@@ -574,7 +582,7 @@ uint64_t gba_window_poll(void) {
     answers |= devices_take();
 #endif
     if (closing) return 1;
-    if (SDL_GetAtomicPointer(&chosen)) return 4;
+    if (SDL_GetAtomicPointer(&chosen) && confirmGame()) return 4;
     uint64_t also = answers | (fresh ? 16 : 0);
     fresh = false;
     answers = 0;
@@ -645,13 +653,16 @@ void gba_window_tell(const uint8_t *text, size_t length) {
 
 // The menu lists the save states next to this cartridge.
 void gba_window_game(const uint8_t *path, size_t length) {
-#ifdef __APPLE__
     char *text = SDL_strndup((const char *)path, length);
+    activeSystem = text ? cartridgeSystem(text) : -1;
+    if (activeSystem < 0) activeSystem = twoScreens ? Nintendo3DS : Advance;
+    layout = loadLayout(activeSystem);
+    fresh = !startOver;
+    startOver = false;
+#ifdef __APPLE__
     if (text) menu_game(text);
-    SDL_free(text);
-#else
-    (void)path, (void)length;
 #endif
+    SDL_free(text);
 }
 
 // Leave part of the frame for drawing and events.
@@ -741,6 +752,7 @@ uint64_t gba_window_open(uint64_t width, uint64_t height, uint64_t clocks, uint6
           stderr);
     return 0;
 }
+uint64_t gba_window_library(void) { gba_window_open(0, 0, 0, 0, 0); return 2; }
 uint64_t gba_window_poll(void) { return 1; }
 uint64_t gba_window_pointer(void) { return 0; }
 uint64_t gba_window_two_screens(void) { return 0; }

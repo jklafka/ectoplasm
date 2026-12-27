@@ -52,7 +52,8 @@ blood build ectoplasm.main -o target/ectoplasm
 ./target/ectoplasm --play
 ```
 
-Press **J** or **Return** to serve. Move the paddle with **A** and **D**.
+The app and `--play` open the library. Choose **Built-in paddle game** and
+press **J** or **Return** to serve. Move the paddle with **A** and **D**.
 Keep the ball in play by catching it on the paddle. After a miss the ball
 returns to the paddle. Press J to serve again. The game uses only these
 controls. The emulator maps the full keypad for other cartridges.
@@ -132,11 +133,10 @@ renew it. Your games and saves stay unless you delete the app.
 **Games** lists your cartridges and imports more. They are in the Ectoplasm folder
 in the Files app, next to their saves, so back up that folder. **Menu** has save
 states, fast forward, sound and reset. Hold ◀◀ to rewind and ▶▶ to fast forward.
-Gamepads work with the default controls. The controls file, a hardware keyboard
+Choose the gear in **Games** to change gamepad controls. The controls file, a hardware keyboard
 and the light gun are not supported on the phone.
 
-The app saves when you leave it, and a game goes on from there when you open it
-again. If the game has written a newer battery save since then, it starts from
+The app saves when you leave it. Choose **Continue** when you select the game again. If the game has written a newer battery save since then, it starts from
 that save instead. The phone's silent switch also silences games.
 
 ## Your games
@@ -149,11 +149,17 @@ the copy. **Games > Show Games in Finder** opens the folder. Back it up to keep 
 progress, and delete a game there to take it off the list. A cartridge given on
 the command line plays from where it is and is not copied.
 
-Closing the window saves the exact moment. The next start opens the same game and
-goes on from there, and so does choosing a game again from the menu. Press R to
-start the game over from its battery save. If that save is newer than the moment,
-the game starts from the save. After a crash the player opens the built-in game
-instead of the one that crashed.
+Choose a system to see its games, or **Recently Played** for games with automatic
+states, newest first. Game Boy and Game Boy Color share a list. Use the arrows
+and Return, click a row, or use the D-pad and the bottom face button. Escape
+or the right face button goes back. **O** opens a file. During play, return to
+the library with **Games > Library** on Mac or **Ctrl-G** on Linux.
+
+Closing the window or switching games saves the exact moment. When you pick
+a game with an automatic state, **Continue** restores that moment. **Power On**
+starts from the cartridge's battery save. A newer battery save always takes
+precedence. The built-in game has no automatic state. An explicit
+`--play ROM` goes straight to that game and tries to continue it.
 
 ## Paired devices
 
@@ -186,6 +192,13 @@ Some guest networks keep devices apart. On Linux this needs `avahi-daemon` and
 `libavahi-compat-libdnssd1`, and a firewall must let the player in.
 
 ## Controls
+
+Open **Settings** in the library (the gear on iPhone), or press **Command-,**
+on Mac or **Ctrl-,** on Linux during play. Choose a system, then a physical
+gamepad button and the input it should send. The two assignments swap so
+every input stays available. **Restore defaults** resets just that system.
+Both players share its layout. Touch controls and keyboard keys stay the same.
+On desktop the layout is applied before the bindings in `controls.conf`.
 
 Put your own choices in `~/Library/Application Support/Ectoplasm/controls.conf`
 on macOS or `~/.config/ectoplasm/controls.conf` on Linux,
@@ -339,6 +352,7 @@ The window shows both screens. Click or drag on the lower one to touch it.
 Save inside the game, as on the console. The player keeps everything a game
 has saved in one file next to the cartridge, such as `game.3ds.blood.sav`.
 Save states, rewind and sharing with other devices do not work for these games yet.
+In the library they always start from power-on, and **Recently Played** goes by their last save.
 The bar at the bottom stays away, because games have touch buttons there.
 
 ### Speed of 3DS games

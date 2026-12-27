@@ -5,6 +5,10 @@
 set -eu
 out=$1
 mkdir -p "$out"
+clang native/controller_test.c -o target/controller-test
+target/controller-test
+clang native/valley_test.c -lSDL3 -lm -o target/valley-test
+target/valley-test
 # A new, empty home, so that no real games or settings are used.
 HOME=$(mktemp -d)
 export HOME
@@ -28,6 +32,12 @@ xdotool windowfocus --sync "$window"
 sleep 1
 shot() { import -window root "$out/$1.png"; }
 same() { [ "$(compare -metric AE "$out/$1.png" "$out/$2.png" null: 2>&1 | cut -d' ' -f1)" = 0 ]; }
+shot library
+xdotool key Return # Built-in paddle game
+sleep 2
+window=$(xdotool search --onlyvisible --class ectoplasm | head -1)
+xdotool windowfocus --sync "$window"
+sleep 2
 shot before
 sleep 1
 shot still
@@ -58,7 +68,7 @@ xdotool key Escape
 sleep 2
 kill -0 $game 2>/dev/null && fail "Escape did not quit"
 wait $game || fail "the player ended with an error"
-# The next start goes on with the last game where it was closed.
+# Pick the cartridge by system, then continue it from Recently Played.
 games="$HOME/.local/share/ectoplasm/games"
 mkdir -p "$games"
 ./target/ectoplasm --paddle-rom > "$games/paddle.gba"
@@ -67,22 +77,24 @@ again() {
     game=$!
     window=$(xdotool search --sync --onlyvisible --class ectoplasm | head -1)
     xdotool windowfocus --sync "$window"
+    xdotool key --delay 150 "$@"
+    sleep 1
+    window=$(xdotool search --onlyvisible --class ectoplasm | head -1)
+    xdotool windowfocus --sync "$window"
 }
 leave() {
     xdotool key Escape
     wait $game || fail "the player ended with an error"
 }
-printf paddle.gba > "$games/.last"
-again
+again Down Down Return Return
 sleep 2
 xdotool keydown d
 sleep 1
 xdotool keyup d
 shot left
 leave
-[ "$(cat "$games/.last")" = paddle.gba ] || fail "the last game was not noted"
-again
-sleep 1
+[ -s "$games/paddle.gba.blood.state0" ] || fail "missing automatic save"
+again Return Return Return
 name=$(xdotool getwindowname "$window")
 echo "window: $name"
 case "$name" in *"Continued where you left off"*) ;; *) fail "the game did not continue" ;; esac
@@ -103,7 +115,7 @@ twin=
 trap 'kill $game $twin $screen 2>/dev/null || true' EXIT
 start() { # Start a player with this home and set $process and $window.
     before=$(xdotool search --onlyvisible --class ectoplasm 2>/dev/null || true)
-    HOME=$1 ./target/ectoplasm --play >>"$out/player.txt" 2>&1 &
+    HOME=$1 ./target/ectoplasm --play "$2" >>"$out/player.txt" 2>&1 &
     process=$!
     window=
     for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -115,10 +127,10 @@ start() { # Start a player with this home and set $process and $window.
     done
     fail "no window appeared"
 }
-start "$first"
+start "$first" "$games/paddle.gba"
 game=$process
 one=$window
-start "$second"
+start "$second" ""
 twin=$process
 two=$window
 sleep 1

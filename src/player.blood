@@ -12,6 +12,7 @@ priv extern service Window {
     fn copy_file(from: [u8], to: [u8]) -> u64 = "gba_window_copy"
     fn chosen(mut path: [u8]) -> u64 = "gba_window_chosen"
     fn tell(text: [u8]) = "gba_window_tell"
+    fn library() -> u64 = "gba_window_library"
     fn games(folder: [u8]) = "gba_window_games"
     fn state(bits: u64) = "gba_window_state"
     fn game(path: [u8]) = "gba_window_game"
@@ -243,8 +244,9 @@ priv fn cart_problem(cart: Vec<u8>) -> str {
 
 /// Play cartridges until the window closes. An empty path is the built-in game.
 /// Cartridges chosen on the way are copied to the folder `games`, if it has a name.
-priv fn play_all(first: str, games: str, config: str, history: u64) -> u8 needs { std.tasks.Tasks, Window, Nearby, std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
-    let path = first.clone()
+priv fn play_all(first: Option<str>, games: str, config: str, history: u64) -> u8 needs { std.tasks.Tasks, Window, Nearby, std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+    let picking = first is .None
+    let path = first.clone() ?? ""
     let cart = if path.is_empty() { paddle() } else { read_cart(path)? }
     let problem = path_problem(path, cart)
     if !problem.is_empty() {
@@ -255,7 +257,12 @@ priv fn play_all(first: str, games: str, config: str, history: u64) -> u8 needs 
     load_peers(mut sync)
     defer close_sync(mut sync)
     while true {
-        let code = if is_ctr(cart.view_of()) {
+        // The initial picker and later imports share validation and copying.
+        let code = if picking {
+            let choice = Window.library()
+            if choice != 1 { return if choice == 0 { 0 } else { 1 } }
+            OPEN_ANOTHER
+        } else if is_ctr(cart.view_of()) {
             // Phones have no controls for two screens yet, so they measure.
             if Window.two_screens() == 0 { play_speed(path) } else { play_ctr(path, config) }
         } else if is_nes(cart) {
@@ -267,13 +274,11 @@ priv fn play_all(first: str, games: str, config: str, history: u64) -> u8 needs 
         } else {
             player<Machine>(cart, path, config, history, mut sync)?
         }
-        if (code == 0 || code == OPEN_ANOTHER) && !remember_game(games, path) {
-            std.sys.Stdio.eprintln("Could not note the last game in $games.")
-        }
         if code != OPEN_ANOTHER && code != OPEN_NEXT { return code }
         let next = if code == OPEN_NEXT { sync.next.clone() } else { chosen_path() }
         if code == OPEN_NEXT { Nearby.switched(std.bytes.of_str(next).view_of()) }
         if next.is_empty() {
+            picking = false
             path = ""
             cart = paddle()
             continue
@@ -284,6 +289,7 @@ priv fn play_all(first: str, games: str, config: str, history: u64) -> u8 needs 
             // Then the last game goes on, or the one chosen in the meantime.
             let _ = play_speed(next)
         } else if reason.is_empty() {
+            picking = false
             path = if is_ctr(data.view_of()) { own_ctr_copy(games, next) } else { own_copy(games, next, data) }
             cart = data
         } else {
