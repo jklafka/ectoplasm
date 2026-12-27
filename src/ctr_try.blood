@@ -40,9 +40,11 @@ priv fn wave_file(pcm: Vec<i16>) -> Vec<u8> {
 }
 
 /// Run a Nintendo 3DS cartridge with its saves: --ctr ROM FRAMES:KEYS... [save]
-/// [log] [sound] [skip]. Writes what the two screens show at the end, one above the
+/// [log] [sound] [skip] [state]. Writes what the two screens show at the end, one above the
 /// other, or with `sound` everything that was heard as a WAV file. The save file
 /// changes only if `save` asks for it. With `skip` every second picture is left out.
+/// With `state` every step goes on from a save state of the one before, which must
+/// not change the mark of the machine printed at the end.
 priv fn try_ctr(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
     let why = ""
     let .Some(c) = start_ctr(args[1], mut why) else {
@@ -53,17 +55,19 @@ priv fn try_ctr(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Stdio, st
     let saves = false
     let heard = false
     let skips = false
-    while args[last - 1] == "skip" || args[last - 1] == "log" || args[last - 1] == "save" || args[last - 1] == "sound" {
-        if args[last - 1] == "log" { c.logging = true } else if args[last - 1] == "skip" { skips = true } else if args[last - 1] == "save" { saves = true } else { heard = true }
+    let states = false
+    while args[last - 1] == "state" || args[last - 1] == "skip" || args[last - 1] == "log" || args[last - 1] == "save" || args[last - 1] == "sound" {
+        if args[last - 1] == "log" { c.logging = true } else if args[last - 1] == "state" { states = true } else if args[last - 1] == "skip" { skips = true } else if args[last - 1] == "save" { saves = true } else { heard = true }
         last -= 1
     }
     c.gpu.skips.wanted = skips
+    let mark = ctr_mark(c.program)
     let seen: Vec<u8> = []
     for i in 2..last {
         let pair = args[i].split(":")
         let frames = c.frames + (std.num.parse_u64(pair[0]) ?? 0)
         if frames == c.frames || pair.len() > 2 || !ctr_keys(if pair.len() == 2 { pair[1] } else { "-" }, mut c.system.keys, mut c.system.stick, mut c.system.touch) {
-            std.sys.Stdio.eprintln("usage: ectoplasm --ctr ROM FRAMES:KEYS... [save] [log] [sound] [skip] > frame.ppm")
+            std.sys.Stdio.eprintln("usage: ectoplasm --ctr ROM FRAMES:KEYS... [save] [log] [sound] [skip] [state] > frame.ppm")
             return 2
         }
         while c.frames < frames {
@@ -74,9 +78,19 @@ priv fn try_ctr(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Stdio, st
             if !heard { c.system.speech.pcm.clear() }
             if !going { break }
         }
+        if states {
+            let file = save_ctr_state(mut c, mark)
+            let problem = load_ctr_state(mut c, mark, move file)
+            if !problem.is_empty() {
+                std.sys.Stdio.eprintln("The state is $problem")
+                return 1
+            }
+        }
     }
     if saves && !keep_saves(mut c, true) { std.sys.Stdio.eprintln("Could not write the save file.") }
     std.sys.Stdio.eprintln("${c.frames} frames, ${c.gpu.lists} lists, ${c.gpu.triangles} triangles, ${c.gpu.dots} dots, ${c.gpu.strange} unknown shader steps")
+    let machine = save_ctr_state(mut c, mark)
+    std.sys.Stdio.eprintln("machine ${hex(get_word(machine, machine.len() - 8))}, ${machine.len()} bytes")
     if !c.stopped.is_empty() {
         std.sys.Stdio.eprintln(c.stopped)
         for i in 0..c.threads.len() {

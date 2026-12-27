@@ -167,8 +167,8 @@ priv fn play_ctr(path: str, config: str) -> u8 needs { std.tasks.Tasks, Window, 
     if Window.open(CTR_WIDTH, CTR_HEIGHT, CTR_FRAME, CTR_CLOCK, TWO_SCREENS) == 0 { return 1 }
     defer Window.close()
     defer Window.stop_audio()
-    // Save states are not made yet, so the menu gets no game to list them for.
-    Window.game([])
+    let slots = ctr_slots(c)
+    Window.game(std.bytes.of_str(path).view_of())
     let gamepad = ""
     let map = load_controls(config, gamepad) catch { BadControls { .. } => return 2 }
     let previous: u64 = 0
@@ -183,6 +183,7 @@ priv fn play_ctr(path: str, config: str) -> u8 needs { std.tasks.Tasks, Window, 
     let effort = Effort { behind: 0, usual: 0 }
     let notice = ""
     let notice_left: u64 = 0
+    let fresh_sound = false
     let shown = ""
     let out: Vec<u8> = []
     let code: u8 = 0
@@ -192,6 +193,13 @@ priv fn play_ctr(path: str, config: str) -> u8 needs { std.tasks.Tasks, Window, 
         if !keep_saves(mut c, (status & 13) != 0) {
             notice = "Could not write the save file"
             notice_left = 300
+        }
+        if (status & 8) != 0 && (status & 5) == 0 && !auto_save_ctr(mut c, slots) {
+            std.sys.Stdio.eprintln("Could not write the automatic save state.")
+        }
+        if (status & 16) != 0 {
+            continue_ctr(mut c, mut slots)
+            fresh_sound = true
         }
         if (status & 5) != 0 {
             if (status & 4) != 0 { code = OPEN_ANOTHER }
@@ -215,9 +223,22 @@ priv fn play_ctr(path: str, config: str) -> u8 needs { std.tasks.Tasks, Window, 
         if (edge & PAUSE) != 0 { paused = !paused }
         if (edge & FAST_LOCK) != 0 { locked = !locked }
         if (edge & MUTE) != 0 { muted = !muted }
-        if (edge & (SAVE_STATE | LOAD_STATE | UNDO_LOAD | PREVIOUS_SLOT | NEXT_SLOT)) != 0 || (status & (3 << 18)) != 0 {
-            notice = "No save states for 3DS games yet. Save in the game."
+        if c.system.changed { slots.played = true }
+        let wanted = edge & (SAVE_STATE | LOAD_STATE | UNDO_LOAD | PREVIOUS_SLOT | NEXT_SLOT)
+        if (status & (3 << 18)) != 0 && ((status >> 20) & 15) <= LAST_SLOT {
+            // A menu names the slot itself.
+            slots.slot = (status >> 20) & 15
+            wanted = if (status & (1 << 18)) != 0 { SAVE_STATE } else { LOAD_STATE }
+        }
+        if wanted != 0 {
+            // What the game is still writing counts as its save from now on.
+            let _ = keep_saves(mut c, true)
+            ctr_state_command(mut c, mut slots, wanted)
+            // Write a loaded save before the game can change it again.
+            if !keep_saves(mut c, true) { notify(mut slots, "Could not write the save file") }
+            notice = slots.notice.clone()
             notice_left = 240
+            fresh_sound = true
         }
         if (status & (1 << 12)) != 0 {
             notice = "3DS games cannot go to other devices yet"
@@ -231,6 +252,17 @@ priv fn play_ctr(path: str, config: str) -> u8 needs { std.tasks.Tasks, Window, 
             }
             c = again
             paused = false
+        }
+        if fresh_sound {
+            // That took a moment, and the sound from before no longer fits.
+            fresh_sound = false
+            if !slots.notice.is_empty() {
+                notice = std.mem.take(mut slots.notice)
+                notice_left = 240
+            }
+            stretch = new_stretch()
+            squeezed.clear()
+            start = std.sys.Clock.now()
         }
         if !away && (!paused || (edge & STEP) != 0) {
             press_ctr(mut c.system, keyboard, buttons, arrow_keys(map, Window.inputs(2)), Window.stick())
@@ -281,6 +313,8 @@ priv fn play_ctr(path: str, config: str) -> u8 needs { std.tasks.Tasks, Window, 
         // Showing it may wait for the display, which is no work.
         if fresh { Window.present(out.view_of()) }
     }
+    let _ = keep_saves(mut c, true)
+    if c.stopped.is_empty() && !auto_save_ctr(mut c, slots) { std.sys.Stdio.eprintln("Could not write the automatic save state.") }
     code
 }
 

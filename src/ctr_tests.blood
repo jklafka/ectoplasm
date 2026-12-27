@@ -338,3 +338,66 @@ test "the player says that 3DS cartridges cannot be played yet" {
     for i in 0..4 { cart[256 + i] = "NCSD".byte(i) }
     assert cart_problem(cart).contains("3DS")
 }
+
+test "a 3DS state goes on exactly, and a bad one leaves the game alone" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        // Count in memory and sleep a little each time.
+        let code: Vec<u32> = [0xe3a06602, 0xe5965000, 0xe2855001, 0xe5865000, 0xe3a00c27, 0xe3a01000, 0xef00000a, 0xeafffff8]
+        let c = ctr_program(code)
+        for _ in 0..3 { assert ctr_frame(mut c) }
+        c.system.files.push(SaveFile { path: "/a", data: [1, 2, 3] })
+        c.gpu.fixed[3] = -0.5
+        c.system.speech.voices[2].last[1] = -7
+        write32(mut c.cpu.memory, 0x200800, 0xdeadbeef)
+        let mark = ctr_mark(c.program)
+        let file = save_ctr_state(mut c, mark)
+        let count = read32(mut c.cpu.memory, 0x200000)
+        assert count > 3
+        for _ in 0..4 { assert ctr_frame(mut c) }
+        write32(mut c.cpu.memory, 0x200800, 0)
+        let later = save_ctr_state(mut c, mark)
+        let bad = file.clone()
+        bad[bad.len() / 2] = bad[bad.len() / 2] ^ 1
+        assert load_ctr_state(mut c, mark, move bad) == "damaged"
+        assert load_ctr_state(mut c, [0; 32], file.clone()) == "made with another ROM"
+        assert load_ctr_state(mut c, mark, []) == "not a save state"
+        assert save_ctr_state(mut c, mark) == later
+        assert load_ctr_state(mut c, mark, file.clone()) == ""
+        assert save_ctr_state(mut c, mark) == file && c.system.changed
+        assert read32(mut c.cpu.memory, 0x200000) == count && read32(mut c.cpu.memory, 0x200800) == 0xdeadbeef
+        assert c.system.files[0].data == [1, 2, 3] && c.gpu.fixed[3] == -0.5 && c.system.speech.voices[2].last[1] == -7
+        for _ in 0..4 { assert ctr_frame(mut c) }
+        write32(mut c.cpu.memory, 0x200800, 0)
+        assert save_ctr_state(mut c, mark) == later
+    }
+}
+
+test "3DS slots undo a load and back up a newer save" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let c = ctr_program([0xeafffffe])
+        c.path = "/game.3ds"
+        let s = ctr_slots(c)
+        assert ctr_frame(mut c)
+        ctr_state_command(mut c, mut s, SAVE_STATE)
+        assert s.notice == "Saved slot 1"
+        c.system.files.push(SaveFile { path: "/new", data: [9] })
+        c.system.changed = true
+        assert keep_saves(mut c, true)
+        ctr_state_command(mut c, mut s, LOAD_STATE)
+        assert s.notice == "Loaded slot 1" && c.system.files.is_empty()
+        assert std.sys.Fs.exists("/game.3ds.blood.sav.bak")?
+        ctr_state_command(mut c, mut s, UNDO_LOAD)
+        assert s.notice == "Undid load" && c.system.files.len() == 1
+        // The automatic state continues, unless the game saved after it.
+        assert keep_saves(mut c, true) && auto_save_ctr(mut c, s)
+        let frames = c.frames
+        assert ctr_frame(mut c)
+        continue_ctr(mut c, mut s)
+        assert c.frames == frames && s.notice == "Continued where you left off"
+        c.system.files[0].data = [10]
+        c.system.changed = true
+        assert keep_saves(mut c, true)
+        continue_ctr(mut c, mut s)
+        assert c.system.files[0].data == [10] && s.notice == "Started from the newer save in the game"
+    }
+}

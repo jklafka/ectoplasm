@@ -363,8 +363,8 @@ The window shows both screens. Click or drag on the lower one to touch it.
 
 Save inside the game, as on the console. The player keeps everything a game
 has saved in one file next to the cartridge, such as `game.3ds.blood.sav`.
-Save states, rewind and sharing with other devices do not work for these games yet.
-In the library they always start from power-on, and **Recently Played** goes by their last save.
+[Save states](#save-states) work as for other games, and one takes about 40 MB.
+Rewind and sharing with other devices do not work for these games yet.
 The bar at the bottom stays away, because games have touch buttons there.
 
 ### 3DS games on an iPhone
@@ -375,8 +375,10 @@ as on the console. Slide the round pad on the left to move. The small D-pad is
 next to it, or below it when the phone lies sideways. With a gamepad, the left stick
 is the circle pad.
 
-The game pauses while the app is out of sight. What you saved in the game is
-kept, but there are no save states yet, so save before you close the app. **Menu > Screens** has three layouts, which the app remembers:
+The game pauses while the app is out of sight. The app then writes the automatic
+state, so you can close it and go on later.
+
+**Menu > Screens** has three layouts, which the app remembers:
 
 - **Same Size** shows both screens alike.
 - **Large Top Screen** makes the lower one smaller. This helps most when the phone lies sideways.
@@ -434,7 +436,7 @@ has saved since then, the player first copies its newer save to
 A state works only with the same ROM and state format version. The player
 rejects anything else, or a damaged file, and leaves the game running. Use the
 game's own saves for progress you want to keep across Ectoplasm updates.
-Each state includes its picture.
+Each state includes its picture, except those of Nintendo 3DS games.
 
 ```sh
 ./target/ectoplasm --state-image 2048.gba.blood.state1 > target/state.ppm
@@ -482,7 +484,9 @@ For Nintendo 3DS cartridges there is `--ctr` instead, which writes both screens 
 picture. WASD moves the stick and in capitals the D-pad, and `@X,Y` touches
 the lower screen. It starts with the saves next to the cartridge, but writes
 them only with `save` at the end. `log` there lists what the game asks of the system,
-and `sound` writes everything that was heard as a WAV file instead of the picture.
+`sound` writes everything that was heard as a WAV file instead of the picture, and
+`skip` leaves out every second picture. With `state` each step goes on from a save state of the one before. The mark
+of the machine printed at the end must stay the same.
 
 ```sh
 ./target/ectoplasm --ctr game.3ds 400:- 5:t 100:- 4:-@160,120 60:- > screens.ppm
