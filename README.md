@@ -11,4 +11,4 @@ A Game Boy, Game Boy Advance, NES and Super Nintendo emulator written in [Blood]
 curl -fsSL https://raw.githubusercontent.com/jklafka/ectoplasm/main/install.sh | sh
 ```
 
-[Guide](docs/GUIDE.md) · [Roadmap](ROADMAP.md)
+[Guide](docs/GUIDE.md) · [Architecture](architecture.md) · [Roadmap](ROADMAP.md)
