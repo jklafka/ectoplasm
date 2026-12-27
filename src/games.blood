@@ -42,7 +42,7 @@ priv fn copy_game(folder: str, path: str, cart: Vec<u8>) -> str needs { std.sys.
     }
     // The cartridge goes last. Until then the copy does not count as made.
     copy_new("$path.blood.sav", "$own.blood.sav")?
-    for i in 0..10 { copy_new("$path.blood.state$i", "$own.blood.state$i")? }
+    for i in 0..LAST_SLOT + 1 { copy_new("$path.blood.state$i", "$own.blood.state$i")? }
     std.sys.Fs.write_atomic(own, cart.view_of())?
     own
 }

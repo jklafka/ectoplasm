@@ -25,4 +25,7 @@ BarPicture bar_picture(double width);
 
 double bar_volume(void);            // Zero to one, as the slider shows it.
 void bar_set_volume(double volume);
+bool bar_paused(void);              // What the player reported last.
+bool bar_muted(void);
+int bar_slot(void);                 // The save state slot in use.
 float bar_gain(void);               // The same as a factor for the sound.

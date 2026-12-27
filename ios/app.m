@@ -68,6 +68,26 @@ static NSString *const lastGame = @"LastGame";
     host_screen(self);
 }
 
+// The slots with the times they were saved, looked up each time the list opens.
+- (UIMenu *)slots:(NSString *)title symbol:(NSString *)symbol from:(int)first bit:(uint64_t)bit {
+    UIDeferredMenuElement *list = [UIDeferredMenuElement elementWithUncachedProvider:^(void (^show)(NSArray<UIMenuElement *> *)) {
+        NSMutableArray<UIMenuElement *> *items = [NSMutableArray array];
+        NSString *game = host_game();
+        for (int slot = first; slot <= 10; ++slot) {
+            NSString *path = [NSString stringWithFormat:@"%@.blood.state%d", game, slot];
+            NSDate *date = game.length ? [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil].fileModificationDate : nil;
+            UIAction *item = [UIAction actionWithTitle:slot ? [NSString stringWithFormat:@"Slot %d", slot] : @"Automatic"
+                image:nil identifier:nil handler:^(UIAction *_) { host_status(bit | (uint64_t)slot << 20); }];
+            item.subtitle = date ? [NSDateFormatter localizedStringFromDate:date dateStyle:NSDateFormatterMediumStyle
+                timeStyle:NSDateFormatterShortStyle] : @"Empty";
+            if (!date && first == 0) item.attributes = UIMenuElementAttributesDisabled;
+            [items addObject:item];
+        }
+        show(items);
+    }];
+    return [UIMenu menuWithTitle:title image:[UIImage systemImageNamed:symbol] identifier:nil options:0 children:@[list]];
+}
+
 // These press the keys that the default controls give each command.
 - (UIMenu *)commands {
     UIAction *(^press)(NSString *, NSString *, unsigned) = ^(NSString *title, NSString *symbol, unsigned key) {
@@ -85,8 +105,9 @@ static NSString *const lastGame = @"LastGame";
     reset.attributes = UIMenuElementAttributesDestructive;
     return [UIMenu menuWithTitle:@"" children:@[
         group(@[press(@"Save State", @"square.and.arrow.down", 't'), press(@"Load State", @"square.and.arrow.up", 'g'),
-                press(@"Undo Load", @"arrow.uturn.backward", 'b'),
-                press(@"Next Slot", @"chevron.right", ']'), press(@"Previous Slot", @"chevron.left", '[')]),
+                [self slots:@"Save To" symbol:@"tray.and.arrow.down" from:1 bit:1 << 18],
+                [self slots:@"Load From" symbol:@"tray.and.arrow.up" from:0 bit:1 << 19],
+                press(@"Undo Load", @"arrow.uturn.backward", 'b')]),
         group(@[press(@"Lock Fast Forward", @"forward", 'f'), press(@"Fast Forward Speed", @"speedometer", 'v')]),
         group(@[press(@"Sound On or Off", @"speaker.wave.2", 'm')]),
         group(@[tell(@"Pair with Other Device", @"link", statusPair), tell(@"Forget Paired Devices", @"xmark.circle", statusForget)]),

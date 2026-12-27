@@ -69,6 +69,7 @@ also use H for X and L for Y. These are the defaults. See [Controls](#controls) 
 
 Move the pointer over the window to bring up a see-through bar at the bottom.
 It pauses, saves and loads the current state slot, mutes, and sets the volume.
+On a Mac the **Control** and **States** menus have the same commands.
 It disappears two seconds after the pointer stops. The player remembers the volume.
 Once a light gun is in use, only the bottom edge of the window brings it up.
 
@@ -325,11 +326,15 @@ that draw 239 lines show the middle 224.
 | Previous / next slot | [ / ] |
 
 A state stores the whole machine, so it resumes exactly where you left off.
-Slots 1 to 9 are yours. Slot 0 is written when you quit, and the one before it
+On a Mac, **States > Save To** and **States > Load From** list every slot with the
+time it was saved. The iPhone's menu has the same lists. The slot you choose
+there is also the one that the keys use next.
+
+Slots 1 to 10 are yours. Slot 0 is written when you quit, and the one before it
 is kept with `.bak` added. A game goes
 on from it the next time you play it. States sit next to the ROM as
 `2048.gba.blood.state1` and so on. The built-in game has no file, so it has
-no states. The window title shows the slot and the result.
+no states. The window title shows the slot and the result for a moment.
 
 Loading a state also restores the battery save from that moment. If the game
 has saved since then, the player first copies its newer save to

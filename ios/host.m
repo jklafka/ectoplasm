@@ -227,6 +227,7 @@ uint64_t gba_window_chosen(uint8_t *out, size_t capacity) {
     }
 }
 
+void gba_window_game(const uint8_t *path, size_t length) {} // host_game() knows.
 void gba_window_games(const uint8_t *folder, size_t length) {} // library.m has them.
 
 void gba_window_pairing(const uint8_t *code, size_t length) {
@@ -288,8 +289,7 @@ void gba_window_tell(const uint8_t *bytes, size_t length) {
     }
 }
 
-// The title is a program name, a bar and either a notice or a list of keys.
-// Only the list has several entries, four spaces apart. A phone has no use for it.
+// The title is a program name and sometimes a bar and a notice.
 void gba_window_title(const uint8_t *bytes, size_t length) {
     @autoreleasepool {
         NSArray<NSString *> *parts = [text(bytes, length) componentsSeparatedByString:@"    "];

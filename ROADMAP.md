@@ -366,10 +366,50 @@ thread, and a continued game showed the frame it had stopped on.
 Not tried: a real iPhone, its speed, sound and battery use, importing from the
 Files app, a gamepad, and phone calls or other interruptions.
 
+## Save state menus
+
+Synthetic tests cover the ten slots. On a Mac a program chose the menu commands in
+the running player: saving to and loading from a slot, undo, pause, mute and
+volume. Not tried: choosing them by hand, and the lists on a real iPhone.
+
 ## Known input gaps
 
 Controls have synthetic tests for keyboard and gamepad mappings. No physical
 gamepad has been tested, alone or as a pair, including its reported name for a controller section.
+
+## Nintendo 3DS plan
+
+Not started. The target is the Mac, and *Ocarina of Time 3D* (USA, revision 1)
+is the first test game. *Majora's Mask 3D* comes later. Only decrypted
+cartridges are planned, so no keys or system files from a console are needed.
+
+The console differs from the others here in three ways. Games lean on its
+operating system for threads, memory, files and sound, so Ectoplasm has to
+provide those calls itself. It has a 3D graphics chip. Its processor runs at
+268 MHz, while a loop of simple instructions runs at very roughly 70 million a
+second in the GBA core on an Apple M4.
+
+A scan of Ocarina's program found 23 different system calls and about a dozen
+named services, chiefly graphics, input, files, sound and settings. More may
+turn up when it runs.
+
+1. **Start up.** Load the cartridge and its memory layout. Add the ARMv6 and
+   floating-point instructions with tests, then the system calls and services
+   that Ocarina's start needs.
+2. **First picture.** Run the graphics chip's commands and vertex programs, and
+   draw on the processor, slowly but correctly, up to the title screen.
+   Decide here whether to go on.
+3. **Playable on the Mac.** Draw with the graphics hardware, translate game code
+   to Mac code while it runs, and add both screens, touch by mouse, the circle
+   pad and saves. This step probably needs some C and Metal beside Blood.
+4. **Sound, then Majora's Mask 3D.**
+5. **iPhone.** Apps there normally cannot translate code while running, so full
+   speed is doubtful. Measure first, then decide.
+
+Until step 2 shows a picture, 3DS cartridges run only from a separate test
+command, and the player refuses them. The work follows public documentation such as
+[3dbrew](https://www.3dbrew.org/wiki/Main_Page). Existing emulators are under the GPL and this
+project under the MIT license, so their code is not copied.
 
 ## Next milestones
 
