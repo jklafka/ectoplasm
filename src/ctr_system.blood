@@ -9,6 +9,8 @@ priv const OWN_ARCHIVE: u32 = 3
 priv const SAVE_ARCHIVE: u32 = 4
 /// The sound processor takes and gives 160 samples at a time.
 priv const SOUND_STEP: u64 = 1310720
+/// What the accelerometer reports for the pull of the Earth, downwards.
+priv const MOTION_ONE: u32 = 0xfe00
 priv const SHARED_FONT: u32 = 0x18000000
 
 priv struct SaveFile {
@@ -58,6 +60,8 @@ priv struct System {
     priv stick: u32
     priv touch: u32
     priv updates: u32
+    /// The program asked for the accelerometer, 1, and the gyroscope, 2.
+    priv motion: u32
     priv later: Vec<Later>
     priv sound_on: bool
     priv sound_at: u64
@@ -70,7 +74,7 @@ priv struct System {
 priv fn new_system() -> System {
     System { notified: NEVER, resumed: NEVER, lock: NEVER, graphics: NEVER, ready: NEVER, sensors: [NEVER; 5], sound: NEVER, sound_ready: NEVER,
         graphics_page: 0, button_page: 0, woken: false, files: [], formatted: false, changed: false, changed_at: 0, format: [0; 4], archives: [],
-        shown: [Shown { at: 0, stride: 720, format: 1 }; 2], keys: 0, stick: 0, touch: 0, updates: 0, later: [], sound_on: false, sound_at: FOREVER, pipe: [], speech: new_speech(), sound_from: 0 }
+        shown: [Shown { at: 0, stride: 720, format: 1 }; 2], keys: 0, stick: 0, touch: 0, updates: 0, motion: 0, later: [], sound_on: false, sound_at: FOREVER, pipe: [], speech: new_speech(), sound_from: 0 }
 }
 
 /// What is there before the program starts.
@@ -252,6 +256,14 @@ priv fn serve_buttons(mut c: Ctr, command: u32) {
                 words.push(new_handle(mut c, at))
             }
             reply(mut c, command, OK, 0, words.view_of())
+        },
+        0x11 | 0x13 => {
+            c.system.motion = c.system.motion | (if command == 0x11 { 1 } else { 2 })
+            done(mut c, command, OK)
+        },
+        0x12 | 0x14 => {
+            c.system.motion = c.system.motion & (if command == 0x12 { 2 } else { 1 })
+            done(mut c, command, OK)
         },
         0x15 => reply(mut c, command, OK, 1, [0x41660000]),
         0x16 => reply(mut c, command, OK, 5, [0, 0, 0, 0, 0]),
@@ -632,7 +644,8 @@ priv fn update_buttons(mut c: Ctr) {
     let slot = (c.system.updates & 7).to_u64()
     let before = c.cpu.memory.words[base + 7]
     let keys = c.system.keys
-    c.system.updates = (c.system.updates + 1) & 7
+    let turn = c.system.updates
+    c.system.updates = (c.system.updates + 1) & 31
     for part in [0u64, 42] {
         if slot == 0 {
             c.cpu.memory.words[base + part + 2] = c.cpu.memory.words[base + part]
@@ -654,6 +667,26 @@ priv fn update_buttons(mut c: Ctr) {
         let to = c.system.sensors[i]
         signal(mut c, to)
     }
+    if (c.system.motion & 1) != 0 { sense(mut c, 2, base + 66, turn & 7, [0, MOTION_ONE, 0]) }
+    if (c.system.motion & 2) != 0 { sense(mut c, 3, base + 86, turn, [0; 3]) }
+}
+
+/// Another reading of a motion sensor. The console lies still on a table.
+priv fn sense(mut c: Ctr, which: u64, base: u64, slot: u32, value: [u32; 3]) {
+    if slot == 0 {
+        c.cpu.memory.words[base + 2] = c.cpu.memory.words[base]
+        c.cpu.memory.words[base + 3] = c.cpu.memory.words[base + 1]
+        c.cpu.memory.words[base] = (c.ticks & 0xffffffff).to_u32()
+        c.cpu.memory.words[base + 1] = (c.ticks >> 32).to_u32()
+    }
+    // Six bytes for each, after the newest one and its number.
+    for i in 0..3 {
+        put_half(mut c.cpu.memory.words, base * 4 + 24 + i * 2, value[i])
+        put_half(mut c.cpu.memory.words, base * 4 + 32 + slot.to_u64() * 6 + i * 2, value[i])
+    }
+    c.cpu.memory.words[base + 4] = slot
+    let to = c.system.sensors[which]
+    signal(mut c, to)
 }
 
 // Sound. The program that games load into the sound processor is not run. See

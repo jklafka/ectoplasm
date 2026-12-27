@@ -4,7 +4,7 @@ namespace ectoplasm
 // the other consoles, but no picture, and hold only the pages of memory that
 // are in use. A state is always loaded into a new console, so a bad one can
 // never harm the game that runs.
-priv const CTR_STATE: u64 = 0x300
+priv const CTR_STATE: u64 = 0x301
 priv const ALL_PAGES: u64 = 35329
 
 priv fn small(mut c: Codec, mut value: u32) {
@@ -265,6 +265,7 @@ priv fn visit_system(mut s: System, mut c: Codec) {
         small(mut c, mut s.shown[i].format)
     }
     small(mut c, mut s.updates)
+    small(mut c, mut s.motion)
     let jobs = entries(mut c, s.later.len(), 16)
     if c.loading { s.later = Vec.filled(jobs, Later { due: 0, what: 0 }) }
     for i in 0..jobs {
