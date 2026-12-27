@@ -324,7 +324,7 @@ that draw 239 lines show the middle 224.
 ```
 
 This is new and has only been tried with *Ocarina of Time 3D* on a Mac with Apple silicon. Other games may well stop. *Majora's Mask 3D* stays black for now. The cartridge must be decrypted,
-as a `.3ds`, `.cci` or `.cxi` file. The iPhone app does not open them yet.
+as a `.3ds`, `.cci` or `.cxi` file. The iPhone app cannot play them yet, but [measures its speed](#speed-of-3ds-games) with them.
 
 The window shows both screens. Click or drag on the lower one to touch it.
 
@@ -340,6 +340,20 @@ Save inside the game, as on the console. The player keeps everything a game
 has saved in one file next to the cartridge, such as `game.3ds.blood.sav`.
 Save states, rewind and sharing with other devices do not work for these games yet.
 The bar at the bottom stays away, because games have touch buttons there.
+
+### Speed of 3DS games
+
+```sh
+./target/ectoplasm --speed game.3ds
+```
+
+This runs the first minute of the game twice, as fast as it can and without input. It
+prints the average pictures per second, the slowest second, and how fast it is
+without drawing dots. The console shows 60.
+
+On an iPhone, choose a 3DS cartridge under **Games**. The test takes a few minutes
+and shows the game while it runs, then tells the same numbers. Start the app from the
+home screen for this and not from Xcode, whose debugger slows it down, and leave it open.
 
 ## Save states
 

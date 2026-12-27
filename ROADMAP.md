@@ -393,7 +393,9 @@ sound, so Ectoplasm provides those calls itself.
 4. **Sound.** Done: 24 voices, compressed samples, filters, and the echo that games add themselves.
 5. **Majora's Mask 3D.**
 6. **iPhone.** Nothing in the way of speed needs translated code, which apps there
-   normally cannot run. Measure first, then decide.
+   normally cannot run. Choosing a 3DS cartridge there runs a speed test. An Apple M4 reached
+   100 pictures a second on average over the first minute of *Ocarina of Time 3D*, 82 in the slowest second and 155
+   without drawing dots. No iPhone was measured yet, so decide after that.
 
 Step 3 was meant to need the graphics hardware and translated game code. A
 profile showed otherwise: game code takes a small part of the time, and most

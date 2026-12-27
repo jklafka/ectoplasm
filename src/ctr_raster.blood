@@ -362,6 +362,10 @@ priv fn same_target(a: Paint, b: Paint) -> bool {
 @overflow(wrap)
 priv fn flush(mut c: Ctr) needs { std.tasks.Tasks } {
     if c.gpu.waiting.is_empty() { return }
+    if c.gpu.hollow {
+        drop_shapes(mut c.gpu)
+        return
+    }
     let p = c.gpu.paints[0]
     let low = c.gpu.waiting[0].min_y
     let high = c.gpu.waiting[0].max_y
@@ -398,11 +402,16 @@ priv fn flush(mut c: Ctr) needs { std.tasks.Tasks } {
         c.gpu.dots += bands[i].dots
     }
     c.gpu.bands = bands
-    c.gpu.waiting.clear()
-    c.gpu.paints.clear()
-    c.gpu.fogs.clear()
-    c.gpu.queued = false
-    c.gpu.stale = true
+    drop_shapes(mut c.gpu)
+}
+
+/// Forget the triangles that waited.
+priv fn drop_shapes(mut g: Pica) {
+    g.waiting.clear()
+    g.paints.clear()
+    g.fogs.clear()
+    g.queued = false
+    g.stale = true
 }
 
 priv fn put_words(mut to: [u32], from: [u32]) { for i in 0..std.num.min(to.len(), from.len()) { to[i] = from[i] } }

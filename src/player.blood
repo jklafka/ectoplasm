@@ -256,7 +256,8 @@ priv fn play_all(first: str, games: str, config: str, history: u64) -> u8 needs 
     defer close_sync(mut sync)
     while true {
         let code = if is_ctr(cart.view_of()) {
-            play_ctr(path, config)
+            // Phones have no controls for two screens yet, so they measure.
+            if Window.two_screens() == 0 { play_speed(path) } else { play_ctr(path, config) }
         } else if is_nes(cart) {
             player<Nes>(cart, path, config, history, mut sync)?
         } else if is_gb(cart) {
@@ -279,7 +280,10 @@ priv fn play_all(first: str, games: str, config: str, history: u64) -> u8 needs 
         }
         let data = read_cart(next) catch { std.sys.IoError { .. } => [] }
         let reason = if data.is_empty() { "The file could not be read." } else { path_problem(next, data) }
-        if reason.is_empty() {
+        if reason.is_empty() && is_ctr(data.view_of()) && Window.two_screens() == 0 {
+            // Then the last game goes on, or the one chosen in the meantime.
+            let _ = play_speed(next)
+        } else if reason.is_empty() {
             path = if is_ctr(data.view_of()) { own_ctr_copy(games, next) } else { own_copy(games, next, data) }
             cart = data
         } else {

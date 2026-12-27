@@ -289,7 +289,14 @@ void gba_window_tell(const uint8_t *bytes, size_t length) {
         pthread_mutex_lock(&lock);
         playing = before; // The player goes back to the last game.
         pthread_mutex_unlock(&lock);
-        report(@"This cartridge cannot be played.", text(bytes, length));
+        // More than one line starts with a title.
+        NSString *message = text(bytes, length), *title = @"This cartridge cannot be played.";
+        NSRange end = [message rangeOfString:@"\n"];
+        if (end.length) {
+            title = [message substringToIndex:end.location];
+            message = [message substringFromIndex:NSMaxRange(end)];
+        }
+        report(title, message);
     }
 }
 

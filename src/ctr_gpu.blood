@@ -28,6 +28,8 @@ priv struct Pica {
     priv kept: Vec<Texture>
     /// Triangles that wait, how each is painted, and the bands to draw them in.
     priv waiting: Vec<Shape>
+    /// Leave out the dots, to measure everything else.
+    priv hollow: bool
     priv paints: Vec<Paint>
     priv queued: bool
     priv fogs: Vec<Vec<u32>>
@@ -37,7 +39,7 @@ priv struct Pica {
 }
 
 priv fn new_pica() -> Pica {
-    Pica { regs: Vec.filled(0x400, 0u32), lists: 0, shader: new_shader(), fixed: Vec.filled(64, 0.0f32), fixed_part: [], fixed_count: 0,
+    Pica { regs: Vec.filled(0x400, 0u32), hollow: false, lists: 0, shader: new_shader(), fixed: Vec.filled(64, 0.0f32), fixed_part: [], fixed_count: 0,
         fog: Vec.filled(128, 0u32), light: Vec.filled(8192, 0u32), corners: [Corner { v: [0.0; 24] }; 3], held: 0, odd: false, triangles: 0, dots: 0, strange: 0,
         paint: no_paint(), stale: true, kept: [blank_texture()], waiting: [], paints: [], queued: false, fogs: [], bands: [], targets: [] }
 }
