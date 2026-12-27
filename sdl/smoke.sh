@@ -5,6 +5,10 @@
 set -eu
 out=$1
 mkdir -p "$out"
+# A new, empty home, so that no real games or settings are used.
+HOME=$(mktemp -d)
+export HOME
+unset XDG_DATA_HOME XDG_CONFIG_HOME
 export DISPLAY=:97 SDL_VIDEO_DRIVER=x11 SDL_AUDIO_DRIVER=dummy
 Xvfb $DISPLAY -screen 0 1280x800x24 >"$out/xvfb.txt" 2>&1 &
 screen=$!
@@ -54,4 +58,35 @@ xdotool key Escape
 sleep 2
 kill -0 $game 2>/dev/null && fail "Escape did not quit"
 wait $game || fail "the player ended with an error"
-echo "window, picture, input, bar and quit work"
+# The next start goes on with the last game where it was closed.
+games="$HOME/.local/share/ectoplasm/games"
+mkdir -p "$games"
+./target/ectoplasm --paddle-rom > "$games/paddle.gba"
+again() {
+    ./target/ectoplasm --play >"$out/player.txt" 2>&1 &
+    game=$!
+    window=$(xdotool search --sync --onlyvisible --class ectoplasm | head -1)
+    xdotool windowfocus --sync "$window"
+}
+leave() {
+    xdotool key Escape
+    wait $game || fail "the player ended with an error"
+}
+printf paddle.gba > "$games/.last"
+again
+sleep 2
+xdotool keydown d
+sleep 1
+xdotool keyup d
+shot left
+leave
+[ "$(cat "$games/.last")" = paddle.gba ] || fail "the last game was not noted"
+again
+sleep 1
+name=$(xdotool getwindowname "$window")
+echo "window: $name"
+case "$name" in *"Continued where you left off"*) ;; *) fail "the game did not continue" ;; esac
+shot continued
+same left continued || fail "the game continued somewhere else"
+leave
+echo "window, picture, input, bar, quit and continuing work"

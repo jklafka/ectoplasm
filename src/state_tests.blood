@@ -217,6 +217,13 @@ test "a game continues from the automatic state unless its battery save is newer
         assert s.notice == "Started from the newer battery save"
         assert later.ticks == 0 && later.save_data[0] == 2 && !later.dirty
 
+        // Without a save file nothing can be newer than the state.
+        std.sys.Fs.remove(sav)?
+        let unsaved = boot(cart.clone())
+        continue_game(mut unsaved, mut s)
+        let same_moment = freeze(mut unsaved)
+        assert s.notice == "Continued where you left off" && same(same_moment, left)
+
         std.sys.Fs.write("game.gba.blood.state0", [1, 2, 3])?
         continue_game(mut later, mut s)
         assert s.notice == "Started over, slot 0 is not a save state" && later.ticks == 0

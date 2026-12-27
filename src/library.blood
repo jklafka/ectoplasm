@@ -8,7 +8,7 @@ pub fn player_run(path: [u8], history: u64) -> u8 {
     let text = std.text.from_utf8_slice(path) ?? ""
     provide { std.os.Libc, Window } {
         provide { std.sys.SystemFs, std.sys.SystemStdio } {
-            play_all(text, "", history) catch { std.sys.IoError { .. } => 3 }
+            play_all(text, "", "", history) catch { std.sys.IoError { .. } => 3 }
         }
     }
 }

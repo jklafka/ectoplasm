@@ -120,7 +120,9 @@ priv fn continue_game<C: Console>(mut m: C, mut s: Slots) needs { std.sys.Fs } {
         notify(mut s, "Started over, slot 0 is $problem")
         return
     }
-    if m.battery() != battery {
+    // A cartridge clock moves on without a save, so look for the file as well.
+    let saved = std.sys.Fs.exists("${s.rom_path}.blood.sav") ?? true
+    if saved && m.battery() != battery {
         thaw(mut m, move start, 0)
         notify(mut s, "Started from the newer battery save")
     } else {
