@@ -19,11 +19,19 @@ priv struct Pica {
     priv odd: bool
     priv triangles: u64
     priv dots: u64
+    /// What the registers below 0x200 mean, unless they have changed since.
+    priv paint: Paint
+    priv stale: bool
+    /// Unpacked textures. The first stands for none.
+    priv kept: Vec<Texture>
+    /// Where this list has drawn so far, from and to.
+    priv targets: Vec<(u64, u64)>
 }
 
 priv fn new_pica() -> Pica {
     Pica { regs: Vec.filled(0x400, 0u32), lists: 0, shader: new_shader(), fixed: Vec.filled(64, 0.0f32), fixed_part: [], fixed_count: 0,
-        fog: Vec.filled(128, 0u32), light: Vec.filled(8192, 0u32), corners: [Corner { v: [0.0; 24] }; 3], held: 0, odd: false, triangles: 0, dots: 0 }
+        fog: Vec.filled(128, 0u32), light: Vec.filled(8192, 0u32), corners: [Corner { v: [0.0; 24] }; 3], held: 0, odd: false, triangles: 0, dots: 0,
+        paint: no_paint(), stale: true, kept: [blank_texture()], targets: [] }
 }
 
 /// The place in memory of an address as the graphics processor counts, or 0.
@@ -176,6 +184,7 @@ priv fn copy_lines(mut c: Ctr, from: u32, to: u32, size: u32, lines_in: u32, lin
 @overflow(wrap)
 priv fn run_list(mut c: Ctr, from: u32, size: u32) -> u64 {
     c.gpu.lists += 1
+    drop_textures(mut c)
     let at = shown_place(from)
     let end = at + (size / 4).to_u64()
     let before = c.gpu.dots
@@ -220,6 +229,7 @@ priv fn write_reg(mut c: Ctr, reg: u32, value: u32, mask: u32) {
         | (if (mask & 4) != 0 { 0xff0000u32 } else { 0 }) | (if (mask & 8) != 0 { 0xff000000u32 } else { 0 })
     let now = (c.gpu.regs[reg.to_u64()] & ~keep) | (value & keep)
     c.gpu.regs[reg.to_u64()] = now
+    if reg < 0x200 { c.gpu.stale = true }
     if reg >= 0x2c0 && reg < 0x2de {
         shader_write(mut c.gpu.shader, reg - 0x2b0, value)
         return
