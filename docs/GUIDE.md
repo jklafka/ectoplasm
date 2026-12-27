@@ -132,12 +132,12 @@ renew it. Your games and saves stay unless you delete the app.
 
 **Games** lists your cartridges and imports more. They are in the Ectoplasm folder
 in the Files app, next to their saves, so back up that folder. **Menu** has save
-states, fast forward, sound and reset. Hold ◀◀ to rewind and ▶▶ to fast forward.
+states, fast forward, sound and reset. The button next to it pauses the game and resumes it. Hold ◀◀ to rewind and ▶▶ to fast forward.
 Choose the gear in **Games** to change gamepad controls. The controls file, a hardware keyboard
 and the light gun are not supported on the phone.
 
 The app saves when you leave it. Choose **Continue** when you select the game again. If the game has written a newer battery save since then, it starts from
-that save instead. The phone's silent switch also silences games.
+that save instead. Games play sound in the phone's silent mode too. Use the volume buttons or **Menu > Sound On or Off**.
 
 ## Your games
 

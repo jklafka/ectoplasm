@@ -3,6 +3,7 @@
 // No cartridge or emulated hardware state lives here.
 #import "host.h"
 #import "gamepad.h"
+#include "../native/bar.h"
 #import <QuartzCore/QuartzCore.h>
 #include <pthread.h>
 
@@ -239,7 +240,12 @@ static void countPicture(BOOL playable) {
 // The bits are explained in src/player.blood and sdl/player.c.
 uint64_t gba_window_poll(void) {
     static BOOL saved; // The state was written since the app went out of sight.
+    static BOOL resting; // What the pause button shows. A reset or another game ends a pause too.
     @autoreleasepool {
+        if (resting != bar_paused()) {
+            BOOL now = resting = bar_paused();
+            onScreen(^{ [screen showPaused:now]; });
+        }
         waitForFrame();
         pthread_mutex_lock(&lock);
         memset(current, 0, sizeof current);

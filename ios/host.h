@@ -33,6 +33,7 @@ enum { plain, television, twoScreens };
 - (void)showPicture:(CGImageRef)picture;
 - (void)showNotice:(NSString *)notice;
 - (void)showSpeed:(NSString *)speed;
+- (void)showPaused:(BOOL)paused; // By the player, with the pause button or a gamepad.
 - (void)tell:(NSString *)title message:(NSString *)message;
 - (void)pairing:(NSString *)code; // Show this device's code. Empty takes it away.
 - (void)ask:(NSString *)question; // Go on from another device? The first line is the question.

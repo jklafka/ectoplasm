@@ -1,6 +1,8 @@
 // One producer on the emulation thread and one Core Audio consumer.
 // Queued samples never point into Blood-owned memory.
+#import <AVFAudio/AVFAudio.h>
 #import <AudioToolbox/AudioToolbox.h>
+#import <QuartzCore/QuartzCore.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <string.h>
@@ -11,6 +13,7 @@ static AudioQueueRef queue;
 static int16_t ring[capacity];
 static _Atomic uint64_t produced, consumed;
 static bool started;
+static double retryAt; // A call or another app can hold the sound for a while.
 static _Atomic int rest = 2048; // Samples that should wait, besides those in Core Audio.
 static bool dry;                // Silent until enough samples wait again. Only for fill.
 
@@ -62,13 +65,21 @@ void gba_window_stop_audio(void) {
 
 uint64_t gba_window_audio(const int16_t *samples, size_t count) {
     if (!queue) {
+        if (CACurrentMediaTime() < retryAt) return 1;
+        // Without this category the phone's silent mode would silence games.
+        @autoreleasepool {
+            AVAudioSession *session = AVAudioSession.sharedInstance;
+            NSError *error = nil;
+            if (![session setCategory:AVAudioSessionCategoryPlayback error:&error] || ![session setActive:YES error:&error])
+                NSLog(@"The sound is not available: %@", error);
+        }
         AudioStreamBasicDescription format = {
             .mSampleRate = 32768, .mFormatID = kAudioFormatLinearPCM,
             .mFormatFlags = kLinearPCMFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
             .mBytesPerPacket = 4, .mFramesPerPacket = 1, .mBytesPerFrame = 4,
             .mChannelsPerFrame = 2, .mBitsPerChannel = 16
         };
-        if (AudioQueueNewOutput(&format, fill, NULL, NULL, NULL, 0, &queue)) return 0;
+        if (AudioQueueNewOutput(&format, fill, NULL, NULL, NULL, 0, &queue)) goto fail;
     }
     AudioQueueSetParameter(queue, kAudioQueueParam_Volume, bar_gain());
     uint64_t write = atomic_load(&produced);
@@ -87,6 +98,9 @@ uint64_t gba_window_audio(const int16_t *samples, size_t count) {
     }
     return 1;
 fail:
+    // Zero would keep the game silent for good.
+    NSLog(@"The sound did not start. Trying again in a second.");
     gba_window_stop_audio();
-    return 0;
+    retryAt = CACurrentMediaTime() + 1;
+    return 1;
 }
