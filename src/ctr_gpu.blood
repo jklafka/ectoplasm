@@ -36,12 +36,78 @@ priv struct Pica {
     priv bands: Vec<Band>
     /// Where this list has drawn so far, from and to.
     priv targets: Vec<(u64, u64)>
+    priv skips: Skips
+}
+
+/// Pictures that are left out so that a slow device keeps up. Only what goes
+/// straight to a screen is left out. Games may draw other things just once.
+priv struct Skips {
+    /// The player asks to leave out pictures, though never two in a row.
+    priv wanted: bool
+    /// This one is left out.
+    priv now: bool
+    /// Where the screens take their pictures from, and what gets copied there.
+    priv screens: Vec<u64>
+    priv sources: Vec<u64>
+    /// Sources that lack something, and screens that still hold an older picture.
+    priv missed: Vec<u64>
+    priv old: Vec<u64>
+    /// The dots of each list in the last whole picture. Without drawing, lists
+    /// take as long as those did, so that the game notices nothing.
+    priv dots: Vec<u64>
+    priv turn: u64
+    priv count: u64
+    /// Which screens show something new, and pictures since the last look.
+    priv fresh: [bool; 2]
+    priv waited: u64
+}
+
+priv fn new_skips() -> Skips {
+    Skips { wanted: false, now: false, screens: [], sources: [], missed: [], old: [], dots: [], turn: 0, count: 0, fresh: [true; 2], waited: 0 }
+}
+
+priv fn has_place(places: Vec<u64>, place: u64) -> bool {
+    for one in places { if one == place { return true } }
+    false
+}
+
+/// Keep the newest few.
+priv fn add_place(mut places: Vec<u64>, place: u64) {
+    if has_place(places, place) { return }
+    if places.len() >= 8 {
+        for i in 1..places.len() { places[i - 1] = places[i] }
+        places.truncate(7)
+    }
+    places.push(place)
+}
+
+priv fn drop_place(mut places: Vec<u64>, place: u64) {
+    let left: Vec<u64> = []
+    for one in places { if one != place { left.push(one) } }
+    places = left
+}
+
+/// A screen changed to the picture at this place.
+priv fn screen_turned(mut g: Pica, screen: u64, place: u64) {
+    if place != 0 { add_place(mut g.skips.screens, place) }
+    g.skips.fresh[screen] = true
+    if screen != 0 { return }
+    g.skips.now = g.skips.wanted && !g.skips.now
+    if g.skips.now { g.skips.count += 1 }
+    g.skips.turn = 0
+}
+
+/// Whether drawing to this place is left out now.
+priv fn leaves_out(mut g: Pica, place: u64) -> bool {
+    if !g.skips.now || !has_place(g.skips.sources, place) { return false }
+    add_place(mut g.skips.missed, place)
+    true
 }
 
 priv fn new_pica() -> Pica {
     Pica { regs: Vec.filled(0x400, 0u32), hollow: false, lists: 0, shader: new_shader(), fixed: Vec.filled(64, 0.0f32), fixed_part: [], fixed_count: 0,
         fog: Vec.filled(128, 0u32), light: Vec.filled(8192, 0u32), corners: [Corner { v: [0.0; 24] }; 3], held: 0, odd: false, triangles: 0, dots: 0, strange: 0,
-        paint: no_paint(), stale: true, kept: [blank_texture()], waiting: [], paints: [], queued: false, fogs: [], bands: [], targets: [] }
+        paint: no_paint(), stale: true, kept: [blank_texture()], waiting: [], paints: [], queued: false, fogs: [], bands: [], targets: [], skips: new_skips() }
 }
 
 /// The place in memory of an address as the graphics processor counts, or 0.
@@ -62,6 +128,7 @@ priv fn shown_place(at: u32) -> u64 {
 priv fn fill_memory(mut c: Ctr, from: u32, to: u32, value: u32, control: u32) {
     let first = shown_place(from)
     if first == 0 || to <= from || shown_place(to - 4) == 0 { return }
+    if leaves_out(mut c.gpu, first) { return }
     let count = ((to - from) / 4).to_u64()
     let kind = (control >> 8) & 3
     if kind == 0 || kind == 2 {
@@ -132,6 +199,17 @@ priv fn show_transfer(mut c: Ctr, from: u32, to: u32, size_in: u32, size_out: u3
     let source = shown_place(from)
     let target = shown_place(to)
     if source == 0 || target == 0 { return }
+    if has_place(c.gpu.skips.screens, target) {
+        add_place(mut c.gpu.skips.sources, source)
+        if has_place(c.gpu.skips.missed, source) {
+            drop_place(mut c.gpu.skips.missed, source)
+            add_place(mut c.gpu.skips.old, target)
+            return
+        }
+        drop_place(mut c.gpu.skips.old, target)
+        // Some games copy to what is on the screen right now.
+        for i in 0..2 { if shown_place(c.system.shown[i].at) == target { c.gpu.skips.fresh[i] = true } }
+    }
     let kind_in = (flags >> 8) & 7
     let kind_out = (flags >> 12) & 7
     let wide_in = size_in & 0xffff
@@ -196,7 +274,17 @@ priv fn run_list(mut c: Ctr, from: u32, size: u32) -> u64 needs { std.tasks.Task
     let before = c.gpu.dots
     let words = run_words(mut c, from, size)
     flush(mut c)
-    if words == 0 { 0 } else { 20000 + words * 2 + (c.gpu.dots - before) }
+    let dots = c.gpu.dots - before
+    let turn = c.gpu.skips.turn
+    c.gpu.skips.turn += 1
+    if c.gpu.skips.now {
+        if turn < c.gpu.skips.dots.len() { dots = std.num.max(dots, c.gpu.skips.dots[turn]) }
+    } else if turn < c.gpu.skips.dots.len() {
+        c.gpu.skips.dots[turn] = dots
+    } else if turn < 256 {
+        c.gpu.skips.dots.push(dots)
+    }
+    if words == 0 { 0 } else { 20000 + words * 2 + dots }
 }
 
 /// Returns the number of words up to the end mark, or 0 without one.
@@ -298,6 +386,8 @@ priv fn fixed_value(mut c: Ctr, value: u32) needs { std.tasks.Tasks } {
     c.gpu.fixed_count += 1
     if c.gpu.fixed_count > (c.gpu.regs[0x2b9] & 15).to_u64() {
         c.gpu.fixed_count = 0
+        let place = picture_place(c.gpu.regs[0x11d] << 3)
+        if leaves_out(mut c.gpu, place) { return }
         settle_program(mut c.gpu.shader)
         let r = new_runner(c.gpu.shader)
         let corner = shade(c.gpu.shader, plan_of(c.gpu.regs), mut r)
@@ -399,6 +489,8 @@ priv fn draw(mut c: Ctr, listed: bool) needs { std.tasks.Tasks } {
         let reg = input_register(c, i)
         for j in 0..4 { c.gpu.shader.values[reg * 4 + j] = c.gpu.fixed[i * 4 + j] }
     }
+    let place = picture_place(c.gpu.regs[0x11d] << 3)
+    if leaves_out(mut c.gpu, place) { return }
     if c.logging {
         note(mut c, "draw lit ${c.gpu.regs[0x8f] & 1} units ${hex(c.gpu.regs[0x80].to_u64())} kinds ${c.gpu.regs[0x83] >> 28} ${c.gpu.regs[0x8e]} ${c.gpu.regs[0x96]} ${c.gpu.regs[0x9e]} fog ${hex(c.gpu.regs[0xe0].to_u64())} geometry ${hex(c.gpu.regs[0x229].to_u64())} mode ${c.gpu.regs[0x100] & 3} light ${hex(c.gpu.regs[0x1c3].to_u64())} ${hex(c.gpu.regs[0x1c4].to_u64())} count ${c.gpu.regs[0x1c2]} block ${c.gpu.regs[0x11b]}")
     }
@@ -534,6 +626,19 @@ priv fn dot_color(value: u32, format: u32) -> u32 {
     }
 }
 
+/// Update what the screens show. Returns whether anything new came.
+priv fn next_picture(mut c: Ctr, mut out: Vec<u8>) -> bool {
+    let first = out.is_empty()
+    c.gpu.skips.waited += 1
+    // Programs may also write to a screen by themselves.
+    let look = c.gpu.skips.waited >= 6
+    if !first && !look && !c.gpu.skips.fresh[0] && !c.gpu.skips.fresh[1] { return false }
+    c.gpu.skips.waited = 0
+    c.gpu.skips.fresh = [false; 2]
+    ctr_picture(mut c, true, mut out)
+    true
+}
+
 /// Both screens, 400 by 480 dots, as red, green and blue bytes. The console
 /// holds its screens on their side: a line in memory goes up the screen.
 @overflow(wrap)
@@ -541,11 +646,16 @@ priv fn ctr_picture(mut c: Ctr, alpha: bool, mut out: Vec<u8>) {
     let step: u64 = if alpha { 4 } else { 3 }
     if out.len() != 400 * 480 * step { out = Vec.filled(400 * 480 * step, 0u8) }
     // What nothing is drawn on stays black.
-    if alpha { for i in 0..192000u64 { for j in 0..4 { out[i * 4 + j] = if j == 3 { 255 } else { 0 } } } }
+    if alpha && out[3] == 0 { for i in 0..192000u64 { out[i * 4 + 3] = 255 } }
     for screen in 0..2 {
         let view = c.system.shown[screen]
         let start = shown_place(view.at)
-        if start == 0 { continue }
+        // A picture that was left out does not take the place of a newer one.
+        if start != 0 && alpha && has_place(c.gpu.skips.old, start) { continue }
+        if start == 0 {
+            for i in screen * 96000..(screen + 1) * 96000 { for j in 0..3 { out[i * step + j] = 0 } }
+            continue
+        }
         let wide: u64 = if screen == 0 { 400 } else { 320 }
         let left: u64 = if screen == 0 { 0 } else { 40 }
         let size = dot_size(view.format)

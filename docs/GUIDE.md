@@ -364,7 +364,19 @@ next to it, or below it when the phone lies sideways. With a gamepad, the left s
 is the circle pad.
 
 The game pauses while the app is out of sight. What you saved in the game is
-kept, but there are no save states yet, so save before you close the app. **Menu >
+kept, but there are no save states yet, so save before you close the app. **Menu > Screens** has three layouts, which the app remembers:
+
+- **Same Size** shows both screens alike.
+- **Large Top Screen** makes the lower one smaller. This helps most when the phone lies sideways.
+- **One at a Time** shows one screen, and the button with two arrows at the top changes to the other.
+
+When the phone cannot keep up, the game leaves out drawing some pictures, so that it and its
+sound go on at full speed. If that is not enough, the sound gets slower without a change
+in pitch. **Menu > Drawing** changes this: **Automatic** does it only when needed, **Every Picture**
+never does, and **Save Battery** always leaves out every second picture, which should also keep the phone cooler.
+On a computer it is always automatic.
+
+**Menu >
 Pictures per Second** shows how fast the game runs in the corner of the picture, out of 60.
 It works for every console.
 

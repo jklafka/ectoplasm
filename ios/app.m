@@ -27,12 +27,18 @@
 @property (nonatomic, readonly) BOOL started;
 @end
 
+// How the two screens of a Nintendo 3DS are shown.
+enum { sameSize, largeTop, oneScreen };
+
 @implementation PlayerScreen {
-    UIView *picture;
+    UIView *picture, *lower; // The second screen of a Nintendo 3DS.
     ControlPad *pad;
     UILabel *notice, *speed;
     UIButton *games;
     PausingButton *menu;
+    UIButton *swap; // Shows the other one of two screens.
+    int layout;
+    BOOL lowerShown;
     UIButton *hold; // Pauses the game until it is pressed again.
     CGFloat shape; // Width of the picture over its height.
     BOOL shoulders, four, two, speedShown, menuOpen, alertOpen, listOpen, started;
@@ -48,6 +54,14 @@
     picture.layer.magnificationFilter = kCAFilterNearest;
     picture.isAccessibilityElement = YES;
     picture.accessibilityLabel = @"Game picture";
+    lower = [UIView new];
+    lower.layer.contentsRect = CGRectMake(0.1, 0.5, 0.8, 0.5);
+    lower.isAccessibilityElement = YES;
+    lower.accessibilityLabel = @"Lower screen";
+    lower.hidden = YES;
+    NSUserDefaults *settings = NSUserDefaults.standardUserDefaults;
+    layout = (int)MAX(sameSize, MIN(oneScreen, [settings integerForKey:@"Screens"]));
+    host_drawing((int)MAX(0, MIN(2, [settings integerForKey:@"Drawing"])));
     pad = [ControlPad new];
     notice = [UILabel new];
     notice.textColor = UIColor.whiteColor;
@@ -72,8 +86,12 @@
     menu.opened = ^(BOOL open) { [weak menuIsOpen:open]; };
     hold = [UIButton systemButtonWithPrimaryAction:[UIAction actionWithHandler:^(UIAction *_) { host_tap('p'); }]];
     [self showPaused:NO];
-    games.tintColor = hold.tintColor = menu.tintColor = UIColor.whiteColor;
-    for (UIView *view in @[picture, pad, notice, speed, games, hold, menu]) [self.view addSubview:view];
+    swap = [UIButton systemButtonWithPrimaryAction:[UIAction actionWithHandler:^(UIAction *_) { [weak swapScreens]; }]];
+    [swap setImage:[UIImage systemImageNamed:@"arrow.up.arrow.down"] forState:UIControlStateNormal];
+    swap.accessibilityLabel = @"Swap Screens";
+    swap.hidden = YES;
+    games.tintColor = swap.tintColor = hold.tintColor = menu.tintColor = UIColor.whiteColor;
+    for (UIView *view in @[picture, lower, pad, notice, speed, games, swap, hold, menu]) [self.view addSubview:view];
     host_screen(self);
 }
 
@@ -108,6 +126,34 @@
     host_speed(speedShown);
 }
 
+// A list of ways, with a mark at the one in use. Looked up when it opens.
+- (UIMenu *)choose:(NSString *)title symbol:(NSString *)symbol from:(NSArray<NSString *> *)names key:(NSString *)key then:(void (^)(int way))then {
+    UIDeferredMenuElement *list = [UIDeferredMenuElement elementWithUncachedProvider:^(void (^show)(NSArray<UIMenuElement *> *)) {
+        NSMutableArray<UIMenuElement *> *items = [NSMutableArray array];
+        for (NSUInteger i = 0; i < names.count; ++i) {
+            UIAction *item = [UIAction actionWithTitle:names[i] image:nil identifier:nil handler:^(UIAction *_) {
+                [NSUserDefaults.standardUserDefaults setInteger:i forKey:key];
+                then((int)i);
+            }];
+            item.state = [NSUserDefaults.standardUserDefaults integerForKey:key] == (NSInteger)i ? UIMenuElementStateOn : UIMenuElementStateOff;
+            [items addObject:item];
+        }
+        show(items);
+    }];
+    return [UIMenu menuWithTitle:title image:[UIImage systemImageNamed:symbol] identifier:nil options:0 children:@[list]];
+}
+
+- (void)useLayout:(int)way {
+    layout = way;
+    lowerShown = NO;
+    [self.view setNeedsLayout];
+}
+
+- (void)swapScreens {
+    lowerShown = !lowerShown;
+    [self.view setNeedsLayout];
+}
+
 - (void)showSpeed:(NSString *)text {
     speed.text = text;
     speed.hidden = !speedShown || !text.length;
@@ -139,7 +185,13 @@
     UIMenu *others = group(@[tell(@"Pair with Other Device", @"link", statusPair), tell(@"Forget Paired Devices", @"xmark.circle", statusForget)]);
     // Nintendo 3DS games have no save states and cannot go to other devices yet.
     // Their fast forward has one speed.
-    return [UIMenu menuWithTitle:@"" children:two ? @[speeds, sound, group(@[reset])]
+    __weak PlayerScreen *weak = self;
+    UIMenu *screens = group(@[
+        [self choose:@"Screens" symbol:@"rectangle.split.1x2" from:@[@"Same Size", @"Large Top Screen", @"One at a Time"]
+            key:@"Screens" then:^(int way) { [weak useLayout:way]; }],
+        [self choose:@"Drawing" symbol:@"square.stack.3d.forward.dottedline" from:@[@"Automatic", @"Every Picture", @"Save Battery"]
+            key:@"Drawing" then:^(int way) { host_drawing(way); }]]);
+    return [UIMenu menuWithTitle:@"" children:two ? @[screens, speeds, sound, group(@[reset])]
         : @[states, speeds, sound, others, group(@[reset])]];
 }
 
@@ -149,26 +201,55 @@
     BOOL wide = all.size.width > all.size.height;
     CGFloat top = CGRectGetMinY(safe) + (wide ? 4 : 0), left = CGRectGetMinX(safe), right = CGRectGetMaxX(safe);
     CGFloat height = wide ? safe.size.height : MIN(safe.size.width / shape, safe.size.height * (two ? 0.62 : 0.5));
-    CGFloat width = height * shape;
+    CGFloat width = height * shape, middle = CGRectGetMidX(all), start = wide ? CGRectGetMinY(safe) : top + 44;
+    CGRect upper = CGRectMake(round(middle - width / 2), start, width, height), under = CGRectNull;
+    if (two) {
+        // The screens have 400 by 240 and 320 by 240 dots.
+        CGSize first = CGSizeMake(width, height / 2), second = CGSizeMake(width * 0.8, height / 2);
+        if (layout == largeTop) {
+            // Sideways it takes what the controls leave. Upright it has all the width already.
+            first.width = wide ? MIN(safe.size.width - 300, (safe.size.height - 90) / 0.6) : width;
+            first.height = first.width * 0.6;
+            second.height = wide ? safe.size.height - first.height : first.height * 0.62;
+            second.width = second.height / 0.75;
+        } else if (layout == oneScreen) {
+            CGFloat most = wide ? safe.size.height : safe.size.height * 0.5;
+            first.width = MIN(safe.size.width, most / 0.6);
+            first.height = first.width * 0.6;
+            // Touches must not land on the buttons beside it.
+            second.width = MIN(wide ? safe.size.width - 300 : safe.size.width, most / 0.75);
+            second.height = second.width * 0.75;
+        }
+        CGFloat after = layout == oneScreen ? 0 : first.height;
+        upper = layout == oneScreen && lowerShown ? CGRectNull : CGRectMake(round(middle - first.width / 2), start, first.width, first.height);
+        under = layout == oneScreen && !lowerShown ? CGRectNull : CGRectMake(round(middle - second.width / 2), start + after, second.width, second.height);
+    }
+    CGRect both = CGRectUnion(upper, under);
+    swap.hidden = !two || layout != oneScreen;
+    swap.frame = CGRectMake(left + 80, top, 36, 40);
     games.frame = CGRectMake(left + 4, top, 76, 40);
     menu.frame = CGRectMake(right - 52, top, 48, 40);
     hold.frame = CGRectMake(right - 90, top, 36, 40);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    picture.frame = CGRectMake(round(CGRectGetMidX(all) - width / 2), wide ? CGRectGetMinY(safe) : top + 44, width, height);
+    picture.hidden = CGRectIsNull(upper);
+    lower.hidden = CGRectIsNull(under);
+    if (!picture.hidden) picture.frame = upper;
+    if (!lower.hidden) lower.frame = under;
+    picture.layer.contentsRect = two ? CGRectMake(0, 0, 1, 0.5) : CGRectMake(0, 0, 1, 1);
     [CATransaction commit];
     pad.frame = all;
-    speed.frame = CGRectMake(CGRectGetMinX(picture.frame) + 4, CGRectGetMinY(picture.frame) + 4, 66, 18);
-    CGRect both = picture.frame; // The lower screen is narrower, below the middle.
+    speed.frame = CGRectMake(CGRectGetMinX(both) + 4, CGRectGetMinY(both) + 4, 66, 18);
     pad.circle = two;
-    pad.lower = two ? CGRectMake(CGRectGetMinX(both) + width * 0.1, CGRectGetMidY(both), width * 0.8, height / 2) : CGRectNull;
+    pad.lower = under;
     if (wide) {
-        notice.frame = CGRectMake(CGRectGetMinX(picture.frame), CGRectGetMaxY(safe) - 24, width, 20);
+        notice.frame = CGRectMake(CGRectGetMinX(both), CGRectGetMaxY(safe) - 24, both.size.width, 20);
         [pad arrangeIn:CGRectMake(left, top + 40, safe.size.width, CGRectGetMaxY(safe) - top - 40)
             wide:YES shoulders:shoulders four:four];
     } else {
-        notice.frame = CGRectMake(left + 92, top, safe.size.width - 184, 40);
-        CGFloat below = CGRectGetMaxY(picture.frame) + 8;
+        CGFloat aside = swap.hidden ? 92 : 118;
+        notice.frame = CGRectMake(left + aside, top, safe.size.width - aside * 2, 40);
+        CGFloat below = CGRectGetMaxY(both) + 8;
         [pad arrangeIn:CGRectMake(left, below, safe.size.width, CGRectGetMaxY(safe) - below - 4)
             wide:NO shoulders:shoulders four:four];
     }
@@ -309,6 +390,7 @@
     shoulders = two || height == 160 || height == 224; // Game Boy Advance and Super Nintendo.
     four = two || height == 224;
     picture.layer.magnificationFilter = two ? kCAFilterLinear : kCAFilterNearest;
+    lowerShown = NO;
     [self.view setNeedsLayout];
 }
 
@@ -316,6 +398,7 @@
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     picture.layer.contents = (__bridge id)image;
+    lower.layer.contents = two ? (__bridge id)image : nil;
     [CATransaction commit];
 }
 

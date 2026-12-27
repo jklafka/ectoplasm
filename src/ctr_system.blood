@@ -618,6 +618,8 @@ priv fn end_picture(mut c: Ctr) {
         let at = base + 1 + (head & 1).to_u64() * 7
         c.system.shown[screen] = Shown { at: c.cpu.memory.words[at + 1], stride: c.cpu.memory.words[at + 3], format: c.cpu.memory.words[at + 4] & 7 }
         c.cpu.memory.words[base] = head & ~0x100u32
+        let place = shown_place(c.system.shown[screen].at)
+        screen_turned(mut c.gpu, screen, place)
     }
     graphics_event(mut c, 2)
     graphics_event(mut c, 3)
