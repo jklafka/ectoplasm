@@ -23,7 +23,7 @@ static id<HostScreen> screen; // Main thread only.
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
 static uint64_t held[banks], taps[banks];
-static BOOL paused, hidden, opened;
+static BOOL paused, hidden, opened, skipResume;
 static uint64_t answers;      // Status bits to hand over once.
 static NSString *entered;     // A pairing code.
 static BOOL sending;          // A game is on its way to another device.
@@ -78,7 +78,8 @@ static void *run(void *first) {
 
 void host_screen(id<HostScreen> to) { screen = to; }
 
-void host_start(NSString *path) {
+void host_start(NSString *path, BOOL resume) {
+    skipResume = !resume;
     pthread_t thread;
     pthread_attr_t attributes;
     pthread_attr_init(&attributes);
@@ -88,9 +89,10 @@ void host_start(NSString *path) {
     pthread_attr_destroy(&attributes);
 }
 
-void host_play(NSString *path) {
+void host_play(NSString *path, BOOL resume) {
     pthread_mutex_lock(&lock);
     next = [path copy];
+    skipResume = !resume;
     pthread_mutex_unlock(&lock);
 }
 
@@ -198,8 +200,8 @@ uint64_t gba_window_poll(void) {
             memset(taps, 0, sizeof taps);
             gamepad_read(current);
         }
-        if (opened && ![playing isEqual:broken]) status |= carryOn;
-        if (opened) broken = nil;
+        if (opened && !skipResume && ![playing isEqual:broken]) status |= carryOn;
+        if (opened) { broken = nil; skipResume = NO; }
         opened = NO;
         // The built-in game has no path to hand over, so end and start again.
         if (next && !hidden) status |= save | (next.length ? another : quit);
@@ -227,7 +229,10 @@ uint64_t gba_window_chosen(uint8_t *out, size_t capacity) {
     }
 }
 
-void gba_window_game(const uint8_t *path, size_t length) {} // host_game() knows.
+uint64_t gba_window_library(void) { return 0; } // UIKit owns the picker.
+void gba_window_game(const uint8_t *path, size_t length) {
+    @autoreleasepool { gamepad_select(text(path, length).UTF8String); }
+}
 void gba_window_games(const uint8_t *folder, size_t length) {} // library.m has them.
 
 void gba_window_pairing(const uint8_t *code, size_t length) {

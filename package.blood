@@ -17,7 +17,7 @@ Package {
         // Without SDL3 everything but the player still builds.
         linux: Link {
             c_sources: ["sdl/player.c"]
-            libs: ["optional=SDL3"]
+            libs: ["optional=SDL3", "m"]
         }
     } }
 }

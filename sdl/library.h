@@ -1,0 +1,306 @@
+// Modal library and controller settings, drawn in the player's SDL window.
+#include "../native/controller.h"
+#include "../native/valley.h"
+
+static int activeSystem = Advance;
+static Layout layout;
+
+static char *layoutPath(int system) {
+    char *folder = SDL_GetPrefPath(NULL, "Ectoplasm"), *path = NULL;
+    if (folder) SDL_asprintf(&path, "%scontroller-%d", folder, system);
+    SDL_free(folder);
+    return path;
+}
+
+static Layout loadLayout(int system) {
+    char *path = layoutPath(system);
+    size_t size = 0;
+    void *bytes = path ? SDL_LoadFile(path, &size) : NULL;
+    Layout result = readLayout(bytes, size);
+    SDL_free(bytes);
+    SDL_free(path);
+    return result;
+}
+
+typedef struct {
+    char *path;
+    int system;
+    SDL_Time played;
+} Game;
+
+static SDL_Time lastPlayed(const char *path) {
+    char *state = NULL;
+    SDL_PathInfo info = {0};
+    if (*path && SDL_asprintf(&state, "%s.blood.state0", path) > 0) SDL_GetPathInfo(state, &info);
+    SDL_free(state);
+    return info.type == SDL_PATHTYPE_FILE && info.size ? info.modify_time : 0;
+}
+
+static int SDLCALL newest(const void *a, const void *b) {
+    const Game *x = a, *y = b;
+    if (x->played != y->played) return x->played > y->played ? -1 : 1;
+    return SDL_strcasecmp(x->path, y->path);
+}
+
+static int SDLCALL alphabetical(const void *a, const void *b) {
+    return SDL_strcasecmp(((const Game *)a)->path, ((const Game *)b)->path);
+}
+
+static void ink(unsigned rgb) {
+    SDL_SetRenderDrawColor(renderer, rgb >> 16, rgb >> 8, rgb, 255);
+}
+
+static SDL_Texture *banner;
+static SDL_Surface *landscape;
+static Valley *animation;
+static Uint64 bannerTick;
+
+static void drawBanner(void) {
+    Uint64 tick = SDL_GetTicks() / valleyFrameMS;
+    if (animation && tick != bannerTick) {
+        bannerTick = tick;
+        valleyFrame(*animation, landscape->pixels, tick % valleyFrames);
+        SDL_UpdateTexture(banner, NULL, animation, valleyWidth * 4);
+    }
+    SDL_RenderTexture(renderer, banner, NULL, &(SDL_FRect){0, 0, 480, 160});
+}
+
+static void beginMenu(void) {
+    SDL_SetRenderLogicalPresentation(renderer, 480, 366, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+    char *path = NULL;
+    SDL_asprintf(&path, "%svalley.bmp", SDL_GetBasePath());
+    SDL_Surface *image = SDL_LoadBMP(path);
+    SDL_free(path);
+    if (!image) image = SDL_LoadBMP("assets/valley.bmp");
+    if (!image) {
+        SDL_asprintf(&path, "%s../assets/valley.bmp", SDL_GetBasePath());
+        image = SDL_LoadBMP(path);
+        SDL_free(path);
+    }
+    if (image) {
+        bool animate = image->w == valleyWidth && image->h == valleyHeight;
+#ifdef __APPLE__
+        if (menu_reduce_motion()) animate = false;
+#endif
+        if (animate) landscape = SDL_ConvertSurface(image, SDL_PIXELFORMAT_ARGB8888);
+        if (landscape && landscape->pitch == valleyWidth * 4) animation = SDL_malloc(sizeof(Valley));
+        if (animation) {
+            bannerTick = SDL_MAX_UINT64;
+            banner = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
+                                       valleyWidth, valleyHeight);
+        }
+        if (!banner) {
+            SDL_free(animation);
+            animation = NULL;
+            banner = SDL_CreateTextureFromSurface(renderer, image);
+        }
+        SDL_DestroySurface(image);
+        SDL_SetTextureScaleMode(banner, SDL_SCALEMODE_NEAREST);
+    }
+}
+
+static void endMenu(void) {
+    SDL_free(animation);
+    animation = NULL;
+    SDL_DestroySurface(landscape);
+    landscape = NULL;
+    SDL_DestroyTexture(banner);
+    banner = NULL;
+    SDL_SetRenderLogicalPresentation(renderer, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED);
+    clearInput();
+    deadline = SDL_GetTicksNS();
+}
+
+// Negative results leave the current list.
+enum { goBack = -1, pickedFile = -2, openSettings = -3 };
+static int pickRow(const char *title, const char *const *rows, int count, int selected) {
+    enum { visible = 8, top = 188, height = 19 };
+    int first = 0;
+    while (!closing && !SDL_GetAtomicPointer(&chosen)) {
+        first = SDL_clamp(first, selected - visible + 1, selected);
+        ink(0x15122b);
+        SDL_RenderClear(renderer);
+        ink(0xffffff);
+        if (banner) drawBanner();
+        else SDL_RenderDebugText(renderer, 200, 76, "Ectoplasm");
+        ink(0x74ece4);
+        SDL_RenderDebugTextFormat(renderer, 18, 170, "%.43s", title);
+        SDL_RenderDebugTextFormat(renderer, 382, 170, "%d / %d", selected + 1, count);
+        for (int i = first; i < count && i < first + visible; ++i) {
+            int y = top + (i - first) * height;
+            ink(i == selected ? 0x62459a : 0x241e40);
+            SDL_RenderFillRect(renderer, &(SDL_FRect){12, y, 456, height - 2});
+            ink(i == selected ? 0xffffff : 0xddd5f6);
+            SDL_RenderDebugTextFormat(renderer, 20, y + 6, "%s %.51s", i == selected ? ">" : " ", rows[i]);
+        }
+        ink(0xc3b5e0);
+        SDL_RenderDebugText(renderer, 18, 347, "Up / Down    Enter: Select    O: Import     Esc: Back");
+        SDL_RenderPresent(renderer);
+        SDL_Event e;
+        if (!SDL_WaitEventTimeout(&e, animation ? valleyFrameMS : 200)) continue;
+        SDL_Keycode key = 0;
+        if (e.type == SDL_EVENT_KEY_DOWN) {
+            key = e.key.key;
+            if (e.key.repeat && key != SDLK_UP && key != SDLK_DOWN) continue;
+            if ((e.key.mod & COMMAND) && key == SDLK_Q) closing = true;
+        } else if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+            switch (e.gbutton.button) {
+                case SDL_GAMEPAD_BUTTON_DPAD_UP: key = SDLK_UP; break;
+                case SDL_GAMEPAD_BUTTON_DPAD_DOWN: key = SDLK_DOWN; break;
+                case SDL_GAMEPAD_BUTTON_SOUTH: key = SDLK_RETURN; break;
+                case SDL_GAMEPAD_BUTTON_EAST: key = SDLK_ESCAPE; break;
+            }
+        } else if (e.type == SDL_EVENT_MOUSE_WHEEL) key = e.wheel.y > 0 ? SDLK_UP : SDLK_DOWN;
+        else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+            SDL_ConvertEventToRenderCoordinates(renderer, &e);
+            if (e.button.y >= 340 && e.button.x > 350) return goBack;
+            if (e.button.y >= 340 && e.button.x > 245) { openDialog(); continue; }
+            int row = first + (int)((e.button.y - top) / height);
+            if (e.button.y >= top && row < first + visible && row < count && e.button.x >= 12 && e.button.x < 468)
+                return row;
+        } else handle(&e);
+#ifdef __APPLE__
+        int command = menu_take();
+        if (command == menuOpen) key = SDLK_O;
+        if (command == menuSettings) return openSettings;
+#endif
+        switch (key) {
+            case SDLK_UP: selected = (selected + count - 1) % count; break;
+            case SDLK_DOWN: selected = (selected + 1) % count; break;
+            case SDLK_PAGEUP: selected = SDL_max(0, selected - visible); break;
+            case SDLK_PAGEDOWN: selected = SDL_min(count - 1, selected + visible); break;
+            case SDLK_RETURN: case SDLK_KP_ENTER: return selected;
+            case SDLK_ESCAPE: return goBack;
+            case SDLK_O: openDialog(); break;
+        }
+    }
+    return closing ? goBack : pickedFile;
+}
+
+static void controllers(void) {
+    int system = 0;
+    for (;;) {
+        system = pickRow("Settings / Controller", systemNames, SystemCount, system);
+        if (system < 0) return;
+        Layout edited = loadLayout(system);
+        int row = 0;
+        for (;;) {
+            char labels[16][40];
+            const char *rows[18];
+            for (int i = 0; i < 16; ++i) {
+                SDL_snprintf(labels[i], sizeof labels[i], "%-12s ->  %s", buttonNames[i], buttonNames[edited.input[i]]);
+                rows[i] = labels[i];
+            }
+            rows[16] = "Restore defaults";
+            rows[17] = "Back";
+            row = pickRow(systemNames[system], rows, 18, row);
+            if (row < 0 || row == 17) break;
+            if (row == 16) edited = standardLayout;
+            else {
+                int input = pickRow("Map to input (swaps assignments)", buttonNames, 16, edited.input[row]);
+                if (input < 0) continue;
+                assignButton(&edited, row, input);
+            }
+            char *path = layoutPath(system);
+            if (!path || !SDL_SaveFile(path, &edited, sizeof edited))
+                SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Settings", "Could not save controller settings.", window);
+            SDL_free(path);
+            if (system == activeSystem) layout = edited;
+        }
+    }
+}
+
+static void browse(bool settings) {
+    beginMenu();
+    if (settings) controllers();
+    else {
+        int total = 0, count = 0;
+        char **names = SDL_GlobDirectory(games, "*", 0, &total);
+        Game *list = SDL_calloc(total + 1, sizeof *list);
+        const char **rows = SDL_calloc(total + 1, sizeof *rows);
+        for (int i = 0; i < total && list && rows; ++i) {
+            int system = cartridgeSystem(names[i]);
+            if (system < 0 || names[i][0] == '.') continue;
+            char *path = NULL;
+            SDL_PathInfo info;
+            if (SDL_asprintf(&path, "%s/%s", games, names[i]) < 0) continue;
+            if (!SDL_GetPathInfo(path, &info) || info.type != SDL_PATHTYPE_FILE) {
+                SDL_free(path);
+                continue;
+            }
+            list[count++] = (Game){path, system, lastPlayed(path)};
+        }
+        SDL_free(names);
+        enum { builtIn = SystemCount + 1, importFile, settingsRow };
+        const char *home[] = {"Recently Played", [builtIn] = "Built-in paddle game",
+                              [importFile] = "Import cartridge...", [settingsRow] = "Settings"};
+        for (int i = 0; i < SystemCount; ++i) home[i + 1] = systemNames[i];
+        int section = count ? 0 : builtIn;
+        while (!closing && !SDL_GetAtomicPointer(&chosen)) {
+            int choice = pickRow("Library", home, SDL_arraysize(home), section);
+            if (choice == openSettings) { controllers(); continue; }
+            if (choice < 0) break;
+            section = choice;
+            if (section == builtIn) choose("");
+            else if (section == importFile) openDialog();
+            else if (section == settingsRow) controllers();
+            else {
+                if (count) SDL_qsort(list, count, sizeof *list, section ? alphabetical : newest);
+                int matches = 0;
+                for (int i = 0; i < count; ++i) {
+                    if (section ? list[i].system == section - 1 : list[i].played != 0)
+                        rows[matches++] = SDL_strrchr(list[i].path, '/') + 1;
+                }
+                if (!matches) {
+                    const char *empty[] = {"No games yet. Back to library"};
+                    pickRow(home[section], empty, 1, 0);
+                } else {
+                    int row = pickRow(home[section], rows, matches, 0);
+                    if (row >= 0) {
+                        char *path = NULL;
+                        if (SDL_asprintf(&path, "%s/%s", games, rows[row]) > 0) choose(path);
+                        SDL_free(path);
+                    }
+                }
+            }
+        }
+        for (int i = 0; i < count; ++i) SDL_free(list[i].path);
+        SDL_free(list);
+        SDL_free(rows);
+    }
+    endMenu();
+}
+
+// Ask before handing the selection to Blood, so Back leaves the current game intact.
+static bool startOver;
+static bool confirmGame(void) {
+    char *path = SDL_SetAtomicPointer(&chosen, NULL);
+    if (!path) return false;
+    startOver = false;
+    if (lastPlayed(path)) {
+        const char *options[] = {"Continue where you left off", "Power On (keep battery save)", "Cancel"};
+        beginMenu();
+        const char *name = SDL_strrchr(path, '/');
+        int answer = pickRow(name ? name + 1 : path, options, 3, 0);
+        endMenu();
+        if (answer < 0 || answer == 2) {
+            SDL_free(path);
+            return false;
+        }
+        startOver = answer == 1;
+    }
+    SDL_free(SDL_SetAtomicPointer(&chosen, path));
+    return true;
+}
+
+uint64_t gba_window_library(void) {
+    if (!gba_window_open(240, 183, 1, 60, 0)) return 2;
+    SDL_SetWindowTitle(window, "Ectoplasm Library");
+    do {
+        browse(false);
+        if (!SDL_GetAtomicPointer(&chosen)) break;
+    } while (!closing && !confirmGame());
+    bool picked = !closing && SDL_GetAtomicPointer(&chosen);
+    gba_window_close();
+    return picked;
+}

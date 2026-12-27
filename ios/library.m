@@ -1,13 +1,21 @@
 // The list of cartridges. They live in the app's Documents folder, which the
 // Files app shows, together with their saves.
 #import "host.h"
+#import "gamepad.h"
+#include "../native/valley.h"
+#import <QuartzCore/QuartzCore.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 @interface Library () <UIDocumentPickerDelegate>
 @end
 
 @implementation Library {
-    NSArray<NSString *> *names;
+    NSArray<NSArray<NSString *> *> *sections;
+    NSArray<NSString *> *titles;
+    UIImageView *banner;
+    NSTimer *breeze;
+    CGContextRef canvas;
+    Valley *landscape;
 }
 
 + (NSString *)folder {
@@ -55,19 +63,131 @@ static BOOL isCartridge(NSString *name) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Games";
+    self.title = @"Library";
+    banner = [[UIImageView alloc] initWithImage:[UIImage imageNamed:@"valley.bmp"]];
+    banner.contentMode = UIViewContentModeScaleAspectFit;
+    banner.accessibilityLabel = @"Ectoplasm";
+    banner.isAccessibilityElement = YES;
+    self.tableView.tableHeaderView = banner;
     [self.tableView registerClass:UITableViewCell.class forCellReuseIdentifier:@"game"];
-    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose
+    if (!self.initial) self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose
         target:self action:@selector(close)];
-    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"Import"
+    UIBarButtonItem *pick = [[UIBarButtonItem alloc] initWithTitle:@"Import"
         style:UIBarButtonItemStylePlain target:self action:@selector(pick)];
+    UIBarButtonItem *settings = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"gearshape"]
+        menu:[self settings]];
+    settings.accessibilityLabel = @"Settings";
+    self.navigationItem.rightBarButtonItems = @[pick, settings];
+}
+
+- (void)drawBanner {
+    if (!banner.window || banner.frame.size.height < self.tableView.contentOffset.y) return;
+    unsigned tick = (unsigned)fmod(CACurrentMediaTime() * 1000 / valleyFrameMS, valleyFrames);
+    valleyFrame(CGBitmapContextGetData(canvas), *landscape, tick);
+    CGImageRef image = CGBitmapContextCreateImage(canvas);
+    banner.image = [UIImage imageWithCGImage:image];
+    CGImageRelease(image);
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    UIImage *still = [UIImage imageNamed:@"valley.bmp"];
+    banner.image = still;
+    if (UIAccessibilityIsReduceMotionEnabled() || CGImageGetWidth(still.CGImage) != valleyWidth ||
+        CGImageGetHeight(still.CGImage) != valleyHeight) return;
+    CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
+    canvas = CGBitmapContextCreate(NULL, valleyWidth, valleyHeight, 8, valleyWidth * 4, rgb,
+        kCGBitmapByteOrder32Little | (CGBitmapInfo)kCGImageAlphaPremultipliedFirst);
+    CGColorSpaceRelease(rgb);
+    if (!canvas) return;
+    landscape = malloc(sizeof(Valley));
+    if (!landscape) return;
+    CGContextDrawImage(canvas, CGRectMake(0, 0, valleyWidth, valleyHeight), still.CGImage);
+    memcpy(landscape, CGBitmapContextGetData(canvas), sizeof(Valley));
+    __weak Library *weak = self;
+    breeze = [NSTimer scheduledTimerWithTimeInterval:valleyFrameMS / 1000.0 repeats:YES
+        block:^(NSTimer *_) { [weak drawBanner]; }];
+}
+
+- (void)viewDidDisappear:(BOOL)animated {
+    [super viewDidDisappear:animated];
+    [breeze invalidate];
+    breeze = nil;
+    if (canvas) CGContextRelease(canvas);
+    canvas = NULL;
+    free(landscape);
+    landscape = NULL;
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    CGFloat width = self.tableView.bounds.size.width;
+    CGFloat height = floor(width / 3);
+    if (banner.frame.size.height != height) {
+        banner.frame = CGRectMake(0, 0, width, height);
+        self.tableView.tableHeaderView = banner;
+    }
+}
+
+- (UIMenu *)settings {
+    UIDeferredMenuElement *profiles = [UIDeferredMenuElement elementWithUncachedProvider:^(void (^show)(NSArray<UIMenuElement *> *)) {
+        NSMutableArray *systems = [NSMutableArray array];
+        for (int system = 0; system < SystemCount; ++system) {
+            Layout layout = gamepad_layout(system);
+            NSMutableArray *buttons = [NSMutableArray array];
+            for (int i = 0; i < 16; ++i) {
+                NSMutableArray *choices = [NSMutableArray array];
+                for (int j = 0; j < 16; ++j) {
+                    UIAction *assign = [UIAction actionWithTitle:@(buttonNames[j]) image:nil identifier:nil handler:^(UIAction *_) {
+                        Layout next = gamepad_layout(system);
+                        assignButton(&next, i, j);
+                        gamepad_save(system, next);
+                    }];
+                    if (layout.input[i] == j) assign.state = UIMenuElementStateOn;
+                    [choices addObject:assign];
+                }
+                NSString *label = [NSString stringWithFormat:@"%s → %s", buttonNames[i], buttonNames[layout.input[i]]];
+                [buttons addObject:[UIMenu menuWithTitle:label children:choices]];
+            }
+            [buttons addObject:[UIAction actionWithTitle:@"Restore Defaults" image:nil identifier:nil
+                handler:^(UIAction *_) { gamepad_save(system, standardLayout); }]];
+            [systems addObject:[UIMenu menuWithTitle:@(systemNames[system]) children:buttons]];
+        }
+        show(systems);
+    }];
+    return [UIMenu menuWithTitle:@"Controller Settings" children:@[profiles]];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     NSArray *all = [NSFileManager.defaultManager contentsOfDirectoryAtPath:Library.folder error:nil];
-    names = [[all filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSString *name, id _) { return isCartridge(name); }]]
-        sortedArrayUsingSelector:@selector(localizedStandardCompare:)];
+    NSMutableArray *groups = [NSMutableArray array], *labels = [NSMutableArray array];
+    NSMutableDictionary<NSString *, NSDate *> *dates = [NSMutableDictionary dictionary];
+    for (int system = 0; system < SystemCount; ++system) {
+        NSMutableArray *group = [NSMutableArray array];
+        for (NSString *name in all) {
+            if ([name hasPrefix:@"."] || cartridgeSystem(name.UTF8String) != system) continue;
+            NSString *path = [Library.folder stringByAppendingPathComponent:name];
+            BOOL directory;
+            if (![NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&directory] || directory) continue;
+            [group addObject:name];
+            NSString *state = [path stringByAppendingString:@".blood.state0"];
+            NSDictionary *attributes = [NSFileManager.defaultManager attributesOfItemAtPath:state error:nil];
+            if (attributes.fileSize) dates[name] = attributes.fileModificationDate;
+        }
+        if (group.count) {
+            [groups addObject:[group sortedArrayUsingSelector:@selector(localizedStandardCompare:)]];
+            [labels addObject:@(systemNames[system])];
+        }
+    }
+    if (dates.count) {
+        [groups insertObject:[dates keysSortedByValueUsingComparator:^NSComparisonResult(NSDate *a, NSDate *b) {
+            return [b compare:a];
+        }] atIndex:0];
+        [labels insertObject:@"Recently Played" atIndex:0];
+    }
+    sections = [groups arrayByAddingObject:@[@""]];
+    titles = [labels arrayByAddingObject:@"Built-in"];
     [self.tableView reloadData];
 }
 
@@ -87,29 +207,56 @@ static BOOL isCartridge(NSString *name) {
     [self finish:path problem:problem];
 }
 
-- (void)finish:(NSString *)path problem:(NSString *)problem {
-    [self.presentingViewController dismissViewControllerAnimated:YES completion:^{
-        if (path) self.choose(path);
-        else self.tell(problem);
-    }];
+- (void)launch:(NSString *)path resume:(BOOL)resume {
+    self.choose(path, resume);
+    [self.presentingViewController dismissViewControllerAnimated:YES completion:nil];
 }
 
-- (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section { return names.count + 1; }
+- (void)finish:(NSString *)path problem:(NSString *)problem {
+    if (!path) {
+        UIAlertController *error = [UIAlertController alertControllerWithTitle:@"This file cannot be used."
+            message:problem preferredStyle:UIAlertControllerStyleAlert];
+        [error addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:error animated:YES completion:nil];
+        return;
+    }
+    NSString *state = [path stringByAppendingString:@".blood.state0"];
+    if (!path.length || ![NSFileManager.defaultManager attributesOfItemAtPath:state error:nil].fileSize) {
+        [self launch:path resume:YES];
+        return;
+    }
+    UIAlertController *ask = [UIAlertController alertControllerWithTitle:path.lastPathComponent
+        message:@"Continue where you left off or power on with your battery save?" preferredStyle:UIAlertControllerStyleAlert];
+    [ask addAction:[UIAlertAction actionWithTitle:@"Continue" style:UIAlertActionStyleDefault
+        handler:^(UIAlertAction *_) { [self launch:path resume:YES]; }]];
+    [ask addAction:[UIAlertAction actionWithTitle:@"Power On" style:UIAlertActionStyleDefault
+        handler:^(UIAlertAction *_) { [self launch:path resume:NO]; }]];
+    [ask addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:ask animated:YES completion:nil];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)table { return sections.count; }
+- (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section { return sections[section].count; }
+- (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section { return titles[section]; }
 
 - (NSString *)tableView:(UITableView *)table titleForFooterInSection:(NSInteger)section {
-    return @"Import a cartridge, or put it in the Ectoplasm folder with the Files app. Games continue where you left them.";
+    if (section + 1 != sections.count) return nil;
+    return @"Import a cartridge, or put it in the Ectoplasm folder with the Files app.";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)at {
     UITableViewCell *cell = [table dequeueReusableCellWithIdentifier:@"game" forIndexPath:at];
     UIListContentConfiguration *content = cell.defaultContentConfiguration;
-    content.text = at.row ? names[at.row - 1].stringByDeletingPathExtension : @"Built-in paddle game";
+    NSString *name = sections[at.section][at.row];
+    content.text = name.length ? name.stringByDeletingPathExtension : @"Built-in paddle game";
+    if (name.length) content.secondaryText = name.pathExtension.uppercaseString;
     cell.contentConfiguration = content;
     return cell;
 }
 
 - (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)at {
-    [self finish:at.row ? [Library.folder stringByAppendingPathComponent:names[at.row - 1]] : @"" problem:nil];
+    [table deselectRowAtIndexPath:at animated:YES];
+    NSString *name = sections[at.section][at.row];
+    [self finish:name.length ? [Library.folder stringByAppendingPathComponent:name] : @"" problem:nil];
 }
-
 @end

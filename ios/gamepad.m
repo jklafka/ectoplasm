@@ -3,6 +3,34 @@
 #import "gamepad.h"
 #import <GameController/GameController.h>
 
+// The emulator reads a snapshot while UIKit edits the saved profile.
+static Layout active;
+static int selected;
+
+static NSString *layoutKey(int system) {
+    return [NSString stringWithFormat:@"Controller-%d", system];
+}
+
+Layout gamepad_layout(int system) {
+    NSData *data = [NSUserDefaults.standardUserDefaults dataForKey:layoutKey(system)];
+    return readLayout(data.bytes, data.length);
+}
+
+void gamepad_select(const char *path) {
+    @synchronized (GCController.class) {
+        selected = cartridgeSystem(path);
+        if (selected < 0) selected = Advance;
+        active = gamepad_layout(selected);
+    }
+}
+
+void gamepad_save(int system, Layout layout) {
+    @synchronized (GCController.class) {
+        [NSUserDefaults.standardUserDefaults setObject:[NSData dataWithBytes:&layout length:sizeof layout] forKey:layoutKey(system)];
+        if (system == selected) active = layout;
+    }
+}
+
 // One gamepad is always the first. With several, keep the order they came in,
 // so that players do not trade places.
 static GCController *controller(unsigned index) {
@@ -13,7 +41,7 @@ static GCController *controller(unsigned index) {
     return found[index];
 }
 
-static void readPad(uint64_t *bits, unsigned index) {
+static void readPad(uint64_t *bits, unsigned index, Layout layout) {
     GCExtendedGamepad *g = controller(index).extendedGamepad;
     if (!g) return;
     GCControllerDirectionPad *stick = g.leftThumbstick;
@@ -27,12 +55,14 @@ static void readPad(uint64_t *bits, unsigned index) {
         g.dpad.left.pressed || stick.xAxis.value < -edge, g.dpad.right.pressed || stick.xAxis.value > edge,
     };
     for (unsigned i = 0; i < sizeof state / sizeof *state; ++i)
-        if (state[i]) bits[3] |= 1ULL << (index * 16 + i);
+        if (state[i]) bits[3] |= 1ULL << (index * 16 + layout.input[i]);
 }
 
 void gamepad_read(uint64_t *bits) {
-    readPad(bits, 0);
-    readPad(bits, 1);
+    Layout layout;
+    @synchronized (GCController.class) { layout = active; }
+    readPad(bits, 0, layout);
+    readPad(bits, 1, layout);
 }
 
 // The first player's controller, or an empty name.
