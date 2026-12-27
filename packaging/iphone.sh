@@ -4,7 +4,7 @@ set -eu
 xcodebuild build -quiet -project ios/Ectoplasm.xcodeproj -scheme Ectoplasm -configuration Release \
     -destination generic/platform=iOS -derivedDataPath target/ios CODE_SIGNING_ALLOWED=NO IPHONEOS_DEPLOYMENT_TARGET=17.4
 app=target/ios/Build/Products/Release-iphoneos/Ectoplasm.app
-lipo -verify_arch arm64 "$app/Ectoplasm"
+lipo "$app/Ectoplasm" -verify_arch arm64
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 ditto "$app" "$stage/Payload/Ectoplasm.app"

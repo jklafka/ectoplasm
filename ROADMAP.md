@@ -383,7 +383,7 @@ gamepad has been tested, alone or as a pair, including its reported name for a c
 
 ## Nintendo 3DS plan
 
-Steps 1 to 3 are done, except for save states. The target is the Mac, and *Ocarina of Time 3D* (USA,
+Steps 1 to 4 are done, except for save states, and the iPhone can play as well. *Ocarina of Time 3D* (USA,
 revision 1) is the first test game. *Majora's Mask 3D* comes later. Only decrypted
 cartridges are planned, so no keys or system files from a console are needed.
 
@@ -396,10 +396,20 @@ sound, so Ectoplasm provides those calls itself.
    saves on disk. Save states, rewind and sharing with other devices are missing.
 4. **Sound.** Done: 24 voices, compressed samples, filters, and the echo that games add themselves.
 5. **Majora's Mask 3D.**
-6. **iPhone.** Nothing in the way of speed needs translated code, which apps there
-   normally cannot run. Choosing a 3DS cartridge there runs a speed test. An Apple M4 reached
-   100 pictures a second on average over the first minute of *Ocarina of Time 3D*, 82 in the slowest second and 155
-   without drawing dots. No iPhone was measured yet, so decide after that.
+6. **iPhone.** Playable: both screens, touch, a circle pad, all buttons, sound and
+   saves. So far this was only tried in the simulator. A game that falls behind
+   there fades out briefly and does not crackle. Nothing in the way of speed
+   needs translated code, which apps there normally cannot run. Next come longer play on a phone, with
+   its heat, and drawing on the graphics chip if the numbers call for it.
+
+Pictures a second over the first minute of *Ocarina of Time 3D*. The console shows 60.
+
+| Device | Average | Slowest second | First 10 s | Last 10 s | Without dots |
+|---|---|---|---|---|---|
+| Mac, Apple M4 | 100 | 82 | 160 | 93 | 155 |
+| iPhone 16 Pro Max | 78 | 61 | 134 | 67 | 135 |
+
+The forest is heavier than that minute, so a phone may fall below 60 there. That is not measured yet.
 
 Step 3 was meant to need the graphics hardware and translated game code. A
 profile showed otherwise: game code takes a small part of the time, and most

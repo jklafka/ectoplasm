@@ -438,9 +438,11 @@ priv fn serve_file(mut c: Ctr, at: u64, command: u32) needs { std.sys.Fs } {
             let to = request_word(mut c, 5)
             let bytes = if saved { c.system.files[start].data.slice(from, from + count) } else { read_part(c.path, start + from, count) }
             put_bytes(mut c, to, bytes.view_of())
-            // A cartridge gives about 16 bytes in a microsecond.
-            c.ticks += bytes.len() * 16
             reply(mut c, command, OK, 1, [bytes.len().to_u32()])
+            // A cartridge gives about 16 bytes in a microsecond. Only this thread
+            // waits for them. Others go on, such as the one that makes the sound.
+            let done = c.ticks + bytes.len() * 16
+            park(mut c, .Asleep, done)
         },
         0x803 => {
             let from = wide(request_word(mut c, 1), request_word(mut c, 2))

@@ -1,6 +1,6 @@
 # Guide
 
-A Game Boy, Game Boy Advance, NES and Super Nintendo emulator for macOS, Windows, Linux and iPhone, with early support for the Nintendo 3DS on computers, written in [Blood](https://github.com/anomalyco/blood).
+A Game Boy, Game Boy Advance, NES and Super Nintendo emulator for macOS, Windows, Linux and iPhone, with early support for the Nintendo 3DS, written in [Blood](https://github.com/anomalyco/blood).
 Play the built-in paddle game or load an external `.gba`, `.nes` or `.sfc` file. No external ROMs or BIOS files are included.
 
 The [cartridge](../src/paddle.blood) contains
@@ -144,12 +144,12 @@ renew it. Your games and saves stay unless you delete the app.
 
 **Games** lists your cartridges and imports more. They are in the Ectoplasm folder
 in the Files app, next to their saves, so back up that folder. **Menu** has save
-states, fast forward, sound and reset. Hold ◀◀ to rewind and ▶▶ to fast forward.
+states, fast forward, sound and reset. The button next to it pauses the game and resumes it. Hold ◀◀ to rewind and ▶▶ to fast forward.
 Choose the gear in **Games** to change gamepad controls. The controls file, a hardware keyboard
 and the light gun are not supported on the phone.
 
 The app saves when you leave it. Choose **Continue** when you select the game again. If the game has written a newer battery save since then, it starts from
-that save instead. The phone's silent switch also silences games.
+that save instead. Games play sound in the phone's silent mode too. Use the volume buttons or **Menu > Sound On or Off**.
 
 ## Your games
 
@@ -349,7 +349,7 @@ that draw 239 lines show the middle 224.
 ```
 
 This is new and has only been tried with *Ocarina of Time 3D* on a Mac with Apple silicon. Other games may well stop. *Majora's Mask 3D* stays black for now. The cartridge must be decrypted,
-as a `.3ds`, `.cci` or `.cxi` file. The iPhone app cannot play them yet, but [measures its speed](#speed-of-3ds-games) with them.
+as a `.3ds`, `.cci` or `.cxi` file. The iPhone app plays them too, [with touch controls](#3ds-games-on-an-iphone).
 
 The window shows both screens. Click or drag on the lower one to touch it.
 
@@ -367,6 +367,19 @@ Save states, rewind and sharing with other devices do not work for these games y
 In the library they always start from power-on, and **Recently Played** goes by their last save.
 The bar at the bottom stays away, because games have touch buttons there.
 
+### 3DS games on an iPhone
+
+Import the cartridge under **Games**, or copy it into the Ectoplasm folder with the
+Files app. Both screens show one above the other, upright or sideways. Touch the lower one
+as on the console. Slide the round pad on the left to move. The small D-pad is
+next to it, or below it when the phone lies sideways. With a gamepad, the left stick
+is the circle pad.
+
+The game pauses while the app is out of sight. What you saved in the game is
+kept, but there are no save states yet, so save before you close the app. **Menu >
+Pictures per Second** shows how fast the game runs in the corner of the picture, out of 60.
+It works for every console.
+
 ### Speed of 3DS games
 
 ```sh
@@ -377,9 +390,11 @@ This runs the first minute of the game twice, as fast as it can and without inpu
 prints the average pictures per second, the slowest second, and how fast it is
 without drawing dots. The console shows 60.
 
-On an iPhone, choose a 3DS cartridge under **Games**. The test takes a few minutes
-and shows the game while it runs, then tells the same numbers. Start the app from the
-home screen for this and not from Xcode, whose debugger slows it down, and leave it open.
+To run it on an iPhone that is connected to a Mac, with a cartridge in the app's folder:
+
+```sh
+xcrun devicectl device process launch --console --device PHONE io.github.jklafka.ectoplasm.ios --speed game.3ds
+```
 
 ## Save states
 
