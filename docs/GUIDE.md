@@ -1,6 +1,6 @@
 # Guide
 
-A Game Boy, Game Boy Advance, NES and Super Nintendo emulator for macOS, Linux and iPhone written in [Blood](https://github.com/anomalyco/blood).
+A Game Boy, Game Boy Advance, NES and Super Nintendo emulator for macOS, Linux and iPhone, with early support for the Nintendo 3DS on computers, written in [Blood](https://github.com/anomalyco/blood).
 Play the built-in paddle game or load an external `.gba`, `.nes` or `.sfc` file. No external ROMs or BIOS files are included.
 
 The [cartridge](../src/paddle.blood) contains
@@ -317,6 +317,31 @@ The picture is always 256×224. The high-resolution modes blend each pair of
 half-width pixels, interlaced pictures show one field at a time, and games
 that draw 239 lines show the middle 224.
 
+## Nintendo 3DS cartridges
+
+```sh
+./target/ectoplasm --play "$HOME/Downloads/game.3ds"
+```
+
+This is new and has only been tried with *Ocarina of Time 3D* on a Mac with Apple silicon. It plays
+without sound, and other games may well stop. The cartridge must be decrypted,
+as a `.3ds`, `.cci` or `.cxi` file. The iPhone app does not open them yet.
+
+The window shows both screens. Click or drag on the lower one to touch it.
+
+| 3DS | Key | Gamepad |
+|---|---|---|
+| Circle pad | W / A / S / D | Left stick |
+| D-pad | Arrow keys | D-pad |
+| A / B / X / Y | J / K / H / L | A / B / X / Y |
+| L / R | U / I | L1 / R1 |
+| Start / Select | Return / Shift | Menu / Options |
+
+Save inside the game, as on the console. The player keeps everything a game
+has saved in one file next to the cartridge, such as `game.3ds.blood.sav`.
+Save states, rewind, sound and sharing with other devices do not work for these games yet.
+The bar at the bottom stays away, because games have touch buttons there.
+
 ## Save states
 
 | Action | Default key |
@@ -387,10 +412,10 @@ Use lowercase WASD, J/K and U/I, with `t` for Start, `h` for Select, `x` and
 Capitals are the second player's buttons. For the NES light gun, `10:-@120,80!`
 aims at a pixel and `!` holds the trigger.
 
-Nintendo 3DS cartridges cannot be played yet. For work on them a decrypted one
-can be run like a replay, and both screens are written as one picture. WASD
-moves the circle pad and in capitals the D-pad, and `@X,Y` touches the lower
-screen. `log` at the end lists what the game asks of the system.
+For Nintendo 3DS cartridges there is `--ctr` instead, which writes both screens as one
+picture. WASD moves the stick and in capitals the D-pad, and `@X,Y` touches
+the lower screen. It starts with the saves next to the cartridge, but writes
+them only with `save` at the end. `log` there lists what the game asks of the system.
 
 ```sh
 ./target/ectoplasm --ctr game.3ds 400:- 5:t 100:- 4:-@160,120 60:- > screens.ppm

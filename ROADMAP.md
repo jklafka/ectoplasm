@@ -379,48 +379,42 @@ gamepad has been tested, alone or as a pair, including its reported name for a c
 
 ## Nintendo 3DS plan
 
-Steps 1 and 2 are done. The target is the Mac, and *Ocarina of Time 3D* (USA,
+Steps 1 to 3 are done, except for save states. The target is the Mac, and *Ocarina of Time 3D* (USA,
 revision 1) is the first test game. *Majora's Mask 3D* comes later. Only decrypted
 cartridges are planned, so no keys or system files from a console are needed.
 
-The console differs from the others here in three ways. Games lean on its
-operating system for threads, memory, files and sound, so Ectoplasm has to
-provide those calls itself. It has a 3D graphics chip. Its processor runs at
-268 MHz, while a loop of simple instructions runs at very roughly 70 million a
-second in the GBA core on an Apple M4.
+Games lean on the console's operating system for threads, memory, files and
+sound, so Ectoplasm provides those calls itself.
 
-A scan of Ocarina's program found 23 different system calls and about a dozen
-named services, chiefly graphics, input, files, sound and settings. More may
-turn up when it runs.
-
-1. **Start up.** Load the cartridge and its memory layout. Add the ARMv6 and
-   floating-point instructions with tests, then the system calls and services
-   that Ocarina's start needs.
-2. **First picture.** Run the graphics chip's commands and vertex programs, and
-   draw on the processor, slowly but correctly, up to the title screen.
-   Decide here whether to go on.
-3. **Playable on the Mac.** Draw with the graphics hardware, translate game code
-   to Mac code while it runs, and add both screens, touch by mouse, the circle
-   pad and saves. This step probably needs some C and Metal beside Blood.
+1. **Start up.** Done. The cartridge, its memory, the processor, the system calls and the services.
+2. **First picture.** Done. The graphics chip's commands and vertex programs, drawn on the processor.
+3. **Playable on the Mac.** Done: both screens, touch by mouse, the circle pad and
+   saves on disk. Save states, rewind and sharing with other devices are missing.
 4. **Sound, then Majora's Mask 3D.**
-5. **iPhone.** Apps there normally cannot translate code while running, so full
-   speed is doubtful. Measure first, then decide.
+5. **iPhone.** Nothing in the way of speed needs translated code, which apps there
+   normally cannot run. Measure first, then decide.
 
-*Ocarina of Time 3D* boots, shows its title scene, takes buttons and touches,
-makes a new file and plays the opening up to Link's house. That is as far as it
-was tried: no gameplay, and its saves are kept in memory and lost at the end. A
-run of 600 pictures up to the title scene takes 11 seconds on an Apple M4, a
-little slower than the console. The processor was compared with Unicorn on 90,000
+Step 3 was meant to need the graphics hardware and translated game code. A
+profile showed otherwise: game code takes a small part of the time, and most
+went into drawing dots one by one. Textures are now unpacked once and kept,
+hidden dots are dropped before their colour is worked out, vertex programs are
+decoded once, and triangles are drawn in bands on all processor cores. All of
+it stays in Blood, and the pictures are the same dot for dot as before.
+
+SPEED
+
+@@PLAYED
+
+The processor was compared with Unicorn on 90,000
 random instructions. One in 200 differs, always in floating point: the last
 digit or the overflow of 64-bit numbers, or the sign of "not a number".
 
 Known gaps: no sound (games are told that it works), light computed by the
 graphics chip, geometry programs, procedural, cube and shadow textures, smaller
 copies of textures, gas, the letters of the system, memory that is given back is
-not used again, and clocks are counted as one for each instruction.
+not used again, and clocks are counted as one for each instruction. The clock always starts at the same date.
 
-3DS cartridges run only from a separate test command,
-and the player refuses them. The work follows public documentation such as
+The work follows public documentation such as
 [3dbrew](https://www.3dbrew.org/wiki/Main_Page). Existing emulators are under the GPL and this
 project under the MIT license, so their code is not copied.
 

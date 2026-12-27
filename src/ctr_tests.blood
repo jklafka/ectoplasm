@@ -128,6 +128,80 @@ test "two 3DS triangles that share a side fill a square once" {
     }
 }
 
+test "large 3DS triangles drawn in bands leave no line out" {
+    provide { std.tasks.PoolTasks } {
+        let c = drawing_test()
+        // 128 by 256 dots, and only lines 3 to 250 of them.
+        for change in [(0x41u32, 0x450000u32), (0x43, 0x460000), (0x11e, 0x010ff080), (0x65, 3), (0x66, 3 << 16), (0x67, (250 << 16) | 127)] {
+            write_reg(mut c, change.0, change.1, 15)
+        }
+        let places: [(u32, u32); 6] = [(MINUS24, MINUS24), (ONE24, MINUS24), (MINUS24, ONE24), (ONE24, MINUS24), (ONE24, ONE24), (MINUS24, ONE24)]
+        for i in 0..6 {
+            give24(mut c, places[i].0, places[i].1, 0xbe0000, ONE24)
+            give24(mut c, 0x3d0000, 0, 0, 0)
+        }
+        flush(mut c)
+        assert c.gpu.bands.len() > 1 && c.gpu.dots == 128 * 248 && c.gpu.waiting.is_empty()
+        for y in 0..256u32 {
+            // The lowest line comes last in memory.
+            let wanted: u32 = if y >= 5 && y <= 252 { 0x40000000 } else { 0 }
+            for x in 0..128u32 { assert read32(mut c.cpu.memory, 0x1f000000 + tiled(x, y, 128) * 4) == wanted }
+        }
+    }
+}
+
+test "a kept 3DS texture is unpacked again only when its memory changed" {
+    provide { std.tasks.PoolTasks } {
+        let c = ctr_program([0xeafffffe])
+        let base = picture_place(0x18000000)
+        for i in 0..64u32 { write32(mut c.cpu.memory, 0x1f000000 + i * 4, i) }
+        let at = texture(mut c, base, 8, 8, 0)
+        // The first line of the texture is the last in memory.
+        assert at == 1 && c.gpu.kept[at].dots[56] == 0 && c.gpu.kept[at].dots[0] == 42 && c.gpu.kept[at].dots[7] == 63
+        write32(mut c.cpu.memory, 0x1f000000, 1000)
+        // Within one list of commands memory counts as unchanged, unless it was drawn on.
+        assert texture(mut c, base, 8, 8, 0) == at && c.gpu.kept[at].dots[56] == 0
+        c.gpu.targets.push((base + 60, base + 100))
+        assert texture(mut c, base, 8, 8, 0) == at && c.gpu.kept[at].dots[56] == 1000
+        write32(mut c.cpu.memory, 0x1f000000, 2000)
+        c.gpu.lists += 1
+        drop_textures(mut c)
+        assert texture(mut c, base, 8, 8, 0) == at && c.gpu.kept[at].dots[56] == 2000
+        // Other sizes and kinds at the same place are textures of their own.
+        assert texture(mut c, base, 8, 8, 5) == 2 && c.gpu.kept.len() == 3
+    }
+}
+
+test "3DS blending multiplies by any factor and stays in range" {
+    // Opacity over what is there, for colours and opacity alike.
+    assert blended(0x76760000, 0, 0xff000080, 0x00ff00ff) == 0x807f00bf
+    // Just added up, and taken away the other way round.
+    assert blended(0x11110000, 0, 0xc0204001, 0x80300002) == 0xff504003
+    assert blended(0x11110202, 0, 0x10203040, 0x20104080) == 0x10001040
+    // A colour that does not change, and the smaller of both.
+    assert blended(0x0a0a0000, 0x80ff0040, 0xffffffff, 0x12345678) == 0x80ff0040
+    assert blended(0x11110303, 0, 0x10ff2080, 0x20104090) == 0x10102080
+}
+
+test "3DS programs count places in their constants from an index" {
+    let s = new_shader()
+    // MOV o0,c94[a0]; END
+    s.code[0] = (0x13u32 << 26) | (1u32 << 19) | (126u32 << 12)
+    s.code[1] = 0x88000000
+    s.forms[0] = 15 | (0x1b << 5)
+    for i in 0..96 { s.values[CONSTANTS + i * 4] = i.to_f32() }
+    for pair in [(0i64, 94.0f32), (1, 95.0), (2, 1.0), (33, 1.0), (34, 0.0), (40, 6.0), (-90, 4.0), (200, 94.0)] {
+        s.index[1] = pair.0
+        run_shader(mut s, 0, 0, [0; 4])
+        assert s.values[OUTPUTS] == pair.1
+    }
+    // A new program takes the place of what was worked out for the old one.
+    shader_write(mut s, 0x1b, 0)
+    shader_write(mut s, 0x1c, (0x13u32 << 26) | (37u32 << 12))
+    run_shader(mut s, 0, 0, [0; 4])
+    assert s.values[OUTPUTS] == 5.0
+}
+
 test "a 3DS triangle behind the eye is cut off" {
     provide { std.tasks.PoolTasks } {
         let c = drawing_test()
