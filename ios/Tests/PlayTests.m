@@ -109,6 +109,13 @@ static int differing(NSData *a, NSData *b) {
     XCTAssertGreaterThan(differing(wide, [self look]), 10, @"The paddle ignored the touch in landscape");
 }
 
+// After a tap XCTest waits for the app to idle. Check short-lived messages
+// immediately, before waitForExistence takes its first sample.
+- (BOOL)notice:(NSString *)text within:(NSTimeInterval)timeout {
+    XCUIElement *message = app.staticTexts[text];
+    return message.exists || [message waitForExistenceWithTimeout:timeout];
+}
+
 - (void)testMenusAndContinuing {
     [app.buttons[@"Games"] tap];
     XCTAssert([app.staticTexts[@"paddle"].firstMatch waitForExistenceWithTimeout:5], @"The cartridge is not listed");
@@ -124,7 +131,7 @@ static int differing(NSData *a, NSData *b) {
     sleep(1);
     [self keep:@"menu"];
     [app.buttons[@"Save State"] tap];
-    XCTAssert([app.staticTexts[@"Saved slot 1"] waitForExistenceWithTimeout:5], @"The menu did not reach the player");
+    XCTAssert([self notice:@"Saved slot 1" within:5], @"The menu did not reach the player");
     NSData *left = [self look];
     XCTAssertGreaterThan(differing(start, left), 10);
 
@@ -137,7 +144,7 @@ static int differing(NSData *a, NSData *b) {
     [app.staticTexts[@"paddle"].firstMatch tap];
     XCTAssert([app.buttons[@"Continue"] waitForExistenceWithTimeout:5]);
     [app.buttons[@"Continue"] tap];
-    XCTAssert([app.staticTexts[@"Continued where you left off"] waitForExistenceWithTimeout:10]);
+    XCTAssert([self notice:@"Continued where you left off" within:10]);
     sleep(1);
     [self keep:@"continued"];
     XCTAssertLessThan(differing(left, [self look]), 5, @"The game did not continue where it was left");
