@@ -5,6 +5,8 @@ namespace ectoplasm
 // are in use. A state is always loaded into a new console, so a bad one can
 // never harm the game that runs.
 priv const CTR_STATE: u64 = 0x301
+/// The first version, without what visit_later adds at the end.
+priv const FIRST_CTR_STATE: u64 = 0x300
 priv const ALL_PAGES: u64 = 35329
 
 priv fn small(mut c: Codec, mut value: u32) {
@@ -246,9 +248,6 @@ priv fn visit_system(mut s: System, mut c: Codec) {
     word(mut c, mut s.sound_ready)
     word(mut c, mut s.graphics_page)
     word(mut c, mut s.button_page)
-    word(mut c, mut s.capture)
-    word(mut c, mut s.infrared)
-    long_small(mut c, mut s.parcel)
     flag(mut c, mut s.woken)
     let files = entries(mut c, s.files.len(), 16)
     if c.loading {
@@ -268,7 +267,6 @@ priv fn visit_system(mut s: System, mut c: Codec) {
         small(mut c, mut s.shown[i].format)
     }
     small(mut c, mut s.updates)
-    small(mut c, mut s.motion)
     let jobs = entries(mut c, s.later.len(), 16)
     if c.loading { s.later = Vec.filled(jobs, Later { due: 0, what: 0 }) }
     for i in 0..jobs {
@@ -379,12 +377,21 @@ priv fn ctr_mark(p: Program) -> [u8; 32] {
     std.crypto.sha256(facts.view_of())
 }
 
+/// What states did not have at first.
+priv fn visit_later(mut s: System, mut c: Codec) {
+    small(mut c, mut s.motion)
+    word(mut c, mut s.capture)
+    word(mut c, mut s.infrared)
+    long_small(mut c, mut s.parcel)
+}
+
 priv fn save_ctr_state(mut m: Ctr, mark: [u8; 32]) -> Vec<u8> {
     let c = Codec { data: Vec.with_capacity<u8>(48000000), pos: 0, loading: false, ok: true }
     put_word(mut c.data, STATE_MAGIC)
     put_word(mut c.data, CTR_STATE)
     for i in 0..32 { c.data.push(mark[i]) }
     visit_ctr(mut m, mut c)
+    visit_later(mut m.system, mut c)
     let sum = std.hash.xxh64(c.data.view_of(), 0)
     put_word(mut c.data, sum)
     std.mem.take(mut c.data)
@@ -393,13 +400,15 @@ priv fn save_ctr_state(mut m: Ctr, mark: [u8; 32]) -> Vec<u8> {
 /// Like load_state: an empty result means the state was loaded.
 priv fn load_ctr_state(mut m: Ctr, mark: [u8; 32], move file: Vec<u8>) -> str {
     if file.len() < STATE_HEADER + 8 || get_word(file, 0) != STATE_MAGIC { return "not a save state" }
-    if get_word(file, 8) != CTR_STATE { return "made by another version" }
+    let version = get_word(file, 8)
+    if version != CTR_STATE && version != FIRST_CTR_STATE { return "made by another version" }
     for i in 0..32 { if file[16 + i] != mark[i] { return "made with another ROM" } }
     let end = file.len() - 8
     if std.hash.xxh64(file.view_of()[0..end], 0) != get_word(file, end) { return "damaged" }
     let c = Codec { data: move file, pos: STATE_HEADER, loading: true, ok: true }
     let other = start_program(m.program.clone(), m.path)
     visit_ctr(mut other, mut c)
+    if version == CTR_STATE { visit_later(mut other.system, mut c) }
     if !c.ok || c.pos != end || !plausible_ctr(other) { return "damaged" }
     other.gpu.skips.wanted = m.gpu.skips.wanted
     other.gpu.skips.count = m.gpu.skips.count

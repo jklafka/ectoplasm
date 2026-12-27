@@ -384,7 +384,7 @@ gamepad has been tested, alone or as a pair, including its reported name for a c
 ## Nintendo 3DS plan
 
 Steps 1 to 4 are done, and the iPhone can play as well. *Ocarina of Time 3D* (USA,
-revision 1) is the first test game. *Majora's Mask 3D* comes later. Only decrypted
+revision 1) is the first test game. *Majora's Mask 3D* is the second. Only decrypted
 cartridges are planned, so no keys or system files from a console are needed.
 
 Games lean on the console's operating system for threads, memory, files and
@@ -397,7 +397,7 @@ sound, so Ectoplasm provides those calls itself.
    house, a menu and the forest, and the machine stayed identical to a run without them. Rewind
    and sharing with other devices are missing.
 4. **Sound.** Done: 24 voices, compressed samples, filters, and the echo that games add themselves.
-5. **Majora's Mask 3D.**
+5. **Majora's Mask 3D.** Playable through its opening. Later parts are not tried.
 6. **iPhone.** Playable: both screens, touch, a circle pad, all buttons, sound and
    saves. So far this was only tried in the simulator. A game that falls behind
    there fades out briefly and does not crackle. Nothing in the way of speed
@@ -434,15 +434,25 @@ new run, and played on through the door, the talk with Saria and a short walk
 in front of the house. No fight, dungeon or shop was tried, and nobody has
 played it by hand for long.
 
-*Majora's Mask 3D* starts but stays black: it waits for something after its first list of drawing commands.
+After that, 101 of the 109 areas of *Ocarina* were each opened as young Link, by changing the
+save in memory, and 14 as grown Link. All looked right. The other eight are test rooms that the
+cartridge does not hold. A fight, a purchase, a dungeon's boss and the last scene worked too.
+
+*Majora's Mask 3D* was played from a new file through the ride in the forest, the Lost Woods,
+where Link runs, rolls and jumps, and the fall to his change into a Deku Scrub. Save states there
+continue exactly. It needed the motion sensors, light worked out for every dot, an answer from the
+console's keyboard and from infrared, and one interrupt for two fills at once. Clock Town was seen only
+in the demo behind the title. The game asks for a name with the console's keyboard, which is not drawn: the name is
+always "Player". Its scenes hold about twice the dots of *Ocarina*. On an Apple M4 the scene with Skull Kid ran at 67
+pictures a second, or about 100 with some left out. The Lost Woods ran at about 100. It was not tried on a phone.
 
 The processor was compared with Unicorn on 90,000
 random instructions. One in 200 differs, always in floating point: the last
 digit or the overflow of 64-bit numbers, or the sign of "not a number".
 
 Known gaps in sound: the sound processor's own echo and delay, voices whose piece is
-changed while it plays, surround sound, and the exact curve between samples. Other known gaps: light computed by the
-graphics chip, geometry programs, procedural, cube and shadow textures, smaller
+changed while it plays, surround sound, and the exact curve between samples. Other known gaps: typing on the console's keyboard,
+shadows and the console's own movement, which always lies still, geometry programs, procedural, cube and shadow textures, smaller
 copies of textures, gas, the letters of the system, memory that is given back is
 not used again, and clocks are counted as one for each instruction. The clock always starts at the same date.
 

@@ -372,6 +372,23 @@ test "a 3DS state goes on exactly, and a bad one leaves the game alone" {
     }
 }
 
+test "a 3DS state of the first version still loads" {
+    let c = ctr_program([0xeafffffe])
+    write32(mut c.cpu.memory, 0x200800, 0xdeadbeef)
+    let mark = ctr_mark(c.program)
+    let whole = save_ctr_state(mut c, mark)
+    let added = Codec { data: [], pos: 0, loading: false, ok: true }
+    visit_later(mut c.system, mut added)
+    // The same without what came later, and its own checksum.
+    let old = whole.view_of()[0..whole.len() - 8 - added.data.len()].to_vec()
+    old[8] = 0
+    let sum = std.hash.xxh64(old.view_of(), 0)
+    put_word(mut old, sum)
+    write32(mut c.cpu.memory, 0x200800, 0)
+    assert load_ctr_state(mut c, mark, move old) == "" && read32(mut c.cpu.memory, 0x200800) == 0xdeadbeef
+    assert save_ctr_state(mut c, mark) == whole
+}
+
 test "3DS slots undo a load and back up a newer save" {
     provide { std.sys.MemFs, std.tasks.PoolTasks } {
         let c = ctr_program([0xeafffffe])
