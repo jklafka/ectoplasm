@@ -1,8 +1,6 @@
 // The iOS app: one screen with the picture, touch controls and two menus.
 #import "host.h"
 
-static NSString *const lastGame = @"LastGame";
-
 @interface PausingButton : UIButton
 @property (copy) void (^opened)(BOOL open);
 @end
@@ -26,6 +24,7 @@ static NSString *const lastGame = @"LastGame";
 - (void)openFile:(NSURL *)file;
 - (void)enterCode:(NSString *)code;
 @property (nonatomic) BOOL active;
+@property (nonatomic, readonly) BOOL started;
 @end
 
 @implementation PlayerScreen {
@@ -145,15 +144,7 @@ static NSString *const lastGame = @"LastGame";
     [super viewDidAppear:animated];
     listOpen = NO;
     [self settle];
-    if (started) return;
-    started = YES;
-    // The name is written when the app leaves the screen in good order. After a
-    // crash it is missing, so that a broken game cannot keep the app from opening.
-    NSUserDefaults *settings = NSUserDefaults.standardUserDefaults;
-    NSString *name = [settings stringForKey:lastGame];
-    [settings removeObjectForKey:lastGame];
-    NSString *path = name.length ? [Library.folder stringByAppendingPathComponent:name] : @"";
-    host_start([NSFileManager.defaultManager fileExistsAtPath:path] ? path : @"");
+    if (!started && !self.presentedViewController) [self showGames];
 }
 
 - (BOOL)prefersStatusBarHidden { return YES; }
@@ -179,16 +170,26 @@ static NSString *const lastGame = @"LastGame";
     [self settle];
 }
 
+- (BOOL)started { return started; }
+
+- (void)play:(NSString *)path resume:(BOOL)resume {
+    if (started) host_play(path, resume);
+    else {
+        started = YES;
+        host_start(path, resume);
+    }
+}
+
 - (void)showGames {
     Library *library = [[Library alloc] initWithStyle:UITableViewStyleInsetGrouped];
     __weak PlayerScreen *weak = self;
-    library.choose = ^(NSString *path) { host_play(path); };
-    library.tell = ^(NSString *problem) { [weak tell:@"This file cannot be used." message:problem]; };
+    library.initial = !started;
+    library.choose = ^(NSString *path, BOOL resume) { [weak play:path resume:resume]; };
     UINavigationController *sheet = [[UINavigationController alloc] initWithRootViewController:library];
     sheet.modalPresentationStyle = UIModalPresentationFullScreen; // So that viewDidAppear resumes the game.
     listOpen = YES;
     [self settle];
-    [self presentViewController:sheet animated:YES completion:nil];
+    [self presentViewController:sheet animated:started completion:nil];
 }
 
 - (void)openFile:(NSURL *)file {
@@ -196,13 +197,14 @@ static NSString *const lastGame = @"LastGame";
     NSString *path = [Library import:file problem:&problem];
     [self dismissViewControllerAnimated:NO completion:nil];
     if (!path) [self tell:@"This file cannot be used." message:problem];
-    else host_play(path);
+    else [self play:path resume:YES];
 }
 
 - (void)enterCode:(NSString *)code {
     listOpen = NO;
     [self dismissViewControllerAnimated:NO completion:nil];
     [self settle];
+    if (!started) [self play:@"" resume:NO];
     host_code(code);
 }
 
@@ -327,9 +329,9 @@ static NSString *const lastGame = @"LastGame";
 
 - (void)sceneDidEnterBackground:(UIScene *)scene {
     [self doneSaving];
+    if (!player.started) return;
     saving = [UIApplication.sharedApplication beginBackgroundTaskWithExpirationHandler:^{ [self doneSaving]; }];
     host_hide(^{
-        [NSUserDefaults.standardUserDefaults setObject:host_game().lastPathComponent forKey:lastGame];
         [self doneSaving];
     });
 }

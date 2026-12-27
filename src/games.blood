@@ -53,35 +53,6 @@ priv fn copy_new(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoErro
     std.sys.Fs.write_atomic(to, data.view_of())?
 }
 
-/// Note the game to start with next time. Called only after a game ended in
-/// good order, so that a broken one cannot keep the player from opening.
-priv fn remember_game(folder: str, path: str) -> bool needs { std.sys.Fs } {
-    if folder.is_empty() { return true }
-    let name = if path.is_empty() { "" } else { file_name(path) }
-    if !name.is_empty() && path != "$folder/$name" { return true }
-    let note = "$folder/.last"
-    try {
-        if !name.is_empty() {
-            std.sys.Fs.write_atomic(note, std.bytes.of_str(name).view_of())?
-        } else if std.sys.Fs.exists(note)? {
-            std.sys.Fs.remove(note)?
-        }
-    } catch { std.sys.IoError { .. } => return false }
-    true
-}
-
-/// Take the note away and return that game's path, or an empty one.
-priv fn last_game(folder: str) -> str needs { std.sys.Fs } {
-    let note = "$folder/.last"
-    let name = std.sys.Fs.read_text(note) catch {
-        std.sys.IoError { .. } => return "",
-        std.Malformed { .. } => return "",
-    }
-    std.sys.Fs.remove(note) catch { std.sys.IoError { .. } => return "" }
-    let path = "$folder/$name"
-    if name.is_empty() || !(std.sys.Fs.exists(path) ?? false) { "" } else { path }
-}
-
 test "each system has its own games folder" {
     assert games_folder(true, "/home/a", "") == "/home/a/Library/Application Support/Ectoplasm/Games"
     assert games_folder(false, "/home/a", "") == "/home/a/.local/share/ectoplasm/games"
@@ -113,24 +84,5 @@ test "a chosen cartridge is copied once with its saves" {
         assert own_copy("", "/else/a.b.gba", [9]) == "/else/a.b.gba"
         // A file stands where the folder should be.
         assert own_copy("/own/a.b.gba", "/else/a.b.gba", [9]) == "/else/a.b.gba"
-    }
-}
-
-test "the last game is remembered only after it ended well" {
-    provide { std.sys.MemFs } {
-        std.sys.Fs.make_dir_all("/own")?
-        std.sys.Fs.write("/own/a.gba", [1])?
-        assert last_game("/own") == ""
-        assert remember_game("/own", "/own/a.gba")
-        assert last_game("/own") == "/own/a.gba"
-        // Taken away by the start. A crash leaves nothing.
-        assert last_game("/own") == ""
-        assert remember_game("/own", "/down/b.gba")
-        assert last_game("/own") == ""
-        assert remember_game("/own", "/own/a.gba")
-        assert remember_game("/own", "")
-        assert last_game("/own") == ""
-        assert remember_game("/own", "/own/gone.gba")
-        assert last_game("/own") == ""
     }
 }

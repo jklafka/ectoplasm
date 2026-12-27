@@ -27,7 +27,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
             return 2
         }
         let games = games_folder(std.os.target_os() == 1u8, std.sys.Env.var("HOME") ?? "", std.sys.Env.var("XDG_DATA_HOME") ?? "")
-        let first = if args.len() == 2 { args[1].clone() } else { last_game(games) }
+        let first: Option<str> = if args.len() == 2 { .Some(args[1].clone()) } else { .None }
         provide { Window, Nearby } {
             Window.games(std.bytes.of_str(games).view_of())
             return play_all(first, games, config, history << 20)?

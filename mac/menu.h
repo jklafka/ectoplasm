@@ -2,7 +2,7 @@
 #include <stdbool.h>
 
 typedef enum {
-    menuNothing, menuOpen, menuShape, menuPair, menuForget, menuPause, menuMute, menuVolume, menuUndo,
+    menuNothing, menuSettings, menuLibrary, menuOpen, menuShape, menuPair, menuForget, menuPause, menuMute, menuVolume, menuUndo,
     menuSave = 32, // Plus the number of a slot.
     menuLoad = 64, // The same.
 } MenuCommand;
