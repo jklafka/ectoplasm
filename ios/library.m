@@ -192,7 +192,7 @@ static BOOL sameStart(NSString *path, NSData *data) {
             BOOL directory;
             if (![NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&directory] || directory) continue;
             [group addObject:name];
-            NSString *state = [path stringByAppendingString:@".blood.state0"];
+            NSString *state = [path stringByAppendingString:system == Nintendo3DS ? @".blood.sav" : @".blood.state0"];
             NSDictionary *attributes = [NSFileManager.defaultManager attributesOfItemAtPath:state error:nil];
             if (attributes.fileSize) dates[name] = attributes.fileModificationDate;
         }

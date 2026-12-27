@@ -41,11 +41,11 @@ static GCController *controller(unsigned index) {
     return found[index];
 }
 
-static void readPad(uint64_t *bits, unsigned index, Layout layout) {
+static void readPad(uint64_t *bits, unsigned index, Layout layout, bool ownStick) {
     GCExtendedGamepad *g = controller(index).extendedGamepad;
     if (!g) return;
     GCControllerDirectionPad *stick = g.leftThumbstick;
-    const float edge = 0.5;
+    const float edge = ownStick ? 2 : 0.5; // Some consoles read the stick by itself.
     const bool state[] = {
         g.buttonA.pressed, g.buttonB.pressed, g.buttonX.pressed, g.buttonY.pressed,
         g.leftShoulder.pressed, g.rightShoulder.pressed, g.leftTrigger.pressed, g.rightTrigger.pressed,
@@ -58,11 +58,18 @@ static void readPad(uint64_t *bits, unsigned index, Layout layout) {
         if (state[i]) bits[3] |= 1ULL << (index * 16 + layout.input[i]);
 }
 
-void gamepad_read(uint64_t *bits) {
+uint64_t gamepad_stick(void) {
+    GCControllerDirectionPad *stick = controller(0).extendedGamepad.leftThumbstick;
+    int x = stick.xAxis.value * 32767, y = stick.yAxis.value * 32767;
+    if (abs(x) < 4000 && abs(y) < 4000) return 0; // At rest. The touch controls count then.
+    return (uint64_t)(uint16_t)x | (uint64_t)(uint16_t)y << 16;
+}
+
+void gamepad_read(uint64_t *bits, bool ownStick) {
     Layout layout;
     @synchronized (GCController.class) { layout = active; }
-    readPad(bits, 0, layout);
-    readPad(bits, 1, layout);
+    readPad(bits, 0, layout, ownStick);
+    readPad(bits, 1, layout, ownStick);
 }
 
 // The first player's controller, or an empty name.

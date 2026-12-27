@@ -74,6 +74,27 @@ test "a 3DS thread that waits too long is told so" {
     }
 }
 
+test "only the 3DS thread that reads a file waits for it" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        // Ask the file for its bytes, keep the answer and stay in a loop.
+        let c = ctr_program([0xef000032, 0xe3a06602, 0xe5860000, 0xeafffffe])
+        let data: Vec<u8> = []
+        for i in 0..600000 { data.push((i & 0xff).to_u8()) }
+        c.system.files.push(SaveFile { path: "/a", data: data })
+        let file = blank_thing(.File)
+        file.name = "save"
+        c.cpu.r[0] = hand_out(mut c, move file)
+        let words: [u32; 6] = [0x080200c2, 0, 0, 600000, 0, 0x200010]
+        for i in 0..6 { write32(mut c.cpu.memory, c.cpu.tls + 0x80 + i.to_u32() * 4, words[i]) }
+        write32(mut c.cpu.memory, 0x200000, 5)
+        // Most of them fall outside this small program's memory, which is ignored. The bytes take a little over two pictures.
+        assert ctr_frame(mut c) && c.frames == 1 && c.ticks < 2 * CTR_FRAME
+        assert c.threads[0].state == .Asleep && read32(mut c.cpu.memory, 0x200000) == 5
+        assert ctr_frame(mut c) && ctr_frame(mut c)
+        assert read32(mut c.cpu.memory, 0x200000) == OK && read32(mut c.cpu.memory, 0x200014) == 0x07060504
+    }
+}
+
 test "a packed 3DS program unpacks from its end" {
     // One plain byte. Then, read backwards: marks, three bytes and an order to
     // copy eighteen from three places on. The end gives the lengths.

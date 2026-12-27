@@ -30,11 +30,11 @@
 @implementation PlayerScreen {
     UIView *picture;
     ControlPad *pad;
-    UILabel *notice;
+    UILabel *notice, *speed;
     UIButton *games;
     PausingButton *menu;
     CGFloat shape; // Width of the picture over its height.
-    BOOL shoulders, four, menuOpen, alertOpen, listOpen, started;
+    BOOL shoulders, four, two, speedShown, menuOpen, alertOpen, listOpen, started;
     UIAlertController *pairing;
 }
 
@@ -54,6 +54,13 @@
     notice.textAlignment = NSTextAlignmentCenter;
     notice.numberOfLines = 2;
     notice.accessibilityIdentifier = @"Notice";
+    speed = [UILabel new];
+    speed.textColor = UIColor.whiteColor;
+    speed.backgroundColor = [UIColor colorWithWhite:0 alpha:0.5];
+    speed.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightMedium];
+    speed.textAlignment = NSTextAlignmentCenter;
+    speed.accessibilityIdentifier = @"Speed";
+    speed.hidden = YES;
     __weak PlayerScreen *weak = self;
     games = [UIButton systemButtonWithPrimaryAction:[UIAction actionWithTitle:@"Games" image:nil identifier:nil
         handler:^(UIAction *_) { [weak showGames]; }]];
@@ -63,7 +70,7 @@
     menu.showsMenuAsPrimaryAction = YES;
     menu.opened = ^(BOOL open) { [weak menuIsOpen:open]; };
     games.tintColor = menu.tintColor = UIColor.whiteColor;
-    for (UIView *view in @[picture, pad, notice, games, menu]) [self.view addSubview:view];
+    for (UIView *view in @[picture, pad, notice, speed, games, menu]) [self.view addSubview:view];
     host_screen(self);
 }
 
@@ -87,6 +94,22 @@
     return [UIMenu menuWithTitle:title image:[UIImage systemImageNamed:symbol] identifier:nil options:0 children:@[list]];
 }
 
+- (UIMenuElement *)speedSwitch {
+    __weak PlayerScreen *weak = self;
+    return [UIAction actionWithTitle:@"Pictures per Second" image:[UIImage systemImageNamed:@"gauge"] identifier:nil
+        handler:^(UIAction *_) { [weak switchSpeed]; }];
+}
+
+- (void)switchSpeed {
+    speedShown = !speedShown;
+    host_speed(speedShown);
+}
+
+- (void)showSpeed:(NSString *)text {
+    speed.text = text;
+    speed.hidden = !speedShown || !text.length;
+}
+
 // These press the keys that the default controls give each command.
 - (UIMenu *)commands {
     UIAction *(^press)(NSString *, NSString *, unsigned) = ^(NSString *title, NSString *symbol, unsigned key) {
@@ -102,16 +125,19 @@
     };
     UIAction *reset = press(@"Reset Game", @"arrow.counterclockwise", 'r');
     reset.attributes = UIMenuElementAttributesDestructive;
-    return [UIMenu menuWithTitle:@"" children:@[
-        group(@[press(@"Save State", @"square.and.arrow.down", 't'), press(@"Load State", @"square.and.arrow.up", 'g'),
+    UIMenu *states = group(@[press(@"Save State", @"square.and.arrow.down", 't'), press(@"Load State", @"square.and.arrow.up", 'g'),
                 [self slots:@"Save To" symbol:@"tray.and.arrow.down" from:1 bit:1 << 18],
                 [self slots:@"Load From" symbol:@"tray.and.arrow.up" from:0 bit:1 << 19],
-                press(@"Undo Load", @"arrow.uturn.backward", 'b')]),
-        group(@[press(@"Lock Fast Forward", @"forward", 'f'), press(@"Fast Forward Speed", @"speedometer", 'v')]),
-        group(@[press(@"Sound On or Off", @"speaker.wave.2", 'm')]),
-        group(@[tell(@"Pair with Other Device", @"link", statusPair), tell(@"Forget Paired Devices", @"xmark.circle", statusForget)]),
-        group(@[reset]),
-    ]];
+                press(@"Undo Load", @"arrow.uturn.backward", 'b')]);
+    UIAction *lock = press(@"Lock Fast Forward", @"forward", 'f');
+    UIMenu *speeds = group(two ? @[lock, [self speedSwitch]]
+        : @[lock, press(@"Fast Forward Speed", @"speedometer", 'v'), [self speedSwitch]]);
+    UIMenu *sound = group(@[press(@"Sound On or Off", @"speaker.wave.2", 'm')]);
+    UIMenu *others = group(@[tell(@"Pair with Other Device", @"link", statusPair), tell(@"Forget Paired Devices", @"xmark.circle", statusForget)]);
+    // Nintendo 3DS games have no save states and cannot go to other devices yet.
+    // Their fast forward has one speed.
+    return [UIMenu menuWithTitle:@"" children:two ? @[speeds, sound, group(@[reset])]
+        : @[states, speeds, sound, others, group(@[reset])]];
 }
 
 - (void)viewDidLayoutSubviews {
@@ -119,7 +145,7 @@
     CGRect all = self.view.bounds, safe = UIEdgeInsetsInsetRect(all, self.view.safeAreaInsets);
     BOOL wide = all.size.width > all.size.height;
     CGFloat top = CGRectGetMinY(safe) + (wide ? 4 : 0), left = CGRectGetMinX(safe), right = CGRectGetMaxX(safe);
-    CGFloat height = wide ? safe.size.height : MIN(safe.size.width / shape, safe.size.height * 0.5);
+    CGFloat height = wide ? safe.size.height : MIN(safe.size.width / shape, safe.size.height * (two ? 0.62 : 0.5));
     CGFloat width = height * shape;
     games.frame = CGRectMake(left + 4, top, 76, 40);
     menu.frame = CGRectMake(right - 80, top, 76, 40);
@@ -128,6 +154,10 @@
     picture.frame = CGRectMake(round(CGRectGetMidX(all) - width / 2), wide ? CGRectGetMinY(safe) : top + 44, width, height);
     [CATransaction commit];
     pad.frame = all;
+    speed.frame = CGRectMake(CGRectGetMinX(picture.frame) + 4, CGRectGetMinY(picture.frame) + 4, 66, 18);
+    CGRect both = picture.frame; // The lower screen is narrower, below the middle.
+    pad.circle = two;
+    pad.lower = two ? CGRectMake(CGRectGetMinX(both) + width * 0.1, CGRectGetMidY(both), width * 0.8, height / 2) : CGRectNull;
     if (wide) {
         notice.frame = CGRectMake(CGRectGetMinX(picture.frame), CGRectGetMaxY(safe) - 24, width, 20);
         [pad arrangeIn:CGRectMake(left, top + 40, safe.size.width, CGRectGetMaxY(safe) - top - 40)
@@ -144,6 +174,12 @@
     [super viewDidAppear:animated];
     listOpen = NO;
     [self settle];
+    // For measuring from a computer.
+    NSArray<NSString *> *words = NSProcessInfo.processInfo.arguments;
+    if (words.count == 3 && [words[1] isEqual:@"--speed"] && !started) {
+        started = YES;
+        host_measure([Library.folder stringByAppendingPathComponent:words[2]]);
+    }
     if (!started && !self.presentedViewController) [self showGames];
 }
 
@@ -259,11 +295,16 @@
     [self presentViewController:alert animated:YES completion:nil];
 }
 
-- (void)openWidth:(size_t)width height:(size_t)height television:(BOOL)television {
+- (void)openWidth:(size_t)width height:(size_t)height shape:(int)kind {
     // Televisions stretched each dot of these consoles to 8:7.
-    shape = (television ? 8.0 / 7 : 1) * width / height;
-    shoulders = height == 160 || height == 224; // Game Boy Advance and Super Nintendo.
-    four = height == 224;
+    shape = (kind == television ? 8.0 / 7 : 1) * width / height;
+    if (two != (kind == twoScreens)) {
+        two = !two;
+        menu.menu = [self commands];
+    }
+    shoulders = two || height == 160 || height == 224; // Game Boy Advance and Super Nintendo.
+    four = two || height == 224;
+    picture.layer.magnificationFilter = two ? kCAFilterLinear : kCAFilterNearest;
     [self.view setNeedsLayout];
 }
 

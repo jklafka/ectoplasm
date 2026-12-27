@@ -422,8 +422,6 @@ uint64_t gba_window_stick(void) {
     return (uint64_t)(uint16_t)x | (uint64_t)(uint16_t)SDL_clamp(-y, -32767, 32767) << 16;
 }
 
-uint64_t gba_window_two_screens(void) { return 1; }
-
 static void followPointer(void) {
     if (twoScreens) { // Games have touch buttons where the bar would be.
         bar_hide();
@@ -755,7 +753,6 @@ uint64_t gba_window_open(uint64_t width, uint64_t height, uint64_t clocks, uint6
 uint64_t gba_window_library(void) { gba_window_open(0, 0, 0, 0, 0); return 2; }
 uint64_t gba_window_poll(void) { return 1; }
 uint64_t gba_window_pointer(void) { return 0; }
-uint64_t gba_window_two_screens(void) { return 0; }
 uint64_t gba_window_touch(void) { return 0; }
 uint64_t gba_window_stick(void) { return 0; }
 uint64_t gba_window_copy(const uint8_t *from, size_t fromLength, const uint8_t *to, size_t toLength) {
