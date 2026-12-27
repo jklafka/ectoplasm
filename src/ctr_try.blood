@@ -1,0 +1,29 @@
+namespace ectoplasm
+
+/// Run a Nintendo 3DS cartridge for some pictures: --ctr ROM FRAMES [log].
+/// Writes what the two screens show, one above the other.
+priv fn try_ctr(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let why = ""
+    let .Some(program) = read_program(args[1], mut why) else {
+        std.sys.Stdio.eprintln(why)
+        return 2
+    }
+    let frames = std.num.parse_u64(args[2]) ?? 0
+    let c = start_program(move program, args[1])
+    c.logging = args.len() > 3
+    while c.frames < frames {
+        let going = ctr_frame(mut c)
+        for line in c.log { std.sys.Stdio.eprintln(line) }
+        c.log.clear()
+        if !going { break }
+    }
+    std.sys.Stdio.eprintln("${c.frames} frames, ${c.ticks} ticks, ${c.gpu.lists} lists, thread ${c.running} at ${hex(c.cpu.next.to_u64())} ${c.stopped}")
+    for i in 0..c.threads.len() {
+        let t = c.threads[i]
+        let state = match t.state { .Ready => "ready", .Asleep => "asleep", .Waiting => "waiting", .Arbiter => "called by address", .Ended => "ended" }
+        std.sys.Stdio.eprintln("thread $i priority ${t.priority} $state at ${hex(t.saved.next.to_u64())} from ${hex(t.saved.r[14].to_u64())}")
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("P6\n400 480\n255\n").view_of())?
+    std.sys.Stdio.write_out(ctr_picture(mut c))?
+    if c.stopped.is_empty() { 0 } else { 1 }
+}

@@ -53,6 +53,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
         std.sys.Stdio.write_out(ppm(picture, width))?
         return 0
     }
+    // For work on the Nintendo 3DS, which the player does not open yet.
+    if args.len() >= 3 && args[0] == "--ctr" { return try_ctr(args)? }
     if args.len() == 1 && args[0] == "--controls" {
         let .Some(config) = read_controls()? else { return 2 }
         let map = load_controls(config, "") catch { BadControls { .. } => return 2 }

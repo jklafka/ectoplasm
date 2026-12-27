@@ -1,0 +1,126 @@
+namespace ectoplasm
+
+// The graphics processor of the Nintendo 3DS, the PICA200.
+
+priv struct Pica {
+    priv regs: Vec<u32>
+    priv lists: u64
+}
+
+priv fn new_pica() -> Pica { Pica { regs: Vec.filled(0x300, 0u32), lists: 0 } }
+
+/// The place in memory of an address as the graphics processor counts, or 0.
+priv fn picture_place(at: u32) -> u64 {
+    if at >= 0x18000000 && at < 0x18600000 { return VIDEO_FIRST * 1024 + ((at - 0x18000000) >> 2).to_u64() }
+    if at >= 0x20000000 && at < 0x28000000 { return MAIN_FIRST * 1024 + ((at - 0x20000000) >> 2).to_u64() }
+    0
+}
+
+/// The same for an address that programs use.
+priv fn shown_place(at: u32) -> u64 {
+    if at >= 0x1f000000 && at < 0x1f600000 { return picture_place(at - 0x07000000) }
+    if at >= LINEAR && at < 0x1c000000 { return picture_place(at + 0x0c000000) }
+    0
+}
+
+/// Fill memory with a value of two, three or four bytes.
+priv fn fill_memory(mut c: Ctr, from: u32, to: u32, value: u32, control: u32) {
+    let first = shown_place(from)
+    if first == 0 || to <= from || shown_place(to - 4) == 0 { return }
+    let count = ((to - from) / 4).to_u64()
+    let kind = (control >> 8) & 3
+    if kind == 0 || kind == 2 {
+        let word = if kind == 0 { (value & 0xffff) | ((value & 0xffff) << 16) } else { value }
+        for i in 0..count { c.cpu.memory.words[first + i] = word }
+        return
+    }
+    let v = value & 0xffffff
+    let words: [u32; 3] = [v | ((v & 255) << 24), (v >> 8) | ((v & 0xffff) << 16), (v >> 16) | (v << 8)]
+    for i in 0..count { c.cpu.memory.words[first + i] = words[i % 3] }
+}
+
+priv fn show_transfer(mut c: Ctr, from: u32, to: u32, size_in: u32, size_out: u32, flags: u32) {
+    note(mut c, "transfer ${hex(from.to_u64())} ${hex(to.to_u64())} ${hex(size_in.to_u64())} ${hex(size_out.to_u64())} ${hex(flags.to_u64())}")
+}
+
+/// Copy lines with gaps between them. Widths and gaps count 16 bytes.
+priv fn copy_lines(mut c: Ctr, from: u32, to: u32, size: u32, lines_in: u32, lines_out: u32) {
+    let source = shown_place(from)
+    let target = shown_place(to)
+    if source == 0 || target == 0 { return }
+    let wide_in = ((lines_in & 0xffff) * 4).to_u64()
+    let gap_in = ((lines_in >> 16) * 4).to_u64()
+    let wide_out = ((lines_out & 0xffff) * 4).to_u64()
+    let gap_out = ((lines_out >> 16) * 4).to_u64()
+    if (wide_in == 0 && gap_in != 0) || (wide_out == 0 && gap_out != 0) { return }
+    for i in 0..(size / 4).to_u64() {
+        let a = source + i + (if gap_in == 0 { 0 } else { i / wide_in * gap_in })
+        let b = target + i + (if gap_out == 0 { 0 } else { i / wide_out * gap_out })
+        if a >= c.cpu.memory.words.len() || b >= SPARE_FIRST * 1024 { return }
+        c.cpu.memory.words[b] = c.cpu.memory.words[a]
+    }
+}
+
+/// Run a list of register writes. Returns about how long it takes, in clocks.
+priv fn run_list(mut c: Ctr, from: u32, size: u32) -> u64 {
+    c.gpu.lists += 1
+    if c.logging {
+        let line = "list"
+        for i in 0..std.num.min(size / 4, 16u32) { line.push(" ${hex(read32(mut c.cpu.memory, from + i * 4).to_u64())}") }
+        note(mut c, line)
+    }
+    20000 + (size / 4).to_u64()
+}
+
+/// The size of a dot in memory, in bytes, by its format.
+priv fn dot_size(format: u32) -> u32 {
+    match format {
+        0 => 4,
+        1 => 3,
+        _ => 2,
+    }
+}
+
+@overflow(wrap)
+priv fn widen(value: u32, bits: u32) -> u32 {
+    if bits == 4 { value * 17 } else if bits == 5 { (value << 3) | (value >> 2) } else { (value << 2) | (value >> 4) }
+}
+
+/// A dot as red, green, blue and opacity from the highest byte down.
+@overflow(wrap)
+priv fn dot_color(value: u32, format: u32) -> u32 {
+    match format {
+        0 => value,
+        1 => (value << 8) | 255,
+        2 => (widen(value >> 11, 5) << 24) | (widen((value >> 5) & 63, 6) << 16) | (widen(value & 31, 5) << 8) | 255,
+        3 => (widen(value >> 11, 5) << 24) | (widen((value >> 6) & 31, 5) << 16) | (widen((value >> 1) & 31, 5) << 8) | (if (value & 1) != 0 { 255 } else { 0 }),
+        _ => (widen(value >> 12, 4) << 24) | (widen((value >> 8) & 15, 4) << 16) | (widen((value >> 4) & 15, 4) << 8) | widen(value & 15, 4),
+    }
+}
+
+/// Both screens, 400 by 480 dots, as red, green and blue bytes. The console
+/// holds its screens on their side: a line in memory goes up the screen.
+@overflow(wrap)
+priv fn ctr_picture(mut c: Ctr) -> Vec<u8> {
+    let out = Vec.filled(400 * 480 * 3, 0u8)
+    for screen in 0..2 {
+        let view = c.system.shown[screen]
+        let start = shown_place(view.at)
+        if start == 0 { continue }
+        let wide: u64 = if screen == 0 { 400 } else { 320 }
+        let left: u64 = if screen == 0 { 0 } else { 40 }
+        let size = dot_size(view.format)
+        for x in 0..wide {
+            for y in 0..240 {
+                let at = view.at + x.to_u32() * view.stride + y.to_u32() * size
+                let raw = read32(mut c.cpu.memory, at)
+                let color = dot_color(if size == 4 { raw } else if size == 3 { raw & 0xffffff } else { raw & 0xffff }, view.format)
+                let to = ((screen * 240 + 239 - y) * 400 + left + x) * 3
+                out[to] = (color >> 24).to_u8()
+                out[to + 1] = ((color >> 16) & 255).to_u8()
+                out[to + 2] = ((color >> 8) & 255).to_u8()
+            }
+        }
+    }
+    out
+}
