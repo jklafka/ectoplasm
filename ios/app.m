@@ -33,6 +33,7 @@
     UILabel *notice, *speed;
     UIButton *games;
     PausingButton *menu;
+    UIButton *hold; // Pauses the game until it is pressed again.
     CGFloat shape; // Width of the picture over its height.
     BOOL shoulders, four, two, speedShown, menuOpen, alertOpen, listOpen, started;
     UIAlertController *pairing;
@@ -69,8 +70,10 @@
     menu.menu = [self commands];
     menu.showsMenuAsPrimaryAction = YES;
     menu.opened = ^(BOOL open) { [weak menuIsOpen:open]; };
-    games.tintColor = menu.tintColor = UIColor.whiteColor;
-    for (UIView *view in @[picture, pad, notice, speed, games, menu]) [self.view addSubview:view];
+    hold = [UIButton systemButtonWithPrimaryAction:[UIAction actionWithHandler:^(UIAction *_) { host_tap('p'); }]];
+    [self showPaused:NO];
+    games.tintColor = hold.tintColor = menu.tintColor = UIColor.whiteColor;
+    for (UIView *view in @[picture, pad, notice, speed, games, hold, menu]) [self.view addSubview:view];
     host_screen(self);
 }
 
@@ -148,7 +151,8 @@
     CGFloat height = wide ? safe.size.height : MIN(safe.size.width / shape, safe.size.height * (two ? 0.62 : 0.5));
     CGFloat width = height * shape;
     games.frame = CGRectMake(left + 4, top, 76, 40);
-    menu.frame = CGRectMake(right - 80, top, 76, 40);
+    menu.frame = CGRectMake(right - 52, top, 48, 40);
+    hold.frame = CGRectMake(right - 90, top, 36, 40);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     picture.frame = CGRectMake(round(CGRectGetMidX(all) - width / 2), wide ? CGRectGetMinY(safe) : top + 44, width, height);
@@ -163,7 +167,7 @@
         [pad arrangeIn:CGRectMake(left, top + 40, safe.size.width, CGRectGetMaxY(safe) - top - 40)
             wide:YES shoulders:shoulders four:four];
     } else {
-        notice.frame = CGRectMake(left + 84, top, safe.size.width - 168, 40);
+        notice.frame = CGRectMake(left + 92, top, safe.size.width - 184, 40);
         CGFloat below = CGRectGetMaxY(picture.frame) + 8;
         [pad arrangeIn:CGRectMake(left, below, safe.size.width, CGRectGetMaxY(safe) - below - 4)
             wide:NO shoulders:shoulders four:four];
@@ -313,6 +317,11 @@
     [CATransaction setDisableActions:YES];
     picture.layer.contents = (__bridge id)image;
     [CATransaction commit];
+}
+
+- (void)showPaused:(BOOL)paused {
+    [hold setImage:[UIImage systemImageNamed:paused ? @"play.fill" : @"pause.fill"] forState:UIControlStateNormal];
+    hold.accessibilityLabel = paused ? @"Resume" : @"Pause";
 }
 
 - (void)showNotice:(NSString *)text { notice.text = text; }
