@@ -61,5 +61,6 @@ play. For a bigger step raise the version in `mac/Info.plist`.
 ## Blood updates
 
 `.github/workflows/blood.yml` looks for a new Blood release once a day and opens
-a pull request. If all of `check.yml` passes it merges itself. If not, fix the
+a pull request. Without a `BLOOD_TOKEN` secret someone must approve its checks
+there first. If all of `check.yml` passes it merges itself. If not, fix the
 code on that branch. `retry.yml` repeats runs that never got a machine. To move by hand run `sh .github/blood.sh X.Y.Z`.

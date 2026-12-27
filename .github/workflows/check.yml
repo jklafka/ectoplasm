@@ -4,8 +4,6 @@ on:
   pull_request:
   push:
     branches: [main]
-  # The Blood update starts it for its own branch.
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -121,7 +119,9 @@ jobs:
 
   # A Blood update that passes everything goes in by itself.
   blood-update:
-    if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/blood-')
+    if: >-
+      github.event_name == 'pull_request' && startsWith(github.head_ref, 'blood-')
+      && github.event.pull_request.head.repo.full_name == github.repository
     needs: [emulator, linux-app, mac-app, ios-app]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -132,7 +132,9 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      NUMBER: ${{ github.event.pull_request.number }}
+      HEAD: ${{ github.event.pull_request.head.sha }}
     steps:
-      - run: gh pr merge "$GITHUB_REF_NAME" --merge --match-head-commit "$GITHUB_SHA"
+      - run: gh pr merge "$NUMBER" --merge --match-head-commit "$HEAD"
       # A merge made by a workflow starts no other workflow.
       - run: gh workflow run release.yml --ref main
