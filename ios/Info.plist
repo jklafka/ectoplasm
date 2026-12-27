@@ -32,6 +32,17 @@
             </array>
         </dict>
     </dict>
+    <!-- Paired devices find each other on the local network. -->
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Ectoplasm looks for the devices you paired, to hand games over between them.</string>
+    <key>NSBonjourServices</key><array><string>_ectoplasm._tcp</string></array>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key><string>io.github.jklafka.ectoplasm.pair</string>
+            <key>CFBundleURLSchemes</key><array><string>ectoplasm</string></array>
+        </dict>
+    </array>
     <!-- Show the cartridges and saves in the Files app. -->
     <key>UIFileSharingEnabled</key><true/>
     <key>LSSupportsOpeningDocumentsInPlace</key><true/>

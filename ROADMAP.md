@@ -346,6 +346,16 @@ closes and continues the built-in game on Linux.
 Not tried: clicking the Games menu by hand. A program checked its entries and
 what they open.
 
+## Paired devices
+
+Synthetic tests cover the encrypted channel, codes, pairing, both answers to
+progress on two sides, backups and damaged messages. On one Mac, two copies of the
+player found each other over the real network. They paired through their panels,
+one sent a 16 MB game, and the other went on from its picture. CI pairs two players on Linux by typing the code.
+
+Not tried: two separate machines, a real iPhone, scanning with its camera (the
+square was read by a program), and a Mac with a Linux computer.
+
 ## iPhone app
 
 CI compiles it for a phone and plays the built-in game in the iPhone 16 Pro

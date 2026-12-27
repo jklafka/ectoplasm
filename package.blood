@@ -5,14 +5,14 @@ Package {
     toolchain: "0.0.23"
     ffi: .Some { value: Ffi {
         symbols: ["gba_window_*", "gba_player_*", "gba_input_*", "gba_reference_*"]
-        common: Link { c_sources: ["native/reference.c", "native/bar.c"] }
+        common: Link { c_sources: ["native/reference.c", "native/bar.c", "native/nearby.c"] }
         // SDL3 comes from mac/sdl.sh.
         macos: Link {
-            c_sources: ["sdl/player.c", "mac/menu.m", "mac/update.m"]
+            c_sources: ["sdl/player.c", "mac/menu.m", "mac/update.m", "mac/devices.m"]
             include_dirs: ["target/sdl3/include"]
             lib_dirs: ["target/sdl3/lib"]
             c_flags: ["-fobjc-arc"]
-            frameworks: ["AppKit"]
+            frameworks: ["AppKit", "CoreImage"]
         }
         // Without SDL3 everything but the player still builds.
         linux: Link {

@@ -1,0 +1,231 @@
+namespace ectoplasm
+
+// An encrypted connection between two devices that share a secret. The secret
+// is a pairing code of 80 random bits, or later the key of 256 bits that the
+// devices agreed on. Both sides mix fresh random bytes into the keys, so an old
+// recording proves nothing. A recording can be read by someone who later gets
+// the stored key. This file only turns messages into bytes and back.
+
+priv const GREETING: str = "ECTOPLM1"
+priv const ID_LENGTH: u64 = 16
+priv const NONCE_LENGTH: u64 = 32
+// The greeting, whether it is for pairing, the caller's name and random bytes.
+priv const HELLO_LENGTH: u64 = 57
+priv const PIECE: u64 = 32768
+priv const TAG_LENGTH: u64 = 16
+// The largest cartridge with its saves.
+priv const LONGEST: u64 = 40 << 20
+
+priv struct Channel {
+    priv ready: bool
+    priv failed: bool
+    /// The caller's first bytes. The answerer's keys depend on them too.
+    priv hello: Vec<u8>
+    priv secret: Vec<u8>
+    priv caller: bool
+    priv sending: Option<std.crypto.AesGcmKey>
+    priv receiving: Option<std.crypto.AesGcmKey>
+    priv sent: u64
+    priv received: u64
+    /// Raw bytes to and from the network.
+    priv outbox: std.bytes.Bytes
+    priv inbox: std.bytes.Bytes
+    /// Pieces of the message that is still arriving.
+    priv partial: std.bytes.Bytes
+}
+
+priv struct Hello {
+    priv pairing: bool
+    priv id: str
+}
+
+priv fn empty_channel(caller: bool) -> Channel {
+    Channel { ready: false, failed: false, hello: [], secret: [], caller: caller, sending: .None, receiving: .None,
+        sent: 0, received: 0, outbox: std.bytes.Bytes.new(), inbox: std.bytes.Bytes.new(), partial: std.bytes.Bytes.new() }
+}
+
+/// Start a connection as the side that made it. `id` has 16 letters.
+priv fn call(id: str, pairing: bool, secret: Vec<u8>, random: Vec<u8>) -> Channel {
+    let c = empty_channel(true)
+    let hello = std.bytes.Bytes.new()
+    hello.push_str(GREETING)
+    hello.push_byte(if pairing { 1 } else { 0 })
+    hello.push_str(id)
+    hello.push_bytes(random.view_of())
+    c.hello = hello.into_vec()
+    c.secret = secret.clone()
+    c.outbox.push_bytes(c.hello.view_of())
+    c
+}
+
+/// What the caller says about itself, once it has arrived. Not proven yet.
+priv fn read_hello(mut c: Channel) -> Option<Hello> {
+    if c.caller || !c.hello.is_empty() || c.inbox.len() < HELLO_LENGTH { return .None }
+    let bytes = c.inbox.view_of()[0..HELLO_LENGTH].to_vec()
+    let id = std.text.from_utf8_slice(bytes[9..9 + ID_LENGTH]) ?? ""
+    if bytes.slice(0, 8) != std.bytes.of_str(GREETING) || bytes[8] > 1 || id.is_empty() {
+        c.failed = true
+        return .None
+    }
+    c.inbox.consume(HELLO_LENGTH)
+    let pairing = bytes[8] == 1
+    c.hello = bytes
+    .Some(Hello { pairing: pairing, id: id })
+}
+
+priv fn answer(mut c: Channel, secret: Vec<u8>, random: Vec<u8>) {
+    c.secret = secret.clone()
+    c.outbox.push_bytes(random.view_of())
+    agree(mut c, random)
+}
+
+priv fn agree(mut c: Channel, random: Vec<u8>) {
+    let salt = c.hello.clone()
+    for i in 0..random.len() { salt.push(random[i]) }
+    let root = std.crypto.hkdf_sha256_extract(salt.view_of(), c.secret.view_of())
+    c.sending = channel_key(root, c.caller)
+    c.receiving = channel_key(root, !c.caller)
+    c.secret = []
+    c.ready = true
+}
+
+priv fn channel_key(root: [u8; 32], caller: bool) -> Option<std.crypto.AesGcmKey> {
+    let label = if caller { "ectoplasm caller" } else { "ectoplasm answerer" }
+    let key = std.crypto.hkdf_sha256_expand(root, std.bytes.of_str(label), 32) catch { std.crypto.HkdfError.OutputTooLong => return .None }
+    let made = try std.crypto.AesGcmKey.new(key.view_of())
+    made.ok()
+}
+
+/// Each key counts its own pieces, so no number is used twice.
+priv fn piece_number(count: u64) -> [u8; 12] {
+    let out: [u8; 12] = [0; 12]
+    for i in 0..8 { out[i] = ((count >> (8 * i)) & 255).to_u8() }
+    out
+}
+
+/// Queue a message. It leaves in pieces, each with its length in front. The
+/// first byte inside a piece tells whether more follow.
+priv fn say(mut c: Channel, message: Vec<u8>) {
+    let at: u64 = 0
+    while true {
+        let end = std.num.min(at + PIECE, message.len())
+        let plain = std.bytes.Bytes.with_capacity(end - at + 1)
+        plain.push_byte(if end < message.len() { 1 } else { 0 })
+        plain.push_bytes(message.view_of()[at..end])
+        let sealed = std.bytes.Bytes.with_capacity(plain.len() + TAG_LENGTH)
+        let .Some(key) = c.sending else {
+            c.failed = true
+            return
+        }
+        let done = try key.seal(piece_number(c.sent), "", plain.view_of(), mut sealed)
+        if done.is_err() {
+            c.failed = true
+            return
+        }
+        c.sent += 1
+        c.outbox.push_u32_le(sealed.len().to_u32())
+        c.outbox.push_bytes(sealed.view_of())
+        at = end
+        if at == message.len() { return }
+    }
+}
+
+/// The next whole message, or nothing yet. Anything forged or damaged ends the
+/// channel for good.
+priv fn hear(mut c: Channel) -> Option<Vec<u8>> {
+    if c.failed { return .None }
+    if !c.ready {
+        if !c.caller || c.inbox.len() < NONCE_LENGTH { return .None }
+        let random = c.inbox.view_of()[0..NONCE_LENGTH].to_vec()
+        c.inbox.consume(NONCE_LENGTH)
+        agree(mut c, random)
+    }
+    while c.inbox.len() >= 4 {
+        let length = std.bytes.load_u32_le(c.inbox.view_of(), 0).to_u64()
+        if length <= TAG_LENGTH || length > PIECE + 1 + TAG_LENGTH {
+            c.failed = true
+            return .None
+        }
+        if c.inbox.len() < 4 + length { return .None }
+        let plain = std.bytes.Bytes.with_capacity(length)
+        let .Some(key) = c.receiving else { return .None }
+        let done = try key.open(piece_number(c.received), "", c.inbox.view_of()[4..4 + length], mut plain)
+        if done.is_err() {
+            c.failed = true
+            return .None
+        }
+        c.received += 1
+        c.inbox.consume(4 + length)
+        c.partial.push_bytes(plain.view_of()[1..plain.len()])
+        if c.partial.len() > LONGEST {
+            c.failed = true
+            return .None
+        }
+        if plain.view_of()[0] == 0 {
+            let message = std.mem.replace(mut c.partial, std.bytes.Bytes.new())
+            return .Some(message.into_vec())
+        }
+    }
+    .None
+}
+
+/// Carry what one side wrote to the other, as the network does.
+priv fn carry(mut from: Channel, mut to: Channel) {
+    to.inbox.push_bytes(from.outbox.view_of())
+    from.outbox.clear()
+}
+
+priv fn test_pair(a_secret: Vec<u8>, b_secret: Vec<u8>) -> (Channel, Channel) {
+    let a = call("aaaaaaaaaaaaaaaa", false, a_secret, Vec.filled(32, 1u8))
+    let b = empty_channel(false)
+    carry(mut a, mut b)
+    let hello = read_hello(mut b) ?? Hello { pairing: true, id: "" }
+    assert !hello.pairing && hello.id == "aaaaaaaaaaaaaaaa"
+    answer(mut b, b_secret, Vec.filled(32, 2u8))
+    carry(mut b, mut a)
+    (a, b)
+}
+
+test "messages of any length arrive whole in both directions" {
+    let (a, b) = test_pair([7, 7], [7, 7])
+    assert hear(mut a) is .None
+    let long = Vec.with_capacity<u8>(100000)
+    for i in 0..100000 { long.push((i % 251).to_u8()) }
+    say(mut a, long)
+    say(mut a, [5])
+    // One byte at a time at first, as a slow network may deliver.
+    let raw = a.outbox.view_of().to_vec()
+    a.outbox.clear()
+    b.inbox.push_bytes(raw.view_of()[0..3])
+    assert hear(mut b) is .None
+    b.inbox.push_bytes(raw.view_of()[3..raw.len()])
+    assert (hear(mut b) ?? []) == long
+    assert (hear(mut b) ?? []) == [5]
+    assert hear(mut b) is .None && !b.failed
+    say(mut b, [6, 6])
+    carry(mut b, mut a)
+    assert (hear(mut a) ?? []) == [6, 6]
+}
+
+test "a wrong secret, a changed byte or a repeated piece ends the channel" {
+    let (a, b) = test_pair([7, 7], [7, 8])
+    say(mut b, [1])
+    carry(mut b, mut a)
+    assert hear(mut a) is .None && a.failed
+
+    let (c, d) = test_pair([7, 7], [7, 7])
+    say(mut d, [1])
+    let raw = d.outbox.view_of().to_vec()
+    carry(mut d, mut c)
+    assert (hear(mut c) ?? []) == [1]
+    // The same piece again.
+    c.inbox.push_bytes(raw.view_of())
+    assert hear(mut c) is .None && c.failed
+
+    let (e, g) = test_pair([7, 7], [7, 7])
+    say(mut g, [1, 2, 3])
+    let wrong = g.outbox.view_of().to_vec()
+    wrong[wrong.len() - 18] = wrong[wrong.len() - 18] ^ 1
+    e.inbox.push_bytes(wrong.view_of())
+    assert hear(mut e) is .None && e.failed
+}

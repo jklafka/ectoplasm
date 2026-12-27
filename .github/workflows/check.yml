@@ -29,7 +29,7 @@ jobs:
         run: |
           apt-get update -q
           apt-get install -qy --no-install-recommends ca-certificates clang lld curl git jq \
-            imagemagick libc6-dev libsdl3-dev xdotool xvfb
+            avahi-daemon dbus imagemagick libavahi-compat-libdnssd1 libc6-dev libsdl3-dev xdotool xvfb
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
@@ -67,7 +67,9 @@ jobs:
           ./target/ectoplasm target/demo.gba 4000000 > target/replay.ppm
           cmp target/frame.ppm target/replay.ppm
       - name: Play on an invisible screen
-        run: sh sdl/smoke.sh target/smoke
+        run: |
+          mkdir -p /run/dbus && dbus-daemon --system --fork && avahi-daemon --daemonize --no-chroot
+          sh sdl/smoke.sh target/smoke
       - uses: actions/upload-artifact@v4
         if: always()
         with:

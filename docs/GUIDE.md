@@ -107,6 +107,7 @@ file on the window opens it.
 | Control-O | Open another cartridge |
 | Control-F | Full screen |
 | Control-T | Television pixel shape |
+| Control-P | [Pair with another device](#paired-devices) |
 | Control-Q or Control-W | Quit |
 
 The open dialog needs a desktop portal or `zenity`. It starts in the folder with your games.
@@ -152,6 +153,36 @@ goes on from there, and so does choosing a game again from the menu. Press R to
 start the game over from its battery save. If that save is newer than the moment,
 the game starts from the save. After a crash the player opens the built-in game
 instead of the one that crashed.
+
+## Paired devices
+
+Two devices that are paired hand your game over when both have Ectoplasm open on
+the same network: a Mac, a Linux computer or an iPhone, in any combination.
+
+1. Choose **Devices > Pair with Other Device** on a Mac, **Menu > Pair with Other
+   Device** on the phone, or press Control-P on Linux. Do it on one device or both.
+2. Scan the square on the Mac with the phone's Camera app, or type the code of one device on the other.
+
+Once is enough. While both are open, each sends the other its game a few
+seconds after you stop pressing buttons, or when you leave the app. The next time
+you use the other device, it asks whether to go on from there. **Continue** first
+keeps that device's own save and state with `.bak` added. **Not Now** goes on with
+what is there. If you played on both apart, the question says so. A game
+that the other device lacks comes along.
+
+A device can only send while it is open. To take a game along, open Ectoplasm on
+the phone before you leave. After playing on the way, open it once at home. The
+phone cannot do this in the background.
+
+The code is random and works once. Everything sent afterwards is encrypted with a
+key that only the two devices have, in `.devices` in the games folder. Keep that file private.
+Before you pair a device nothing is sent or looked for. While the player is open
+later, others on the network can see that Ectoplasm is there under a random number.
+**Forget Paired Devices** ends it on that device. Different versions of Ectoplasm
+may not read each other's exact moment. Then the game starts from its battery save.
+
+Some guest networks keep devices apart. On Linux this needs `avahi-daemon` and
+`libavahi-compat-libdnssd1`, and a firewall must let the player in.
 
 ## Controls
 

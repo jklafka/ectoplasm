@@ -5,6 +5,9 @@
 enum { keyTab = 133, padA = 192, padB, padX, padY, padL, padR, padStart = 202, padSelect,
        padUp, padDown, padLeft, padRight };
 
+// Status bits about other devices, explained in sdl/player.c.
+enum { statusPair = 1 << 12, statusStopPairing = 1 << 13, statusYes = 1 << 14, statusNo = 1 << 15, statusForget = 1 << 16 };
+
 // Between the main thread and the one that runs the emulator. In host.m.
 void host_start(NSString *path);     // Begin playing. An empty path is the built-in game.
 void host_play(NSString *path);      // Change to another game.
@@ -13,6 +16,8 @@ void host_tap(unsigned code);        // Press an input for one frame.
 void host_pause(BOOL paused);
 void host_hide(void (^saved)(void)); // Save everything, then stop until host_show.
 void host_show(void);
+void host_status(uint64_t bits);     // Tell the player once: see the bits below.
+void host_code(NSString *code);      // A pairing code from another device, typed or from a link.
 NSString *host_game(void);           // The game being played, or an empty path.
 
 // What the emulator asks the screen to do. Called on the main thread.
@@ -21,6 +26,8 @@ NSString *host_game(void);           // The game being played, or an empty path.
 - (void)showPicture:(CGImageRef)picture;
 - (void)showNotice:(NSString *)notice;
 - (void)tell:(NSString *)title message:(NSString *)message;
+- (void)pairing:(NSString *)code; // Show this device's code. Empty takes it away.
+- (void)ask:(NSString *)question; // Go on from another device? The first line is the question.
 @end
 
 void host_screen(id<HostScreen> screen);
