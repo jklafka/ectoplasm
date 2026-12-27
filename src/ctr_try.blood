@@ -1,0 +1,68 @@
+namespace ectoplasm
+
+/// Buttons as a Nintendo 3DS counts them, the stick and a touch, from the
+/// letters of --replay. WASD moves the stick and in capitals the D-pad.
+/// `@X,Y` at the end touches the lower screen.
+priv fn ctr_keys(text: str, mut keys: u32, mut stick: u32, mut touch: u32) -> bool {
+    let parts = text.split("@")
+    touch = 0
+    if parts.len() == 2 {
+        let place = parts[1].split(",")
+        if place.len() != 2 { return false }
+        let x = std.num.parse_u64(place[0]) ?? 320
+        let y = std.num.parse_u64(place[1]) ?? 240
+        if x > 319 || y > 239 { return false }
+        touch = (x | (y << 16)).to_u32()
+    } else if parts.len() != 1 { return false }
+    let letters = replay_keys(if parts[0].is_empty() { "-" } else { parts[0] })
+    if (letters & BAD_KEYS) != 0 { return false }
+    // The letters already stand in the order of this console.
+    let first = (letters & 0xfff).to_u32()
+    let x: u32 = if bit(first, 4) { 0x9c } else if bit(first, 5) { 0xff64 } else { 0 }
+    let y: u32 = if bit(first, 6) { 0x9c } else if bit(first, 7) { 0xff64 } else { 0 }
+    stick = x | (y << 16)
+    keys = (first & 0xf0f) | ((letters >> 12) & 0xf0).to_u32() | ((first & 0xf0) << 24)
+    true
+}
+
+/// Run a Nintendo 3DS cartridge: --ctr ROM FRAMES:KEYS... [log]. Writes what
+/// the two screens show at the end, one above the other.
+priv fn try_ctr(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let why = ""
+    let .Some(program) = read_program(args[1], mut why) else {
+        std.sys.Stdio.eprintln(why)
+        return 2
+    }
+    let c = start_program(move program, args[1])
+    let last = args.len()
+    if args[last - 1] == "log" {
+        c.logging = true
+        last -= 1
+    }
+    for i in 2..last {
+        let pair = args[i].split(":")
+        let frames = c.frames + (std.num.parse_u64(pair[0]) ?? 0)
+        if frames == c.frames || pair.len() > 2 || !ctr_keys(if pair.len() == 2 { pair[1] } else { "-" }, mut c.system.keys, mut c.system.stick, mut c.system.touch) {
+            std.sys.Stdio.eprintln("usage: ectoplasm --ctr ROM FRAMES:KEYS... > frame.ppm")
+            return 2
+        }
+        while c.frames < frames {
+            let going = ctr_frame(mut c)
+            for line in c.log { std.sys.Stdio.eprintln(line) }
+            c.log.clear()
+            if !going { break }
+        }
+    }
+    std.sys.Stdio.eprintln("${c.frames} frames, ${c.gpu.lists} lists, ${c.gpu.triangles} triangles, ${c.gpu.dots} dots, ${c.gpu.shader.strange} unknown shader steps")
+    if !c.stopped.is_empty() {
+        std.sys.Stdio.eprintln(c.stopped)
+        for i in 0..c.threads.len() {
+            let t = c.threads[i]
+            let state = match t.state { .Ready => "ready", .Asleep => "asleep", .Waiting => "waiting", .Arbiter => "called by address", .Ended => "ended" }
+            std.sys.Stdio.eprintln("thread $i priority ${t.priority} $state at ${hex(t.saved.next.to_u64())} from ${hex(t.saved.r[14].to_u64())}")
+        }
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("P6\n400 480\n255\n").view_of())?
+    std.sys.Stdio.write_out(ctr_picture(mut c))?
+    if c.stopped.is_empty() { 0 } else { 1 }
+}

@@ -379,8 +379,8 @@ gamepad has been tested, alone or as a pair, including its reported name for a c
 
 ## Nintendo 3DS plan
 
-Not started. The target is the Mac, and *Ocarina of Time 3D* (USA, revision 1)
-is the first test game. *Majora's Mask 3D* comes later. Only decrypted
+Steps 1 and 2 are done. The target is the Mac, and *Ocarina of Time 3D* (USA,
+revision 1) is the first test game. *Majora's Mask 3D* comes later. Only decrypted
 cartridges are planned, so no keys or system files from a console are needed.
 
 The console differs from the others here in three ways. Games lean on its
@@ -406,8 +406,21 @@ turn up when it runs.
 5. **iPhone.** Apps there normally cannot translate code while running, so full
    speed is doubtful. Measure first, then decide.
 
-Until step 2 shows a picture, 3DS cartridges run only from a separate test
-command, and the player refuses them. The work follows public documentation such as
+*Ocarina of Time 3D* boots, shows its title scene, takes buttons and touches,
+makes a new file and plays the opening up to Link's house. That is as far as it
+was tried: no gameplay, and its saves are kept in memory and lost at the end. A
+run of 600 pictures up to the title scene takes 11 seconds on an Apple M4, a
+little slower than the console. The processor was compared with Unicorn on 90,000
+random instructions. One in 200 differs, always in floating point: the last
+digit or the overflow of 64-bit numbers, or the sign of "not a number".
+
+Known gaps: no sound (games are told that it works), light computed by the
+graphics chip, geometry programs, procedural, cube and shadow textures, smaller
+copies of textures, gas, the letters of the system, memory that is given back is
+not used again, and clocks are counted as one for each instruction.
+
+3DS cartridges run only from a separate test command,
+and the player refuses them. The work follows public documentation such as
 [3dbrew](https://www.3dbrew.org/wiki/Main_Page). Existing emulators are under the GPL and this
 project under the MIT license, so their code is not copied.
 
