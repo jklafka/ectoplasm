@@ -154,7 +154,7 @@ priv fn arrow_keys(map: Vec<u64>, named: u64) -> u64 {
 }
 
 /// Play until the window closes or another cartridge was chosen.
-priv fn play_ctr(path: str, config: str) -> u8 needs { Window, std.sys.Stdio, std.sys.Fs } {
+priv fn play_ctr(path: str, config: str) -> u8 needs { std.tasks.Tasks, Window, std.sys.Stdio, std.sys.Fs } {
     let why = ""
     let .Some(c) = start_ctr(path, mut why) else {
         Window.tell(std.bytes.of_str(why).view_of())

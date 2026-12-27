@@ -348,7 +348,7 @@ priv fn signal(mut c: Ctr, at: u64) {
 }
 
 /// Everything that is due by now: sleepers, timers and the end of a picture.
-priv fn run_events(mut c: Ctr) {
+priv fn run_events(mut c: Ctr) needs { std.tasks.Tasks } {
     let parked = c.threads[c.running].state != .Ready
     for i in 0..c.threads.len() {
         if c.threads[i].until > c.ticks { continue }
@@ -381,7 +381,7 @@ priv fn next_event(c: Ctr) -> u64 {
 }
 
 /// Run until the next picture ends. False when the program has stopped.
-priv fn ctr_frame(mut c: Ctr) -> bool needs { std.sys.Fs } {
+priv fn ctr_frame(mut c: Ctr) -> bool needs { std.tasks.Tasks, std.sys.Fs } {
     let frame = c.frames
     while c.frames == frame && c.stopped.is_empty() {
         let soon = next_event(c)
@@ -418,7 +418,7 @@ priv fn wide(low: u32, high: u32) -> u64 { low.to_u64() | (high.to_u64() << 32) 
 priv fn answer_call(mut c: Ctr, result: u32) { c.cpu.r[0] = result }
 
 @overflow(wrap)
-priv fn system_call(mut c: Ctr, number: u32) needs { std.sys.Fs } {
+priv fn system_call(mut c: Ctr, number: u32) needs { std.tasks.Tasks, std.sys.Fs } {
     let r = c.cpu.r
     match number {
         0x01 => control_memory(mut c, r[0], r[1], r[2], r[3]),

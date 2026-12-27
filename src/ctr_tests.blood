@@ -47,29 +47,31 @@ test "3DS sums round towards zero as programs ask at the start" {
     assert c.cpu.s[4] == 0xbf800001 && !c.cpu.unknown
 }
 
-priv fn test_frame(mut c: Ctr) -> bool { provide { std.sys.MemFs } { ctr_frame(mut c) } }
-
 test "a 3DS thread waits for an event of a less urgent one" {
-    let c = ctr_program([
-        // R4 is a new event. Start a thread with it, then wait for ever.
-        0xe3a01000, 0xef000017, 0xe1a04001, 0xe28f1034, 0xe1a02004, 0xe3a03000, 0xe3a00031, 0xef000008,
-        0xe1a00004, 0xe3e02000, 0xe3e03000, 0xef000024,
-        // Keep the result and a mark, then end the program.
-        0xe1a05000, 0xe3a06602, 0xe5865000, 0xe3a07007, 0xe5867004, 0xef000003,
-        // The thread leaves a mark, signals the event and ends.
-        0xe3a01009, 0xe3a02602, 0xe5821008, 0xef000018, 0xef000009,
-    ])
-    write32(mut c.cpu.memory, 0x200000, 5)
-    assert !test_frame(mut c) && c.stopped == "The program ended."
-    assert read32(mut c.cpu.memory, 0x200000) == 0 && read32(mut c.cpu.memory, 0x200004) == 7 && read32(mut c.cpu.memory, 0x200008) == 9
-    assert c.threads.len() == 2 && c.threads[1].priority == 0x31
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let c = ctr_program([
+            // R4 is a new event. Start a thread with it, then wait for ever.
+            0xe3a01000, 0xef000017, 0xe1a04001, 0xe28f1034, 0xe1a02004, 0xe3a03000, 0xe3a00031, 0xef000008,
+            0xe1a00004, 0xe3e02000, 0xe3e03000, 0xef000024,
+            // Keep the result and a mark, then end the program.
+            0xe1a05000, 0xe3a06602, 0xe5865000, 0xe3a07007, 0xe5867004, 0xef000003,
+            // The thread leaves a mark, signals the event and ends.
+            0xe3a01009, 0xe3a02602, 0xe5821008, 0xef000018, 0xef000009,
+        ])
+        write32(mut c.cpu.memory, 0x200000, 5)
+        assert !ctr_frame(mut c) && c.stopped == "The program ended."
+        assert read32(mut c.cpu.memory, 0x200000) == 0 && read32(mut c.cpu.memory, 0x200004) == 7 && read32(mut c.cpu.memory, 0x200008) == 9
+        assert c.threads.len() == 2 && c.threads[1].priority == 0x31
+    }
 }
 
 test "a 3DS thread that waits too long is told so" {
-    // An event, then a wait of 1000 nanoseconds, then a sleep past the picture.
-    let c = ctr_program([0xe3a01000, 0xef000017, 0xe1a00001, 0xe3a02ffa, 0xe3a03000, 0xef000024, 0xe1a08000, 0xe3e00000, 0xe3e01102, 0xef00000a])
-    assert test_frame(mut c) && c.frames == 1 && c.threads[0].state == .Asleep
-    assert c.threads[0].saved.r[8] == TIMED_OUT && c.ticks >= CTR_FRAME
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        // An event, then a wait of 1000 nanoseconds, then a sleep past the picture.
+        let c = ctr_program([0xe3a01000, 0xef000017, 0xe1a00001, 0xe3a02ffa, 0xe3a03000, 0xef000024, 0xe1a08000, 0xe3e00000, 0xe3e01102, 0xef00000a])
+        assert ctr_frame(mut c) && c.frames == 1 && c.threads[0].state == .Asleep
+        assert c.threads[0].saved.r[8] == TIMED_OUT && c.ticks >= CTR_FRAME
+    }
 }
 
 test "a packed 3DS program unpacks from its end" {
@@ -85,7 +87,7 @@ test "a packed 3DS program unpacks from its end" {
 }
 
 /// The program that copies both of its inputs, set up by register writes.
-priv fn drawing_test() -> Ctr {
+priv fn drawing_test() -> Ctr needs { std.tasks.Tasks } {
     let c = ctr_program([0xeafffffe])
     // MOV o0,v0; MOV o1,v1; END
     let writes: [(u32, u32); 26] = [(0x2cb, 0), (0x2cc, 0x4c000000), (0x2cc, 0x4c201000), (0x2cc, 0x88000000), (0x2d5, 0), (0x2d6, 0x36f), (0x2ba, 0), (0x2b9, 1),
@@ -96,7 +98,7 @@ priv fn drawing_test() -> Ctr {
 }
 
 /// Give a value of four numbers of 24 bits, as a list of commands would.
-priv fn give24(mut c: Ctr, x: u32, y: u32, z: u32, w: u32) {
+priv fn give24(mut c: Ctr, x: u32, y: u32, z: u32, w: u32) needs { std.tasks.Tasks } {
     write_reg(mut c, 0x233, (w << 8) | (z >> 16), 15)
     write_reg(mut c, 0x234, ((z & 0xffff) << 16) | (y >> 8), 15)
     write_reg(mut c, 0x235, ((y & 255) << 24) | x, 15)
@@ -106,32 +108,39 @@ priv const ONE24: u32 = 0x3f0000
 priv const MINUS24: u32 = 0xbf0000
 
 test "two 3DS triangles that share a side fill a square once" {
-    let c = drawing_test()
-    let places: [(u32, u32); 6] = [(MINUS24, MINUS24), (ONE24, MINUS24), (MINUS24, ONE24), (ONE24, MINUS24), (ONE24, ONE24), (MINUS24, ONE24)]
-    for i in 0..6 {
-        give24(mut c, places[i].0, places[i].1, 0xbe0000, ONE24)
-        // A quarter of red.
-        give24(mut c, 0x3d0000, 0, 0, 0)
-        if i == 2 {
-            // Only the lower left half so far: its corner is in the last line.
-            assert read32(mut c.cpu.memory, 0x1f000000 + tiled(0, 7, 8) * 4) == 0x40000000
-            assert read32(mut c.cpu.memory, 0x1f000000 + tiled(7, 0, 8) * 4) == 0
+    provide { std.tasks.PoolTasks } {
+        let c = drawing_test()
+        let places: [(u32, u32); 6] = [(MINUS24, MINUS24), (ONE24, MINUS24), (MINUS24, ONE24), (ONE24, MINUS24), (ONE24, ONE24), (MINUS24, ONE24)]
+        for i in 0..6 {
+            give24(mut c, places[i].0, places[i].1, 0xbe0000, ONE24)
+            // A quarter of red.
+            give24(mut c, 0x3d0000, 0, 0, 0)
+            if i == 2 {
+                flush(mut c)
+                // Only the lower left half so far: its corner is in the last line.
+                assert read32(mut c.cpu.memory, 0x1f000000 + tiled(0, 7, 8) * 4) == 0x40000000
+                assert read32(mut c.cpu.memory, 0x1f000000 + tiled(7, 0, 8) * 4) == 0
+            }
         }
+        flush(mut c)
+        for i in 0..64u32 { assert read32(mut c.cpu.memory, 0x1f000000 + i * 4) == 0x40000000 }
+        assert c.gpu.triangles == 2 && c.gpu.dots == 64
     }
-    for i in 0..64u32 { assert read32(mut c.cpu.memory, 0x1f000000 + i * 4) == 0x40000000 }
-    assert c.gpu.triangles == 2 && c.gpu.dots == 64
 }
 
 test "a 3DS triangle behind the eye is cut off" {
-    let c = drawing_test()
-    // One corner has a negative distance. What is left must stay in the picture.
-    give24(mut c, MINUS24, MINUS24, 0xbe0000, ONE24)
-    give24(mut c, ONE24, 0, 0, ONE24)
-    give24(mut c, ONE24, MINUS24, 0xbe0000, ONE24)
-    give24(mut c, ONE24, 0, 0, ONE24)
-    give24(mut c, 0, ONE24, 0xbe0000, 0xbe0000)
-    give24(mut c, ONE24, 0, 0, ONE24)
-    assert c.gpu.triangles == 1 && c.gpu.dots > 0 && c.gpu.dots <= 64
+    provide { std.tasks.PoolTasks } {
+        let c = drawing_test()
+        // One corner has a negative distance. What is left must stay in the picture.
+        give24(mut c, MINUS24, MINUS24, 0xbe0000, ONE24)
+        give24(mut c, ONE24, 0, 0, ONE24)
+        give24(mut c, ONE24, MINUS24, 0xbe0000, ONE24)
+        give24(mut c, ONE24, 0, 0, ONE24)
+        give24(mut c, 0, ONE24, 0xbe0000, 0xbe0000)
+        give24(mut c, ONE24, 0, 0, ONE24)
+        flush(mut c)
+        assert c.gpu.triangles == 1 && c.gpu.dots > 0 && c.gpu.dots <= 64
+    }
 }
 
 test "a 3DS vertex program repeats a loop and adds constants" {
@@ -143,21 +152,23 @@ test "a 3DS vertex program repeats a loop and adds constants" {
     s.code[3] = 0x88000000
     // All parts in order for both sources.
     s.forms[0] = 15 | (0x1b << 5) | (0x1b << 14)
-    for i in 0..4 { for j in 0..4 { s.constants[(4 + i) * 4 + j] = (i * 10 + j).to_f32() } }
+    for i in 0..4 { for j in 0..4 { s.values[CONSTANTS + (4 + i) * 4 + j] = (i * 10 + j).to_f32() } }
     // Three rounds, from 0, one step each.
     run_shader(mut s, 0, 0, [0x00010002, 0, 0, 0])
-    assert s.output[0] == 30.0 && s.output[1] == 33.0 && s.output[3] == 39.0 && s.strange == 0
+    assert s.values[OUTPUTS + 0] == 30.0 && s.values[OUTPUTS + 1] == 33.0 && s.values[OUTPUTS + 3] == 39.0 && s.strange == 0
 }
 
 test "3DS lists skip padding and raise an interrupt only at their mark" {
-    let c = ctr_program([0xeafffffe])
-    let first: [u32; 8] = [0x11, 0x802f0081, 0x22, 0x33, 0x44, 0x000200c0, 0, 0]
-    for i in 0..8 { write32(mut c.cpu.memory, 0x1f000000 + i.to_u32() * 4, first[i]) }
-    assert run_list(mut c, 0x1f000000, 24) == 0
-    assert c.gpu.regs[0x81] == 0x11 && c.gpu.regs[0x82] == 0x22 && c.gpu.regs[0x83] == 0x33 && c.gpu.regs[0xc0] == 0
-    write32(mut c.cpu.memory, 0x1f000018, 0x12345678)
-    write32(mut c.cpu.memory, 0x1f00001c, 0x000f0010)
-    assert run_list(mut c, 0x1f000000, 32) > 0
+    provide { std.tasks.PoolTasks } {
+        let c = ctr_program([0xeafffffe])
+        let first: [u32; 8] = [0x11, 0x802f0081, 0x22, 0x33, 0x44, 0x000200c0, 0, 0]
+        for i in 0..8 { write32(mut c.cpu.memory, 0x1f000000 + i.to_u32() * 4, first[i]) }
+        assert run_list(mut c, 0x1f000000, 24) == 0
+        assert c.gpu.regs[0x81] == 0x11 && c.gpu.regs[0x82] == 0x22 && c.gpu.regs[0x83] == 0x33 && c.gpu.regs[0xc0] == 0
+        write32(mut c.cpu.memory, 0x1f000018, 0x12345678)
+        write32(mut c.cpu.memory, 0x1f00001c, 0x000f0010)
+        assert run_list(mut c, 0x1f000000, 32) > 0
+    }
 }
 
 test "a 3DS picture leaves its tiles on the way to the screen" {

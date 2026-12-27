@@ -28,7 +28,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
         }
         let games = games_folder(std.os.target_os() == 1u8, std.sys.Env.var("HOME") ?? "", std.sys.Env.var("XDG_DATA_HOME") ?? "")
         let first = if args.len() == 2 { args[1].clone() } else { last_game(games) }
-        provide { Window, Nearby } {
+        provide { Window, Nearby, std.tasks.PoolTasks } {
             Window.games(std.bytes.of_str(games).view_of())
             return play_all(first, games, config, history << 20)?
         }
@@ -54,7 +54,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
         return 0
     }
     // For work on the Nintendo 3DS, which the player does not open yet.
-    if args.len() >= 3 && args[0] == "--ctr" { return try_ctr(args)? }
+    if args.len() >= 3 && args[0] == "--ctr" {
+        provide { std.tasks.PoolTasks } { return try_ctr(args)? }
+    }
     if args.len() == 1 && args[0] == "--controls" {
         let .Some(config) = read_controls()? else { return 2 }
         let map = load_controls(config, "") catch { BadControls { .. } => return 2 }

@@ -243,7 +243,7 @@ priv fn cart_problem(cart: Vec<u8>) -> str {
 
 /// Play cartridges until the window closes. An empty path is the built-in game.
 /// Cartridges chosen on the way are copied to the folder `games`, if it has a name.
-priv fn play_all(first: str, games: str, config: str, history: u64) -> u8 needs { Window, Nearby, std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+priv fn play_all(first: str, games: str, config: str, history: u64) -> u8 needs { std.tasks.Tasks, Window, Nearby, std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
     let path = first.clone()
     let cart = if path.is_empty() { paddle() } else { read_cart(path)? }
     let problem = path_problem(path, cart)

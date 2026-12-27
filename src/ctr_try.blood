@@ -27,7 +27,7 @@ priv fn ctr_keys(text: str, mut keys: u32, mut stick: u32, mut touch: u32) -> bo
 
 /// Run a Nintendo 3DS cartridge: --ctr ROM FRAMES:KEYS... [log]. Writes what
 /// the two screens show at the end, one above the other.
-priv fn try_ctr(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+priv fn try_ctr(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
     let why = ""
     let .Some(program) = read_program(args[1], mut why) else {
         std.sys.Stdio.eprintln(why)
