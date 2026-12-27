@@ -8,6 +8,7 @@
 #include <SDL3/SDL.h>
 #include "../native/bar.h"
 #ifdef __APPLE__
+#include "../mac/devices.h"
 #include "../mac/menu.h"
 #include "../mac/update.h"
 #define COMMAND SDL_KMOD_GUI
@@ -41,6 +42,7 @@ static bool television = true;
 static bool closing;
 static bool fresh; // The game has just been opened.
 static void *chosen; // A cartridge picked in a menu or the dialog, or dropped on the window.
+static Uint64 answers; // Status bits about other devices.
 static char *games;  // The folder with the player's own copies of cartridges.
 
 static Uint8 pressed[SDL_SCANCODE_COUNT]; // Input number for each held key.
@@ -128,7 +130,102 @@ void gba_window_stop_audio(void) {
     playing = false;
 }
 
+#ifdef __APPLE__
+static void *nativeWindow(void) {
+    return SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, NULL);
+}
+
+void gba_window_pairing(const uint8_t *code, size_t length) {
+    char *text = SDL_strndup((const char *)code, length);
+    if (text) devices_pairing(text);
+    SDL_free(text);
+}
+
+uint64_t gba_window_code(uint8_t *out, size_t capacity) { return devices_code(out, capacity); }
+#else
+// Without a menu bar and text fields the window's title does the work.
+static char ownCode[32], typedCode[32], *caption;
+static bool codeTyped;
+
+static void showTitle(void) {
+    char text[256];
+    SDL_snprintf(text, sizeof text, "This device: %s    |    Type the other device's code: %s_    |    Escape stops",
+                 ownCode, typedCode);
+    if (window && (ownCode[0] || caption)) SDL_SetWindowTitle(window, ownCode[0] ? text : caption);
+}
+
+void gba_window_pairing(const uint8_t *code, size_t length) {
+    SDL_strlcpy(ownCode, (const char *)code, SDL_min(length + 1, sizeof ownCode));
+    typedCode[0] = 0;
+    showTitle();
+}
+
+uint64_t gba_window_code(uint8_t *out, size_t capacity) {
+    size_t length = codeTyped ? SDL_strlen(typedCode) : 0;
+    if (length > capacity || !length) return 0;
+    SDL_memcpy(out, typedCode, length);
+    codeTyped = false;
+    typedCode[0] = 0;
+    showTitle();
+    return length;
+}
+
+static void addToCode(char c) {
+    size_t length = SDL_strlen(typedCode);
+    if (!SDL_isalnum(c) && c != '-') return;
+    if (length + 1 < sizeof typedCode) SDL_snprintf(typedCode + length, sizeof typedCode - length, "%c", SDL_toupper(c));
+}
+
+// While a code is shown, keys spell the other one instead of playing.
+static bool typeCode(const SDL_KeyboardEvent *key) {
+    if (!ownCode[0]) return false;
+    SDL_Keycode code = SDL_GetKeyFromScancode(key->scancode, SDL_KMOD_NONE, false);
+    if (key->mod & COMMAND) {
+        if (code != SDLK_V) return false;
+        char *text = SDL_GetClipboardText();
+        for (char *c = text; c && *c; ++c) addToCode(*c);
+        SDL_free(text);
+    } else if (code == SDLK_ESCAPE) {
+        ownCode[0] = 0;
+        answers |= 1 << 13;
+    } else if (code == SDLK_BACKSPACE) {
+        size_t length = SDL_strlen(typedCode);
+        if (length) typedCode[length - 1] = 0;
+    } else if (code == SDLK_RETURN || code == SDLK_KP_ENTER) {
+        codeTyped = true;
+    } else if (code > 32 && code < 127) {
+        addToCode((char)code);
+    }
+    showTitle();
+    return true;
+}
+#endif
+
+// Go on from another device? The first line is the question.
+void gba_window_ask(const uint8_t *bytes, size_t length) {
+    char *text = SDL_strndup((const char *)bytes, length);
+    if (!text) return;
+#ifdef __APPLE__
+    devices_ask(nativeWindow(), text);
+#else
+    const SDL_MessageBoxButtonData buttons[] = {{SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Not Now"},
+                                                {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Continue"}};
+    const SDL_MessageBoxData box = {SDL_MESSAGEBOX_INFORMATION, window, "Ectoplasm", text, 2, buttons, NULL};
+    int button = 0;
+    if (!SDL_ShowMessageBox(&box, &button)) SDL_Log("No question: %s", SDL_GetError());
+    answers |= button == 1 ? 1 << 14 : 1 << 15;
+    clearInput();
+#endif
+    SDL_free(text);
+}
+
+void gba_window_busy(uint64_t busy) { (void)busy; } // Nothing here stops the loop early.
+void gba_window_switched(const uint8_t *path, size_t length) { (void)path, (void)length; }
+
 void gba_window_close(void) {
+#ifdef __APPLE__
+    if (window) devices_end(nativeWindow());
+#endif
     for (int i = 0; i < 2; ++i) {
         SDL_CloseGamepad(pads[i]);
         pads[i] = NULL;
@@ -239,6 +336,7 @@ static bool shortcut(const SDL_KeyboardEvent *key) {
         case SDLK_O: openDialog(); return true;
         case SDLK_F: SDL_SetWindowFullscreen(window, !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN)); return true;
         case SDLK_T: changeShape(); return true;
+        case SDLK_P: answers |= 1 << 12; return true;
         case SDLK_Q: case SDLK_W: closing = true; return true;
         default: return false;
     }
@@ -297,7 +395,11 @@ static void handle(const SDL_Event *event) {
         case SDL_EVENT_DROP_FILE: choose(event->drop.data); break;
         case SDL_EVENT_KEY_UP: pressed[event->key.scancode] = 0; break;
         case SDL_EVENT_KEY_DOWN: {
-            if (event->key.repeat || shortcut(&event->key)) break;
+            if (event->key.repeat) break;
+#ifndef __APPLE__
+            if (typeCode(&event->key)) break;
+#endif
+            if (shortcut(&event->key)) break;
             unsigned code = keyCode(event->key.scancode);
             pressed[event->key.scancode] = (Uint8)code;
             if (code) set(taps, code); // Keep taps shorter than a frame.
@@ -372,7 +474,8 @@ static int waitingSamples(void) { return stream ? SDL_GetAudioStreamQueued(strea
 // Bit 0 asks the player to quit. Bit 1 reports that the window lost focus.
 // Bit 2 reports that another cartridge was chosen. Bit 4 asks once for each
 // game to go on from its automatic state. Bits 8 to 11 are clicks on the bar:
-// pause, save state, load state and mute.
+// pause, save state, load state and mute. Bits 12 to 16 are about other
+// devices: pair, stop pairing, yes, no and forget them all.
 uint64_t gba_window_poll(void) {
     SDL_zeroa(taps);
     Uint64 now = SDL_GetTicksNS();
@@ -398,21 +501,25 @@ uint64_t gba_window_poll(void) {
     switch (menu_take()) {
         case menuOpen: openDialog(); break;
         case menuShape: changeShape(); break;
+        case menuPair: answers |= 1 << 12; break;
+        case menuForget: answers |= 1 << 16; break;
         case menuNothing: break;
     }
+    answers |= devices_take();
 #endif
     if (closing) return 1;
     if (SDL_GetAtomicPointer(&chosen)) return 4;
-    uint64_t carryOn = fresh ? 16 : 0;
+    uint64_t also = answers | (fresh ? 16 : 0);
     fresh = false;
+    answers = 0;
     if (!(SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)) {
         clearInput();
         bar_hide();
-        return carryOn | 2;
+        return also | 2;
     }
     readInput();
     followPointer();
-    return carryOn | bar_commands();
+    return also | bar_commands();
 }
 
 uint64_t gba_input_bank(uint64_t bank) { return bank < banks ? current[bank] : 0; }
@@ -452,8 +559,14 @@ uint64_t gba_window_has_time(void) { return SDL_GetTicksNS() < deadline + 12 * S
 
 void gba_window_title(const uint8_t *text, size_t length) {
     char *title = SDL_strndup((const char *)text, length);
+#ifdef __APPLE__
     if (title) SDL_SetWindowTitle(window, title);
     SDL_free(title);
+#else
+    SDL_free(caption);
+    caption = title;
+    showTitle();
+#endif
 }
 
 static void drawBar(void) {
@@ -535,6 +648,11 @@ uint64_t gba_input_controller(uint8_t *out, size_t capacity) { (void)out, (void)
 uint64_t gba_window_chosen(uint8_t *out, size_t capacity) { (void)out, (void)capacity; return 0; }
 void gba_window_tell(const uint8_t *text, size_t length) { (void)text, (void)length; }
 void gba_window_games(const uint8_t *folder, size_t length) { (void)folder, (void)length; }
+void gba_window_pairing(const uint8_t *code, size_t length) { (void)code, (void)length; }
+uint64_t gba_window_code(uint8_t *out, size_t capacity) { (void)out, (void)capacity; return 0; }
+void gba_window_ask(const uint8_t *text, size_t length) { (void)text, (void)length; }
+void gba_window_busy(uint64_t busy) { (void)busy; }
+void gba_window_switched(const uint8_t *path, size_t length) { (void)path, (void)length; }
 uint64_t gba_window_has_time(void) { return 0; }
 void gba_window_title(const uint8_t *text, size_t length) { (void)text, (void)length; }
 void gba_window_present(const uint8_t *pixels, size_t length) { (void)pixels, (void)length; }

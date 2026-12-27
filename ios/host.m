@@ -7,7 +7,8 @@
 #include <pthread.h>
 
 // From the Blood library.
-extern uint8_t gba_player_run(const uint8_t *path, size_t length, uint64_t history);
+extern uint8_t gba_player_run(const uint8_t *path, size_t length, const uint8_t *games, size_t games_length,
+                              uint64_t history);
 extern int32_t blood_last_trap_code(void);
 extern const char *blood_last_trap_msg(void);
 
@@ -23,6 +24,10 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
 static uint64_t held[banks], taps[banks];
 static BOOL paused, hidden, opened;
+static uint64_t answers;      // Status bits to hand over once.
+static NSString *entered;     // A pairing code.
+static BOOL sending;          // A game is on its way to another device.
+static double hiddenSince;
 static void (^whenSaved)(void);
 static NSString *playing = @"", *before = @"", *next; // Next is nil when no change was asked for.
 static CGImageRef picture;             // The newest one, until the screen takes it.
@@ -51,7 +56,8 @@ static void *run(void *first) {
             playing = path;
             pthread_mutex_unlock(&lock);
             NSData *name = [path dataUsingEncoding:NSUTF8StringEncoding];
-            uint8_t code = gba_player_run(name.bytes ?: (const void *)"", name.length, 64 << 20);
+            NSData *games = [Library.folder dataUsingEncoding:NSUTF8StringEncoding];
+            uint8_t code = gba_player_run(name.bytes ?: (const void *)"", name.length, games.bytes, games.length, 64 << 20);
             BOOL failed = code || blood_last_trap_code();
             if (failed) {
                 NSLog(@"The player ended with code %d. %s", code, blood_last_trap_msg() ?: "");
@@ -112,6 +118,7 @@ void host_pause(BOOL now) {
 void host_hide(void (^saved)(void)) {
     pthread_mutex_lock(&lock);
     hidden = YES;
+    hiddenSince = CACurrentMediaTime();
     whenSaved = [saved copy];
     pthread_mutex_unlock(&lock);
 }
@@ -120,6 +127,18 @@ void host_show(void) {
     pthread_mutex_lock(&lock);
     hidden = NO;
     pthread_cond_signal(&changed);
+    pthread_mutex_unlock(&lock);
+}
+
+void host_status(uint64_t bits) {
+    pthread_mutex_lock(&lock);
+    answers |= bits;
+    pthread_mutex_unlock(&lock);
+}
+
+void host_code(NSString *code) {
+    pthread_mutex_lock(&lock);
+    entered = [code copy];
     pthread_mutex_unlock(&lock);
 }
 
@@ -160,15 +179,19 @@ uint64_t gba_window_poll(void) {
         waitForFrame();
         pthread_mutex_lock(&lock);
         memset(current, 0, sizeof current);
-        if (hidden && saved) {
+        // Give a game that is on its way to another device a moment to arrive.
+        BOOL wait = sending && CACurrentMediaTime() < hiddenSince + 5;
+        if (hidden && saved && !wait) {
             // The last poll asked for the save, and the player is back for more.
             if (whenSaved) onScreen(whenSaved);
             whenSaved = nil;
             while (hidden) pthread_cond_wait(&changed, &lock);
         }
-        uint64_t status = 0;
+        uint64_t status = answers;
+        answers = 0;
+        BOOL first = hidden && !saved;
         saved = hidden;
-        if (hidden) status |= save | unfocused;
+        if (hidden) status |= unfocused | (first ? save : 0);
         else if (paused) status |= unfocused;
         else {
             for (int i = 0; i < banks; ++i) current[i] = held[i] | taps[i];
@@ -205,6 +228,56 @@ uint64_t gba_window_chosen(uint8_t *out, size_t capacity) {
 }
 
 void gba_window_games(const uint8_t *folder, size_t length) {} // library.m has them.
+
+void gba_window_pairing(const uint8_t *code, size_t length) {
+    @autoreleasepool {
+        NSString *shown = text(code, length);
+        onScreen(^{ [screen pairing:shown]; });
+    }
+}
+
+uint64_t gba_window_code(uint8_t *out, size_t capacity) {
+    @autoreleasepool {
+        pthread_mutex_lock(&lock);
+        NSData *code = [entered dataUsingEncoding:NSUTF8StringEncoding];
+        entered = nil;
+        pthread_mutex_unlock(&lock);
+        if (!code.length || code.length > capacity) return 0;
+        [code getBytes:out length:code.length];
+        return code.length;
+    }
+}
+
+void gba_window_ask(const uint8_t *bytes, size_t length) {
+    @autoreleasepool {
+        NSString *question = text(bytes, length);
+        onScreen(^{ [screen ask:question]; });
+    }
+}
+
+void gba_window_busy(uint64_t busy) {
+    pthread_mutex_lock(&lock);
+    sending = busy != 0;
+    pthread_mutex_unlock(&lock);
+}
+
+// The player opened another game by itself, from another device.
+void gba_window_switched(const uint8_t *path, size_t length) {
+    @autoreleasepool {
+        pthread_mutex_lock(&lock);
+        playing = text(path, length);
+        pthread_mutex_unlock(&lock);
+    }
+}
+
+uint64_t gba_window_device(uint8_t *out, size_t capacity) {
+    @autoreleasepool {
+        NSData *name = [UIDevice.currentDevice.name dataUsingEncoding:NSUTF8StringEncoding];
+        size_t length = MIN(name.length, capacity);
+        [name getBytes:out length:length];
+        return length;
+    }
+}
 
 void gba_window_tell(const uint8_t *bytes, size_t length) {
     @autoreleasepool {

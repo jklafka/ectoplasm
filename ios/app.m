@@ -24,6 +24,7 @@ static NSString *const lastGame = @"LastGame";
 
 @interface PlayerScreen : UIViewController <HostScreen>
 - (void)openFile:(NSURL *)file;
+- (void)enterCode:(NSString *)code;
 @property (nonatomic) BOOL active;
 @end
 
@@ -35,6 +36,7 @@ static NSString *const lastGame = @"LastGame";
     PausingButton *menu;
     CGFloat shape; // Width of the picture over its height.
     BOOL shoulders, four, menuOpen, alertOpen, listOpen, started;
+    UIAlertController *pairing;
 }
 
 - (void)viewDidLoad {
@@ -72,6 +74,10 @@ static NSString *const lastGame = @"LastGame";
         return [UIAction actionWithTitle:title image:[UIImage systemImageNamed:symbol] identifier:nil
             handler:^(UIAction *_) { host_tap(key); }];
     };
+    UIAction *(^tell)(NSString *, NSString *, uint64_t) = ^(NSString *title, NSString *symbol, uint64_t bit) {
+        return [UIAction actionWithTitle:title image:[UIImage systemImageNamed:symbol] identifier:nil
+            handler:^(UIAction *_) { host_status(bit); }];
+    };
     UIMenu *(^group)(NSArray *) = ^(NSArray *items) {
         return [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:items];
     };
@@ -83,6 +89,7 @@ static NSString *const lastGame = @"LastGame";
                 press(@"Next Slot", @"chevron.right", ']'), press(@"Previous Slot", @"chevron.left", '[')]),
         group(@[press(@"Lock Fast Forward", @"forward", 'f'), press(@"Fast Forward Speed", @"speedometer", 'v')]),
         group(@[press(@"Sound On or Off", @"speaker.wave.2", 'm')]),
+        group(@[tell(@"Pair with Other Device", @"link", statusPair), tell(@"Forget Paired Devices", @"xmark.circle", statusForget)]),
         group(@[reset]),
     ]];
 }
@@ -171,6 +178,64 @@ static NSString *const lastGame = @"LastGame";
     else host_play(path);
 }
 
+- (void)enterCode:(NSString *)code {
+    listOpen = NO;
+    [self dismissViewControllerAnimated:NO completion:nil];
+    [self settle];
+    host_code(code);
+}
+
+- (void)pairing:(NSString *)code {
+    if (pairing) {
+        [pairing dismissViewControllerAnimated:YES completion:nil];
+        pairing = nil;
+        [self alertIsOpen:NO];
+    }
+    if (!code.length) return;
+    UIAlertController *alert = pairing = [UIAlertController alertControllerWithTitle:@"Pair with Other Device"
+        message:[NSString stringWithFormat:@"Scan the other device's square with the Camera app, or enter its code here.\n\nThis device's code:\n%@", code]
+        preferredStyle:UIAlertControllerStyleAlert];
+    __weak PlayerScreen *weak = self;
+    __weak UIAlertController *sameAlert = alert;
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder = @"XXXX-XXXX-XXXX-XXXX";
+        field.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
+        field.autocorrectionType = UITextAutocorrectionTypeNo;
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:^(UIAlertAction *_) {
+        host_status(statusStopPairing);
+        [weak pairingEnded];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Pair" style:UIAlertActionStyleDefault handler:^(UIAlertAction *_) {
+        host_code(sameAlert.textFields.firstObject.text ?: @"");
+        [weak pairingEnded];
+    }]];
+    [self alertIsOpen:YES];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)pairingEnded {
+    pairing = nil;
+    [self alertIsOpen:NO];
+}
+
+- (void)ask:(NSString *)question {
+    NSArray<NSString *> *parts = [question componentsSeparatedByString:@"\n"];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:parts.firstObject
+        message:parts.count > 1 ? parts[1] : nil preferredStyle:UIAlertControllerStyleAlert];
+    __weak PlayerScreen *weak = self;
+    void (^add)(NSString *, UIAlertActionStyle, uint64_t) = ^(NSString *title, UIAlertActionStyle style, uint64_t bit) {
+        [alert addAction:[UIAlertAction actionWithTitle:title style:style handler:^(UIAlertAction *_) {
+            host_status(bit);
+            [weak alertIsOpen:NO];
+        }]];
+    };
+    add(@"Not Now", UIAlertActionStyleCancel, statusNo);
+    add(@"Continue", UIAlertActionStyleDefault, statusYes);
+    [self alertIsOpen:YES];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
 - (void)openWidth:(size_t)width height:(size_t)height television:(BOOL)television {
     // Televisions stretched each dot of these consoles to 8:7.
     shape = (television ? 8.0 / 7 : 1) * width / height;
@@ -219,7 +284,11 @@ static NSString *const lastGame = @"LastGame";
 }
 
 - (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)contexts {
-    if (contexts.count) [player openFile:contexts.anyObject.URL];
+    NSURL *link = contexts.anyObject.URL;
+    if (!link) return;
+    // The square that another device shows holds ectoplasm://pair/ and its code.
+    if (link.fileURL) [player openFile:link];
+    else if ([link.host isEqual:@"pair"]) [player enterCode:link.lastPathComponent];
 }
 
 - (void)sceneDidBecomeActive:(UIScene *)scene { player.active = YES; }

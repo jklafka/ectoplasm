@@ -1,7 +1,7 @@
 #pragma once
 #include <stdbool.h>
 
-typedef enum { menuNothing, menuOpen, menuShape } MenuCommand;
+typedef enum { menuNothing, menuOpen, menuShape, menuPair, menuForget } MenuCommand;
 
 // Add the menus once SDL has a window. `shape` tells whether pixels have
 // television shape, and is null for a console without one. The Games menu

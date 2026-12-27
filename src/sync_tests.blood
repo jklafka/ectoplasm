@@ -1,0 +1,188 @@
+namespace ectoplasm
+
+/// Two devices in one process. Each has its own folder, and bytes move between
+/// their only links by hand.
+priv fn test_device(folder: str, id: u64) -> Sync {
+    let y = new_sync(folder, "Device $id")
+    y.me = id
+    y.now = SECOND
+    y
+}
+
+priv fn join_devices(mut a: Sync, mut b: Sync, pairing: bool, secret: Vec<u8>) needs { std.sys.Random } {
+    let random = std.sys.Random.bytes(32) catch { std.os.Errno { .. } => [] }
+    a.links = []
+    b.links = []
+    let from = new_link(a, 1, call(hex_word(a.me), pairing, secret, random), b.me, pairing)
+    let to = new_link(b, 1, empty_channel(false), 0, false)
+    a.links.push(move from)
+    b.links.push(move to)
+}
+
+priv fn talk(mut a: Sync, mut b: Sync) needs { std.sys.Fs, std.sys.Random } {
+    for _ in 0..8 {
+        let x = std.mem.replace(mut a.links, [])
+        let z = std.mem.replace(mut b.links, [])
+        if x.is_empty() || z.is_empty() { return }
+        carry(mut x[0].channel, mut z[0].channel)
+        serve(mut b, mut z[0])
+        carry(mut z[0].channel, mut x[0].channel)
+        serve(mut a, mut x[0])
+        a.links = x
+        b.links = z
+    }
+}
+
+priv fn pair_devices(mut a: Sync, mut b: Sync) needs { std.sys.Fs, std.sys.Random } {
+    b.code = "ABCDEFGHJKLMNPQR"
+    a.typed = read_code("ectoplasm://pair/abcd-efgh-jklm-npqr")
+    join_devices(mut a, mut b, true, code_hash("key", a.typed))
+    talk(mut a, mut b)
+}
+
+test "codes are read as people type them" {
+    let code = new_code(Vec.filled(24, 255u8))
+    assert code == "9999999999999999" && read_code(shown_code(code)) == code
+    assert read_code(" abcd efgh jklm npqr ") == "ABCDEFGHJKLMNPQR"
+    assert read_code("ABCD") == "" && read_code("ABCD-EFGH-JKLM-NPQ0") == ""
+    assert hex_number(hex_word(0x0123456789abcdef)) == 0x0123456789abcdef
+    assert hex_bytes("0g").is_empty() && hex_bytes("012").is_empty()
+}
+
+test "pairing gives both devices one key, and a wrong code gives none" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let a = test_device("/a", 1)
+        let b = test_device("/b", 2)
+        b.code = "ABCDEFGHJKLMNPQR"
+        join_devices(mut a, mut b, true, code_hash("key", "ABCDEFGHJKLMNPQS"))
+        talk(mut a, mut b)
+        assert a.peers.is_empty() && b.peers.is_empty() && a.links[0].over
+
+        pair_devices(mut a, mut b)
+        assert a.peers.len() == 1 && b.peers.len() == 1
+        assert a.peers[0].id == 2 && b.peers[0].id == 1 && a.peers[0].key == b.peers[0].key
+        assert a.notice == "Paired with Device 2" && a.typed == "" && b.code == ""
+        let again = new_sync("/a", "x")
+        load_peers(mut again)
+        assert again.me == 1 && again.peers.len() == 1 && again.peers[0].key == a.peers[0].key
+        assert again.peers[0].name == "Device 2"
+
+        // The code is used up. Only the key opens the door now.
+        join_devices(mut a, mut b, true, code_hash("key", "ABCDEFGHJKLMNPQR"))
+        talk(mut a, mut b)
+        assert b.links[0].over
+        join_devices(mut a, mut b, false, a.peers[0].key)
+        talk(mut a, mut b)
+        assert a.links[0].proven && b.links[0].proven && !a.links[0].over
+        a.me = 3 // A stranger.
+        join_devices(mut a, mut b, false, a.peers[0].key)
+        talk(mut a, mut b)
+        assert b.links[0].over
+    }
+}
+
+test "a game goes to the other device and back with its progress" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        let cart = paddle()
+        let a = test_device("/a", 1)
+        let b = test_device("/b", 2)
+        pair_devices(mut a, mut b)
+        std.sys.Fs.write("/a/game.gba", cart)?
+        let m = boot(cart.clone())
+        let s = new_slots("/a/game.gba", cart)
+        enter_game(mut a, "/a/game.gba", s.rom.to_vec())
+        assert next_frame(mut m, 1)
+        m.save_data[0] = 9
+        m.dirty = true
+        flush_save_data(mut m, "/a/game.gba.blood.sav")?
+        raise_mark(mut a.marks, 1, 100)
+        join_devices(mut a, mut b, false, a.peers[0].key)
+        talk(mut a, mut b)
+        share(mut a, mut m, s)
+        assert a.links[0].waiting
+        talk(mut a, mut b)
+        assert !a.links[0].waiting && b.look
+
+        // B has no such game, so the cartridge came along.
+        assert find_offer(mut b, 160) == "Continue game from Device 1?\nPlayed there 1 minute ago."
+        assert take_offer(mut b) && b.next == "/b/game.gba"
+        assert std.sys.Fs.read("/b/game.gba")? == cart
+        let again = boot(cart.clone())
+        let t = new_slots(b.next, cart)
+        assert restore_save_data(mut again, "/b/game.gba.blood.sav")?
+        continue_game(mut again, mut t)
+        let here = freeze(mut again)
+        let there = freeze(mut m)
+        assert t.notice == "Continued where you left off" && same(here, there)
+        assert find_offer(mut b, 160) == "" && std.sys.Fs.list("/b/.incoming")?.is_empty()
+
+        // Nothing is asked when the other side has nothing new.
+        enter_game(mut b, "/b/game.gba", t.rom.to_vec())
+        share(mut b, mut again, t)
+        talk(mut a, mut b)
+        assert find_offer(mut a, 160) == ""
+
+        // B plays on. A is asked, and keeps a copy of what it had.
+        raise_mark(mut b.marks, 2, 200)
+        again.save_data[0] = 10
+        again.dirty = true
+        flush_save_data(mut again, "/b/game.gba.blood.sav")?
+        assert auto_save(mut m, s)
+        share(mut b, mut again, t)
+        talk(mut a, mut b)
+        assert find_offer(mut a, 260) == "Continue game from Device 2?\nPlayed there 1 minute ago. Played here 2 minutes ago. Your save here is backed up first."
+        assert take_offer(mut a)
+        assert std.sys.Fs.read("/a/game.gba.blood.sav")?[0] == 10
+        assert std.sys.Fs.read("/a/game.gba.blood.sav.bak")?[0] == 9
+        assert std.sys.Fs.exists("/a/game.gba.blood.state0.bak")?
+        assert mark_of(read_marks(a, "/a/game.gba"), 1) == 100 && mark_of(read_marks(a, "/a/game.gba"), 2) == 200
+    }
+}
+
+test "when both devices were played, either answer settles it for both" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        let cart = paddle()
+        let a = test_device("/a", 1)
+        let b = test_device("/b", 2)
+        pair_devices(mut a, mut b)
+        std.sys.Fs.write("/a/one.gba", cart)?
+        std.sys.Fs.write("/b/two.gba", cart)?
+        let m = boot(cart.clone())
+        let n = boot(cart.clone())
+        let s = new_slots("/a/one.gba", cart)
+        let t = new_slots("/b/two.gba", cart)
+        enter_game(mut a, "/a/one.gba", s.rom.to_vec())
+        enter_game(mut b, "/b/two.gba", t.rom.to_vec())
+        assert next_frame(mut m, 1) && next_frame(mut n, 2)
+        raise_mark(mut a.marks, 1, 100)
+        raise_mark(mut b.marks, 2, 90)
+        join_devices(mut a, mut b, false, a.peers[0].key)
+        talk(mut a, mut b)
+        share(mut a, mut m, s)
+        talk(mut a, mut b)
+        // The names differ but the game is the same.
+        assert find_offer(mut b, 100).contains("Each device has progress that the other does not.")
+        refuse(mut b)
+        assert find_offer(mut b, 100) == "" && marks_text(b.marks) == "2 90\n1 100\n"
+        // A learns that B's moment was chosen.
+        share(mut b, mut n, t)
+        talk(mut a, mut b)
+        assert find_offer(mut a, 100) != "" && take_offer(mut a) && a.next == "/a/one.gba"
+        assert covers(read_marks(a, "/a/one.gba"), b.marks)
+        assert !std.sys.Fs.exists("/a/two.gba")?
+
+        // Once more, but now A is played while the answer is on its way.
+        enter_game(mut a, "/a/one.gba", s.rom.to_vec())
+        raise_mark(mut a.marks, 1, 300)
+        raise_mark(mut b.marks, 2, 310)
+        share(mut a, mut m, s)
+        talk(mut a, mut b)
+        assert find_offer(mut b, 400) != ""
+        raise_mark(mut b.marks, 2, 320)
+        assert take_offer(mut b) && covers(read_marks(b, "/b/two.gba"), a.marks)
+        // A was played after sending that, so it stays apart.
+        raise_mark(mut a.marks, 1, 330)
+        talk(mut a, mut b)
+        assert mark_of(a.marks, 2) == 90
+    }
+}

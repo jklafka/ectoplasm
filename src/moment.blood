@@ -1,0 +1,184 @@
+namespace ectoplasm
+
+/// When each device last played a game, as far as this copy of it knows. A copy
+/// whose marks cover another's has everything the other has.
+@derive(Copy, Eq)
+priv struct Mark {
+    priv device: u64
+    priv time: u64
+}
+
+priv fn mark_of(marks: Vec<Mark>, device: u64) -> u64 {
+    for i in 0..marks.len() {
+        if marks[i].device == device { return marks[i].time }
+    }
+    0
+}
+
+priv fn raise_mark(mut marks: Vec<Mark>, device: u64, time: u64) {
+    for i in 0..marks.len() {
+        if marks[i].device == device {
+            marks[i].time = std.num.max(marks[i].time, time)
+            return
+        }
+    }
+    marks.push(Mark { device: device, time: time })
+}
+
+priv fn covers(a: Vec<Mark>, b: Vec<Mark>) -> bool {
+    for i in 0..b.len() {
+        if mark_of(a, b[i].device) < b[i].time { return false }
+    }
+    true
+}
+
+priv fn merged(a: Vec<Mark>, b: Vec<Mark>) -> Vec<Mark> {
+    let out = a.clone()
+    for i in 0..b.len() { raise_mark(mut out, b[i].device, b[i].time) }
+    out
+}
+
+priv fn newest(marks: Vec<Mark>) -> u64 {
+    let time: u64 = 0
+    for i in 0..marks.len() { time = std.num.max(time, marks[i].time) }
+    time
+}
+
+priv fn marks_text(marks: Vec<Mark>) -> str {
+    let out = ""
+    for i in 0..marks.len() { out.push("${marks[i].device} ${marks[i].time}\n") }
+    out
+}
+
+/// Lines that make no sense are left out.
+priv fn parse_marks(text: str) -> Vec<Mark> {
+    let out: Vec<Mark> = []
+    for line in text.lines() {
+        let parts = line.split(" ")
+        if parts.len() != 2 || out.len() == 64 { continue }
+        let device = std.num.parse_u64(parts[0]) ?? 0
+        let time = std.num.parse_u64(parts[1]) ?? 0
+        if device != 0 && time != 0 { raise_mark(mut out, device, time) }
+    }
+    out
+}
+
+/// One game at one instant, on its way to another device. The cartridge is
+/// empty when the receiver should have it, and the battery save when there is none.
+priv struct Moment {
+    priv rom: Vec<u8>
+    priv name: str
+    priv from: str
+    priv marks: Vec<Mark>
+    priv battery: Vec<u8>
+    priv state: Vec<u8>
+    priv cart: Vec<u8>
+}
+
+priv fn put_block(mut out: std.bytes.Bytes, bytes: [u8]) {
+    out.push_u32_le(bytes.len().to_u32())
+    out.push_bytes(bytes)
+}
+
+priv fn pack_moment(mut out: std.bytes.Bytes, m: Moment) {
+    put_block(mut out, m.rom.view_of())
+    put_block(mut out, std.bytes.of_str(m.name).view_of())
+    put_block(mut out, std.bytes.of_str(m.from).view_of())
+    put_block(mut out, std.bytes.of_str(marks_text(m.marks)).view_of())
+    put_block(mut out, m.battery.view_of())
+    put_block(mut out, m.state.view_of())
+    put_block(mut out, m.cart.view_of())
+}
+
+/// The next block, or nothing when the bytes end too early.
+priv fn take_block(data: Vec<u8>, mut at: u64) -> Option<Vec<u8>> {
+    if data.len() < at + 4 { return .None }
+    let length = std.bytes.load_u32_le(data.view_of(), at).to_u64()
+    if data.len() - at - 4 < length { return .None }
+    let out = data.slice(at + 4, at + 4 + length)
+    at += 4 + length
+    .Some(out)
+}
+
+priv fn block_text(bytes: Vec<u8>) -> str { std.text.from_utf8_slice(bytes.view_of()) ?? "" }
+
+/// Read a moment that starts at `at`, checking everything but the state, which
+/// load_state checks itself.
+priv fn unpack_moment(data: Vec<u8>, start: u64) -> Option<Moment> {
+    let at = start
+    let .Some(rom) = take_block(data, mut at) else { return .None }
+    let .Some(name) = take_block(data, mut at) else { return .None }
+    let .Some(from) = take_block(data, mut at) else { return .None }
+    let .Some(marks) = take_block(data, mut at) else { return .None }
+    let .Some(battery) = take_block(data, mut at) else { return .None }
+    let .Some(state) = take_block(data, mut at) else { return .None }
+    let .Some(cart) = take_block(data, mut at) else { return .None }
+    let title = block_text(name)
+    if at != data.len() || rom.len() != 32 || !good_name(title) { return .None }
+    if !cart.is_empty() && (!cart_problem(cart).is_empty() || std.crypto.sha256(cart.view_of()).to_vec() != rom) { return .None }
+    let found = parse_marks(block_text(marks))
+    if found.is_empty() { return .None }
+    .Some(Moment { rom: rom, name: title, from: plain_name(block_text(from)), marks: found, battery: battery,
+        state: state, cart: cart })
+}
+
+/// A file name from another device must stay inside the games folder and must
+/// not look like a save.
+priv fn good_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 200 || name.starts_with(".") || name.contains("/") || name.contains(".blood.") { return false }
+    for i in 0..name.len() {
+        if name.byte(i) < 32 { return false }
+    }
+    true
+}
+
+/// A device's name for showing: one short line.
+priv fn plain_name(name: str) -> str {
+    let out = name.replace("\n", " ").replace("\r", " ").replace("|", " ").trim()
+    if out.is_empty() { return "Another device" }
+    if out.len() > 40 { return out[0..out.floor_char_boundary(40)].clone() }
+    out
+}
+
+priv fn ago(time: u64, now: u64) -> str {
+    let passed = if now > time { (now - time) / 60 } else { 0 }
+    if passed == 0 { return "just now" }
+    let (count, unit) = if passed < 60 { (passed, "minute") } else if passed < 1440 { (passed / 60, "hour") } else { (passed / 1440, "day") }
+    if count == 1 { "1 $unit ago" } else { "$count ${unit}s ago" }
+}
+
+test "marks tell newer progress from separate progress" {
+    let phone: Vec<Mark> = [Mark { device: 1, time: 50 }, Mark { device: 2, time: 100 }]
+    let old: Vec<Mark> = [Mark { device: 1, time: 50 }]
+    let apart: Vec<Mark> = [Mark { device: 1, time: 200 }]
+    assert covers(phone, old) && !covers(old, phone)
+    assert !covers(phone, apart) && !covers(apart, phone)
+    let both = merged(phone, apart)
+    assert covers(both, phone) && covers(both, apart) && newest(both) == 200
+    assert marks_text(parse_marks(marks_text(both))) == marks_text(both)
+    assert parse_marks("1\nx y\n0 5\n3 4\n") == [Mark { device: 3, time: 4 }]
+}
+
+test "a moment survives the trip and a bad one is refused" {
+    let cart = paddle()
+    let m = Moment { rom: std.crypto.sha256(cart.view_of()).to_vec(), name: "a.gba", from: "Phone", marks: [Mark { device: 1, time: 2 }],
+        battery: [1], state: [2, 3], cart: cart.clone() }
+    let out = std.bytes.Bytes.new()
+    pack_moment(mut out, m)
+    let data = out.into_vec()
+    let .Some(back) = unpack_moment(data, 0) else {
+        assert false
+        return
+    }
+    assert back.name == "a.gba" && back.from == "Phone" && back.battery == [1] && back.state == [2, 3] && back.cart == cart
+    for cut in [0u64, 3, 40, data.len() - 1] { assert unpack_moment(data.slice(0, cut), 0) is .None }
+    data[data.len() - 1] = data[data.len() - 1] ^ 1
+    assert unpack_moment(data, 0) is .None
+    for name in ["", "../a.gba", "a/b.gba", ".last", "a.gba.blood.sav", "a\nb"] { assert !good_name(name) }
+    assert good_name("Fire Emblem (T).gba")
+}
+
+test "times read as a person would say them" {
+    assert ago(1000, 1010) == "just now" && ago(1000, 900) == "just now"
+    assert ago(0, 60) == "1 minute ago" && ago(0, 7300) == "2 hours ago" && ago(0, 90000) == "1 day ago"
+}

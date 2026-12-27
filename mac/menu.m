@@ -54,8 +54,8 @@ static NSMenu *addMenu(NSString *title, NSInteger place) {
     return holder.submenu;
 }
 
-static void add(NSString *title, NSString *command, NSString *key, MenuCommand tag, NSInteger place) {
-    NSMenuItem *item = [addMenu(title, place) addItemWithTitle:command action:@selector(choose:) keyEquivalent:key];
+static void add(NSMenu *list, NSString *command, NSString *key, MenuCommand tag) {
+    NSMenuItem *item = [list addItemWithTitle:command action:@selector(choose:) keyEquivalent:key];
     item.target = menu;
     item.tag = tag;
 }
@@ -66,9 +66,12 @@ void menu_open(bool (*shape)(void), const char *folder, void (*play)(const char 
     menu = [PlayerMenu new];
     games = @(folder ?: "");
     playGame = play;
-    add(@"File", @"Open…", @"o", menuOpen, 1);
+    add(addMenu(@"File", 1), @"Open…", @"o", menuOpen);
     addMenu(@"Games", 2).delegate = menu;
-    add(@"View", @"Television Pixel Shape", @"", menuShape, 3);
+    add(addMenu(@"View", 3), @"Television Pixel Shape", @"", menuShape);
+    NSMenu *devices = addMenu(@"Devices", 4);
+    add(devices, @"Pair with Other Device…", @"", menuPair);
+    add(devices, @"Forget Paired Devices", @"", menuForget);
 }
 
 MenuCommand menu_take(void) {
