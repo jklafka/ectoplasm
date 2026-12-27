@@ -324,7 +324,7 @@ that draw 239 lines show the middle 224.
 ```
 
 This is new and has only been tried with *Ocarina of Time 3D* on a Mac with Apple silicon. It plays
-without sound, and other games may well stop. The cartridge must be decrypted,
+without sound, and other games may well stop. *Majora's Mask 3D* stays black for now. The cartridge must be decrypted,
 as a `.3ds`, `.cci` or `.cxi` file. The iPhone app does not open them yet.
 
 The window shows both screens. Click or drag on the lower one to touch it.

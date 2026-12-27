@@ -401,9 +401,17 @@ hidden dots are dropped before their colour is worked out, vertex programs are
 decoded once, and triangles are drawn in bands on all processor cores. All of
 it stays in Blood, and the pictures are the same dot for dot as before.
 
-SPEED
+On an Apple M4 the title scene, tested on its first 900 pictures, went from about 53 to over 130 pictures a
+second, and the forest outside Link's house runs at about 65. The console shows 60.
+In the window the forest held 58. Larger places, such as Hyrule Field, are not tried.
 
-@@PLAYED
+*Ocarina of Time 3D* was played from a new file through the opening to Link's
+house, saved there from the game's own menu, started again from that save in a
+new run, and played on through the door, the talk with Saria and a short walk
+in front of the house. No fight, dungeon or shop was tried, and nobody has
+played it by hand for long.
+
+*Majora's Mask 3D* starts but stays black: it waits for something after its first list of drawing commands.
 
 The processor was compared with Unicorn on 90,000
 random instructions. One in 200 differs, always in floating point: the last

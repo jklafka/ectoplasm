@@ -42,8 +42,14 @@ priv fn triangle(mut c: Ctr, a: Corner, b: Corner, d: Corner) needs { std.tasks.
     // Directions are the same turned around. Take the nearer of the two.
     if a.v[4] * b.v[4] + a.v[5] * b.v[5] + a.v[6] * b.v[6] + a.v[7] * b.v[7] < 0.0 { for i in 4..8 { one.v[i] = -b.v[i] } }
     if a.v[4] * d.v[4] + a.v[5] * d.v[5] + a.v[6] * d.v[6] + a.v[7] * d.v[7] < 0.0 { for i in 4..8 { two.v[i] = -d.v[i] } }
-    let shape: Vec<Corner> = [a, one, two]
     let sides: u64 = if (c.gpu.regs[0x47] & 1) != 0 { 8 } else { 7 }
+    let cuts = false
+    for side in 0..sides { if !(inside(c, a, side) >= 0.0 && inside(c, one, side) >= 0.0 && inside(c, two, side) >= 0.0) { cuts = true } }
+    if !cuts {
+        fill_triangle(mut c, a, one, two)
+        return
+    }
+    let shape: Vec<Corner> = [a, one, two]
     for side in 0..sides {
         let whole = true
         for corner in shape { if !(inside(c, corner, side) >= 0.0) { whole = false } }
@@ -317,6 +323,7 @@ priv const BANDS: u32 = 16
 
 /// The words that one line of tiles takes.
 @inline
+@overflow(wrap)
 priv fn tile_words(p: Paint, size: u32) -> u64 { (p.width * 2 * size).to_u64() }
 
 priv fn fill_triangle(mut c: Ctr, a: Corner, b: Corner, d: Corner) needs { std.tasks.Tasks } {

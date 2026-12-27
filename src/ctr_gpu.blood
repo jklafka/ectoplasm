@@ -19,6 +19,8 @@ priv struct Pica {
     priv odd: bool
     priv triangles: u64
     priv dots: u64
+    /// Instructions of vertex programs that are not known, for reports.
+    priv strange: u64
     /// What the registers below 0x200 mean, unless they have changed since.
     priv paint: Paint
     priv stale: bool
@@ -36,7 +38,7 @@ priv struct Pica {
 
 priv fn new_pica() -> Pica {
     Pica { regs: Vec.filled(0x400, 0u32), lists: 0, shader: new_shader(), fixed: Vec.filled(64, 0.0f32), fixed_part: [], fixed_count: 0,
-        fog: Vec.filled(128, 0u32), light: Vec.filled(8192, 0u32), corners: [Corner { v: [0.0; 24] }; 3], held: 0, odd: false, triangles: 0, dots: 0,
+        fog: Vec.filled(128, 0u32), light: Vec.filled(8192, 0u32), corners: [Corner { v: [0.0; 24] }; 3], held: 0, odd: false, triangles: 0, dots: 0, strange: 0,
         paint: no_paint(), stale: true, kept: [blank_texture()], waiting: [], paints: [], queued: false, fogs: [], bands: [], targets: [] }
 }
 
@@ -294,7 +296,10 @@ priv fn fixed_value(mut c: Ctr, value: u32) needs { std.tasks.Tasks } {
     c.gpu.fixed_count += 1
     if c.gpu.fixed_count > (c.gpu.regs[0x2b9] & 15).to_u64() {
         c.gpu.fixed_count = 0
-        let corner = shade(mut c)
+        settle_program(mut c.gpu.shader)
+        let r = new_runner(c.gpu.shader)
+        let corner = shade(c.gpu.shader, plan_of(c.gpu.regs), mut r)
+        c.gpu.strange += r.strange
         next_corner(mut c, corner)
     }
 }
@@ -304,23 +309,39 @@ priv fn input_register(c: Ctr, index: u64) -> u64 {
     ((c.gpu.regs[0x2bb + (index >> 3)] >> ((index & 7).to_u32() * 4)) & 15).to_u64()
 }
 
+/// What the registers say about running the vertex program.
+@derive(Copy)
+priv struct Plan {
+    priv entry: u32
+    priv flags: u32
+    priv counts: [u32; 4]
+    /// The outputs in use, and what each means.
+    priv outputs: u32
+    priv total: u64
+    priv maps: [u32; 7]
+}
+
+priv fn plan_of(regs: Vec<u32>) -> Plan {
+    let out = Plan { entry: regs[0x2ba] & 0xffff, flags: regs[0x2b0], counts: [regs[0x2b1], regs[0x2b2], regs[0x2b3], regs[0x2b4]],
+        outputs: regs[0x2bd], total: (regs[0x4f] & 7).to_u64(), maps: [0; 7] }
+    for i in 0..7 { out.maps[i] = regs[0x50 + i] }
+    out
+}
+
 /// Run the vertex program on its inputs and sort its results by meaning.
-priv fn shade(mut c: Ctr) -> Corner {
-    let entry = c.gpu.regs[0x2ba] & 0xffff
-    let flags = c.gpu.regs[0x2b0]
-    let counts: [u32; 4] = [c.gpu.regs[0x2b1], c.gpu.regs[0x2b2], c.gpu.regs[0x2b3], c.gpu.regs[0x2b4]]
-    run_shader(mut c.gpu.shader, entry, flags, counts)
+priv fn shade(program: Shader, plan: Plan, mut r: Runner) -> Corner {
+    start_over(mut r)
+    run_shader(program, mut r, plan.entry, plan.flags, plan.counts)
     let out = Corner { v: [0.0; 24] }
     for i in 8..12 { out.v[i] = 1.0 }
     let next: u64 = 0
-    let total = (c.gpu.regs[0x4f] & 7).to_u64()
     for reg in 0..16 {
-        if next >= total { break }
-        if (c.gpu.regs[0x2bd] & (1u32 << reg.to_u32())) == 0 { continue }
-        let map = c.gpu.regs[0x50 + next]
+        if next >= plan.total { break }
+        if (plan.outputs & (1u32 << reg.to_u32())) == 0 { continue }
+        let map = plan.maps[next]
         for i in 0..4 {
             let to = ((map >> (i.to_u32() * 8)) & 31).to_u64()
-            if to < 24 { out.v[to] = c.gpu.shader.values[OUTPUTS + reg * 4 + i] }
+            if to < 24 { out.v[to] = r.values[OUTPUTS + reg * 4 + i] }
         }
         next += 1
     }
@@ -328,6 +349,9 @@ priv fn shade(mut c: Ctr) -> Corner {
     for i in 8..12 { out.v[i] = pick_less(std.f32.abs(out.v[i]), 1.0) }
     out
 }
+
+/// Fewer vertices than this are not worth handing out.
+priv const FEW_CORNERS: u64 = 48
 
 /// One of the arrays that vertices are gathered from.
 @derive(Copy)
@@ -381,40 +405,62 @@ priv fn draw(mut c: Ctr, listed: bool) needs { std.tasks.Tasks } {
     let list = base + (c.gpu.regs[0x227] & 0xfffffff)
     let halves = (c.gpu.regs[0x227] >> 31) != 0
     let first = c.gpu.regs[0x22a].to_u64()
-    let known: Vec<u64> = Vec.filled(64, NEVER)
-    let kept: Vec<Corner> = Vec.filled(64, Corner { v: [0.0; 24] })
+    // The vertices to work out, and which of them each corner is. One that came
+    // up shortly before is not worked out again.
+    let known: [u64; 64] = [NEVER; 64]
+    let places: [u32; 64] = [0; 64]
+    let numbers: Vec<u64> = []
+    let which: Vec<u32> = []
     for i in 0..total {
         let number = first + i
         if listed {
             let at = list + i.to_u32() * (if halves { 2 } else { 1 })
             let word = picture_place(at & 0xfffffffc)
-            if word == 0 { return }
+            if word == 0 { break }
             number = ((c.cpu.memory.words[word] >> ((at & 3) * 8)) & (if halves { 0xffff } else { 255 })).to_u64()
         }
         let slot = number & 63
         if known[slot] != number || !listed {
-            for part in parts { fetch_part(mut c, part, number) }
-            kept[slot] = shade(mut c)
             known[slot] = number
+            places[slot] = numbers.len().to_u32()
+            numbers.push(number)
         }
-        next_corner(mut c, kept[slot])
+        which.push(places[slot])
     }
+    settle_program(mut c.gpu.shader)
+    let program = c.gpu.shader
+    let plan = plan_of(c.gpu.regs)
+    let words = c.cpu.memory.words.view_of()
+    let count = numbers.len()
+    let each = if count < FEW_CORNERS { FEW_CORNERS } else { std.num.max(16, (count + 23) / 24) }
+    let strange: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+    let corners = Vec.filled(count, Corner { v: [0.0; 24] })
+    std.tasks.par_for_chunks_mut(mut corners, each, |chunk, mut out| {
+        let r = new_runner(program)
+        for i in 0..out.len() {
+            for part in parts { fetch_part(words, part, numbers[chunk * each + i], mut r) }
+            out[i] = shade(program, plan, mut r)
+        }
+        if r.strange != 0 { let _ = strange.fetch_add(r.strange, .Relaxed) }
+    })
+    c.gpu.strange += strange.load(.Relaxed)
+    for i in which { next_corner(mut c, corners[i.to_u64()]) }
 }
 
 /// Read one attribute of a vertex from memory.
 @inline
 @overflow(wrap)
-priv fn fetch_part(mut c: Ctr, part: Part, number: u64) {
+priv fn fetch_part(words: [u32], part: Part, number: u64, mut r: Runner) {
     let at = (part.at + number * part.stride).to_u32()
     let to = part.reg * 4
     let place = picture_place(at & 0xfffffffc)
+    for i in 0..4 { r.values[to + i] = if i == 3 { 1.0 } else { 0.0 } }
     if place == 0 { return }
-    for i in 0..4 { c.gpu.shader.values[to + i] = if i == 3 { 1.0 } else { 0.0 } }
     for i in 0..part.count {
         let size: u32 = if part.kind < 2 { 1 } else if part.kind == 2 { 2 } else { 4 }
         let near = (at & 3) + i.to_u32() * size
-        let word = c.cpu.memory.words[place + (near >> 2).to_u64()] >> ((near & 3) * 8)
-        c.gpu.shader.values[to + i] = match part.kind {
+        let word = words[place + (near >> 2).to_u64()] >> ((near & 3) * 8)
+        r.values[to + i] = match part.kind {
             0 => byte_signed(word).to_f32(),
             1 => (word & 255).to_f32(),
             2 => half_signed(word).to_f32(),

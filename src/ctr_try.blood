@@ -55,7 +55,7 @@ priv fn try_ctr(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Stdio, st
         }
     }
     if saves && !keep_saves(mut c, true) { std.sys.Stdio.eprintln("Could not write the save file.") }
-    std.sys.Stdio.eprintln("${c.frames} frames, ${c.gpu.lists} lists, ${c.gpu.triangles} triangles, ${c.gpu.dots} dots, ${c.gpu.shader.strange} unknown shader steps")
+    std.sys.Stdio.eprintln("${c.frames} frames, ${c.gpu.lists} lists, ${c.gpu.triangles} triangles, ${c.gpu.dots} dots, ${c.gpu.strange} unknown shader steps")
     if !c.stopped.is_empty() {
         std.sys.Stdio.eprintln(c.stopped)
         for i in 0..c.threads.len() {

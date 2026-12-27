@@ -191,15 +191,19 @@ test "3DS programs count places in their constants from an index" {
     s.forms[0] = 15 | (0x1b << 5)
     for i in 0..96 { s.values[CONSTANTS + i * 4] = i.to_f32() }
     for pair in [(0i64, 94.0f32), (1, 95.0), (2, 1.0), (33, 1.0), (34, 0.0), (40, 6.0), (-90, 4.0), (200, 94.0)] {
-        s.index[1] = pair.0
-        run_shader(mut s, 0, 0, [0; 4])
-        assert s.values[OUTPUTS] == pair.1
+        take_apart(mut s, 0)
+        let r = new_runner(s)
+        r.index[1] = pair.0
+        run_shader(s, mut r, 0, 0, [0; 4])
+        assert r.values[OUTPUTS] == pair.1
     }
     // A new program takes the place of what was worked out for the old one.
     shader_write(mut s, 0x1b, 0)
     shader_write(mut s, 0x1c, (0x13u32 << 26) | (37u32 << 12))
-    run_shader(mut s, 0, 0, [0; 4])
-    assert s.values[OUTPUTS] == 5.0
+    settle_program(mut s)
+    let r = new_runner(s)
+    run_shader(s, mut r, 0, 0, [0; 4])
+    assert r.values[OUTPUTS] == 5.0
 }
 
 test "a 3DS triangle behind the eye is cut off" {
@@ -227,9 +231,11 @@ test "a 3DS vertex program repeats a loop and adds constants" {
     // All parts in order for both sources.
     s.forms[0] = 15 | (0x1b << 5) | (0x1b << 14)
     for i in 0..4 { for j in 0..4 { s.values[CONSTANTS + (4 + i) * 4 + j] = (i * 10 + j).to_f32() } }
+    for i in 0..4 { take_apart(mut s, i) }
     // Three rounds, from 0, one step each.
-    run_shader(mut s, 0, 0, [0x00010002, 0, 0, 0])
-    assert s.values[OUTPUTS + 0] == 30.0 && s.values[OUTPUTS + 1] == 33.0 && s.values[OUTPUTS + 3] == 39.0 && s.strange == 0
+    let r = new_runner(s)
+    run_shader(s, mut r, 0, 0, [0x00010002, 0, 0, 0])
+    assert r.values[OUTPUTS + 0] == 30.0 && r.values[OUTPUTS + 1] == 33.0 && r.values[OUTPUTS + 3] == 39.0 && r.strange == 0
 }
 
 test "3DS lists skip padding and raise an interrupt only at their mark" {
