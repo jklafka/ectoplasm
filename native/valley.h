@@ -3,6 +3,7 @@
 #pragma once
 #include <math.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum { valleyWidth = 768, valleyHeight = 256, valleyFrames = 150, valleyFrameMS = 80 };
@@ -13,9 +14,79 @@ static int flame(uint32_t pixel) {
     return green >= red + 12 || green >= 205;
 }
 
+static uint32_t valleyTint(uint32_t pixel, uint32_t color, int alpha) {
+    uint32_t result = 0xff000000;
+    for (int shift = 0; shift < 24; shift += 8) {
+        int a = pixel >> shift & 255, b = color >> shift & 255;
+        result |= (uint32_t)(a + (b - a) * alpha / 256) << shift;
+    }
+    return result;
+}
+
+// The canopy hangs down, while the firs bend from below. Track the dark
+// silhouette against the brighter sky so only the foliage follows the wind.
+static void swayTrees(Valley out, const Valley still, double t) {
+    static const struct { int left, right, anchor, tip; unsigned redLimit; } branches[] = {
+        {311, 324, 51, 66, 95}, {326, 338, 51, 61, 93}, {368, 390, 27, 45, 93},
+        {396, 413, 23, 35, 94}, {678, 697, 11, 22, 88},
+        {334, 347, 86, 67, 48}, {433, 449, 172, 150, 40},
+        {393, 407, 201, 182, 52}, {477, 491, 191, 172, 48}
+    };
+    for (unsigned i = 0; i < sizeof branches / sizeof *branches; ++i) {
+        int anchor = branches[i].anchor, length = branches[i].tip - anchor;
+        double wind = 4 * t - branches[i].left * 0.023;
+        for (int h = 1; h <= abs(length); ++h) {
+            int y = anchor + (length > 0 ? h : -h);
+            double reach = (double)h / abs(length);
+            int dx = (int)round(reach * reach * (2 * sin(wind - reach * 0.4) + 0.6 * sin(7 * t + i)));
+            if (!dx) continue;
+            int left = branches[i].left, right = branches[i].right;
+            while (left <= right && (still[y][left] >> 16 & 255) >= branches[i].redLimit) ++left;
+            while (right >= left && (still[y][right] >> 16 & 255) >= branches[i].redLimit) --right;
+            if (left > right) continue;
+            // Reveal the neighboring sky along the trailing edge.
+            for (int j = 0; j < abs(dx); ++j) {
+                if (dx > 0) out[y][left + j] = still[y][left - 1];
+                else out[y][right - j] = still[y][right + 1];
+            }
+            memcpy(&out[y][left + dx], &still[y][left], (right - left + 1) * sizeof(uint32_t));
+        }
+    }
+}
+
+// Overlapping banks of mist drift through the gaps between the ridges.
+// Each fades out before wrapping. The dark foreground trees stay in front.
+static void valleyMist(Valley out, double t) {
+    static const struct { int x, y, radius, height; } banks[] = {
+        {532, 127, 42, 6}, {591, 139, 32, 4}, {465, 173, 30, 6},
+        {526, 187, 45, 8}, {426, 228, 49, 9}, {485, 221, 37, 6}
+    };
+    for (unsigned i = 0; i < sizeof banks / sizeof *banks; ++i) {
+        double pass = fmod(t / (2 * M_PI) + i * 0.39, 1.0);
+        int cx = banks[i].x + (int)round((pass - 0.5) * (36 + 6 * i));
+        int radius = banks[i].radius, height = banks[i].height;
+        double density = 90 * sin(M_PI * pass);
+        for (int x = -radius; x <= radius; ++x) {
+            double u = (double)x / radius;
+            int cy = banks[i].y + (int)round(1.5 * sin(5 * u + t + i));
+            for (int y = -height; y <= height; ++y) {
+                double v = (double)y / height;
+                double falloff = 1 - u * u - v * v;
+                if (falloff <= 0) continue;
+                uint32_t *p = &out[cy + y][cx + x];
+                if ((*p >> 16 & 255) < 64) continue;
+                *p = valleyTint(*p, 0xffefbcff, (int)(density * falloff * falloff));
+            }
+        }
+    }
+}
+
 static void valleyFrame(Valley out, const Valley still, unsigned frame) {
     memcpy(out, still, sizeof(Valley));
     double t = (frame % valleyFrames) * (2 * M_PI / valleyFrames);
+
+    swayTrees(out, still, t);
+    valleyMist(out, t);
 
     // Keep each flame's painted silhouette. Only the cyan pixels travel,
     // leaving the dim halo on the forest. The tail lags behind the head.
@@ -53,12 +124,7 @@ static void valleyFrame(Valley out, const Valley still, unsigned frame) {
         for (int row = 0; row < 6; ++row) {
             for (int j = 0; j < width - (row / 2) * 5; ++j) {
                 uint32_t *p = &out[clouds[i][1] - row][x + (row / 2) * 8 + j];
-                uint32_t color = 0xffffadcf, blended = 0xff000000;
-                for (int shift = 0; shift < 24; shift += 8) {
-                    int a = *p >> shift & 255, b = color >> shift & 255;
-                    blended |= (uint32_t)(a + (b - a) * alpha / 256) << shift;
-                }
-                *p = blended;
+                *p = valleyTint(*p, 0xffffadcf, alpha);
             }
         }
     }
