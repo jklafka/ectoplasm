@@ -8,6 +8,8 @@ priv extern service Window {
     fn pointer() -> u64 = "gba_window_pointer"
     fn touch() -> u64 = "gba_window_touch"
     fn stick() -> u64 = "gba_window_stick"
+    fn drawing() -> u64 = "gba_window_drawing"
+    fn sound_left() -> u64 = "gba_window_sound_left"
     fn copy_file(from: [u8], to: [u8]) -> u64 = "gba_window_copy"
     fn chosen(mut path: [u8]) -> u64 = "gba_window_chosen"
     fn tell(text: [u8]) = "gba_window_tell"

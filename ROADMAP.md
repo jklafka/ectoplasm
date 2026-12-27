@@ -406,7 +406,11 @@ Pictures a second over the first minute of *Ocarina of Time 3D*. The console sho
 | Mac, Apple M4 | 100 | 82 | 160 | 93 | 155 |
 | iPhone 16 Pro Max | 78 | 61 | 134 | 67 | 135 |
 
-The forest is heavier than that minute, so a phone may fall below 60 there. That is not measured yet.
+On the iPhone 16 Pro Max the forest ran at about 45 of 60, less once the phone was warm, and the sound
+broke up. The game itself draws 30 pictures a second there. Slow devices now leave out some of
+them: on the Mac that raised the forest from 68 to 90. Only what goes straight to a screen is left out, since games
+draw some things, such as the background of a menu, just once. In a simulation with the phone's speed the forest
+then holds 59 to 60 without a break in the sound. This was not measured on a phone yet.
 
 Step 3 was meant to need the graphics hardware and translated game code. A
 profile showed otherwise: game code takes a small part of the time, and most

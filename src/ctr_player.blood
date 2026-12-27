@@ -152,8 +152,13 @@ priv fn arrow_keys(map: Vec<u64>, named: u64) -> u64 {
     ((free >> 3) & 1) | ((free >> 1) & 2) | ((free << 2) & 4) | ((free << 2) & 8)
 }
 
+/// Nanoseconds between two pictures of the console.
+priv const CTR_TIME: u64 = 16713680
+/// Leave out a picture when this far behind.
+priv const TOO_LATE: u64 = 5000000
+
 /// Play until the window closes or another cartridge was chosen.
-priv fn play_ctr(path: str, config: str) -> u8 needs { std.tasks.Tasks, Window, std.sys.Stdio, std.sys.Fs } {
+priv fn play_ctr(path: str, config: str) -> u8 needs { std.tasks.Tasks, Window, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
     let why = ""
     let .Some(c) = start_ctr(path, mut why) else {
         Window.tell(std.bytes.of_str(why).view_of())
@@ -173,6 +178,9 @@ priv fn play_ctr(path: str, config: str) -> u8 needs { std.tasks.Tasks, Window, 
     let available = true
     // Sound of several fast frames, waiting to be squeezed into one.
     let squeezed: Vec<i16> = []
+    let stretch = new_stretch()
+    let sound: Vec<i16> = []
+    let effort = Effort { behind: 0, usual: 0 }
     let notice = ""
     let notice_left: u64 = 0
     let shown = ""
@@ -180,6 +188,7 @@ priv fn play_ctr(path: str, config: str) -> u8 needs { std.tasks.Tasks, Window, 
     let code: u8 = 0
     while true {
         let status = Window.poll()
+        let start = std.sys.Clock.now()
         if !keep_saves(mut c, (status & 13) != 0) {
             notice = "Could not write the save file"
             notice_left = 300
@@ -226,6 +235,9 @@ priv fn play_ctr(path: str, config: str) -> u8 needs { std.tasks.Tasks, Window, 
         if !away && (!paused || (edge & STEP) != 0) {
             press_ctr(mut c.system, keyboard, buttons, arrow_keys(map, Window.inputs(2)), Window.stick())
             c.system.touch = Window.touch().to_u32()
+            // 1 draws every picture, and 2 every second one.
+            let drawing = Window.drawing()
+            c.gpu.skips.wanted = drawing == 2 || (drawing == 0 && effort.behind > TOO_LATE)
             let going = ctr_frame(mut c)
             let frames: u64 = 1
             if locked || (keys & FAST_FORWARD) != 0 {
@@ -235,6 +247,8 @@ priv fn play_ctr(path: str, config: str) -> u8 needs { std.tasks.Tasks, Window, 
                 }
             }
             squeeze(mut c.system.speech.pcm, frames, mut squeezed)
+            let length = if frames > 1 { 1000 } else { sound_length(effort, CTR_TIME, Window.sound_left()) }
+            stretched(mut stretch, squeezed, length, mut sound)
             if !going {
                 let _ = keep_saves(mut c, true)
                 std.sys.Stdio.eprintln(c.stopped)
@@ -245,11 +259,11 @@ priv fn play_ctr(path: str, config: str) -> u8 needs { std.tasks.Tasks, Window, 
         }
         if away || paused || muted {
             Window.stop_audio()
-        } else if available && !squeezed.is_empty() && Window.audio(squeezed.view_of()) == 0 {
+        } else if available && !sound.is_empty() && Window.audio(sound.view_of()) == 0 {
             std.sys.Stdio.eprintln("Audio output unavailable. Continuing silently.")
             available = false
         }
-        squeezed.clear()
+        sound.clear()
         if notice_left > 0 { notice_left -= 1 } else { notice = "" }
         let caption = title(notice)
         if caption != shown {
@@ -257,8 +271,15 @@ priv fn play_ctr(path: str, config: str) -> u8 needs { std.tasks.Tasks, Window, 
             shown = caption
         }
         Window.state((if paused { 1 } else { 0 }) | (if muted { 2 } else { 0 }))
-        ctr_picture(mut c, true, mut out)
-        Window.present(out.view_of())
+        let fresh = next_picture(mut c, mut out)
+        // Fast forward uses all the time there is.
+        if away || paused || locked || (keys & FAST_FORWARD) != 0 {
+            effort = Effort { behind: 0, usual: 0 }
+        } else {
+            add_work(mut effort, std.sys.Clock.now() - start, CTR_TIME)
+        }
+        // Showing it may wait for the display, which is no work.
+        if fresh { Window.present(out.view_of()) }
     }
     code
 }
