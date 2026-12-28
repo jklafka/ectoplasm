@@ -395,7 +395,7 @@ sets it. Not tried: how the limits look and how much cooler they keep a real iPh
 
 On Apple devices the graphics chip draws the dots of 3DS triangles, with the same whole-number steps as
 `src/ctr_raster.blood`. The processor still draws where there is no such chip, in the iPhone simulator, and for small jobs. On an Apple M4,
-600 frames of the forest in *Ocarina* take 64% fewer processor cycles and *Majora's Mask* in Clock Town 56% fewer, at about the same speed.
+600 frames of the forest in *Ocarina* take 64% fewer processor cycles and a scene of *Majora's Mask* 56% fewer, at about the same speed.
 Six frames from each of 157 save states of both games were drawn both ways. *Ocarina* had at most 11 dots of a picture that differ, each by one step
 of 255, and *Majora's Mask* none. A test compares both for 60 random ways to paint, in all colour and depth formats.
 Not measured: a real iPhone, and the power that the graphics chip itself takes. Linux and Windows still use the processor.
