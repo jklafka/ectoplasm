@@ -1,7 +1,7 @@
 #include "bar.h"
 
 enum { columns = 1024, margin = 6, slider = 32, top = 5, rows = 7 };
-enum part { nothing, pauseButton, saveButton, loadButton, speaker, volumeSlider, parts };
+enum part { nothing, pauseButton, saveButton, loadButton, homeButton, speaker, volumeSlider, parts };
 
 static uint8_t picture[columns * barHeight * 4];
 static double volume = 1, shownUntil, clock, lastX, lastY;
@@ -17,6 +17,8 @@ static const char *const playIcon[rows] = {"#......", "###....", "#####..", "###
 static const char *const pauseIcon[rows] = {"##...##", "##...##", "##...##", "##...##", "##...##", "##...##", "##...##"};
 static const char *const soundIcon[rows] = {"...#....", "..##..#.", "####...#", "####...#", "####...#", "..##..#.", "...#...."};
 static const char *const quietIcon[rows] = {"...#....", "..##....", "####.#.#", "####..#.", "####.#.#", "..##....", "...#...."};
+static const char *const house[rows] = {
+    "....#....", "...###...", "..#####..", ".#######.", "#########", ".##...##.", ".##...##."};
 static const char *const saveWord[rows] = {
     ".####..###..#...#.#####", "#.....#...#.#...#.#....", "#.....#...#.#...#.#....", ".###..#####.#...#.####.",
     "....#.#...#.#...#.#....", "....#.#...#..#.#..#....", "####..#...#...#...#####"};
@@ -37,13 +39,14 @@ static void extent(enum part part, int *from, int *size) {
         case pauseButton: *from = margin; *size = 7; break;
         case saveButton: *from = 22; *size = 23; break;
         case loadButton: *from = 54; *size = 23; break;
+        case homeButton: *from = 86; *size = 9; break;
         case speaker: *from = across - margin - slider - 14; *size = 8; break;
         default: *from = across - margin - slider; *size = slider; break;
     }
 }
 
 static void measure(double width) {
-    unit = width < 280 ? 1 : 2;
+    unit = width < 320 ? 1 : 2;
     across = (int)(width / unit + 0.999);
     if (across > columns) {
         across = columns;
@@ -95,6 +98,7 @@ void bar_release(void) {
         if (held == pauseButton) commands |= 1 << 8;
         if (held == saveButton) commands |= 1 << 9;
         if (held == loadButton) commands |= 1 << 10;
+        if (held == homeButton) commands |= 4; // Switch games without choosing a replacement.
         if (held == speaker) commands |= 1 << 11;
     }
     held = nothing;
@@ -149,6 +153,7 @@ BarPicture bar_picture(double width) {
     icon(paused ? playIcon : pauseIcon, pauseButton);
     icon(saveWord, saveButton);
     icon(loadWord, loadButton);
+    icon(house, homeButton);
     icon(muted || volume == 0 ? quietIcon : soundIcon, speaker);
     int from, size;
     extent(volumeSlider, &from, &size);

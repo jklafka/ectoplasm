@@ -235,6 +235,7 @@ void gba_window_switched(const uint8_t *path, size_t length) { (void)path, (void
 void gba_window_close(void) {
 #ifdef __APPLE__
     if (window) devices_end(nativeWindow());
+    menu_game("");
 #endif
     for (int i = 0; i < 2; ++i) {
         SDL_CloseGamepad(pads[i]);
@@ -363,6 +364,7 @@ static bool shortcut(const SDL_KeyboardEvent *key) {
 #endif
     switch (SDL_GetKeyFromScancode(key->scancode, SDL_KMOD_NONE, false)) {
         case SDLK_COMMA: browse(true, NULL); return true;
+        case SDLK_HOME: answers |= 4; return true;
         case SDLK_G: browse(false, NULL); return true;
         case SDLK_O: openDialog(); return true;
         case SDLK_F: SDL_SetWindowFullscreen(window, !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN)); return true;
@@ -538,7 +540,7 @@ static void readInput(void) {
 static int waitingSamples(void) { return stream ? SDL_GetAudioStreamQueued(stream) / (int)sizeof(int16_t) : 0; }
 
 // Bit 0 asks the player to quit. Bit 1 reports that the window lost focus.
-// Bit 2 reports that another cartridge was chosen. Bit 4 asks once for each
+// Bit 2 switches games or exits to Home. Bit 4 asks once for each
 // game to go on from its automatic state. Bits 8 to 11 are clicks on the bar:
 // pause, save state, load state and mute. Bits 12 to 16 are about other
 // devices: pair, stop pairing, yes, no and forget them all. Bit 17 undoes a
@@ -567,6 +569,7 @@ uint64_t gba_window_poll(void) {
 #ifdef __APPLE__
     int command = menu_take();
     switch (command) {
+        case menuHome: answers |= 4; break;
         case menuLibrary: browse(false, NULL); break;
         case menuSettings: browse(true, NULL); break;
         case menuOpen: openDialog(); break;
@@ -615,7 +618,7 @@ uint64_t gba_input_controller(uint8_t *out, size_t capacity) {
     return length;
 }
 
-// Copy the chosen cartridge's path and forget it. Zero means the built-in game.
+// Copy the chosen cartridge's path and forget it. Zero returns to the library.
 uint64_t gba_window_chosen(uint8_t *out, size_t capacity) {
     Selection *item = confirmed;
     confirmed = NULL;

@@ -24,5 +24,9 @@ int main(int argc, char **argv) {
     assert(gba_window_library(path, 5) == 1 && !gba_window_importing());
     assert(gba_window_chosen(path, sizeof path) > 5);
     assert(SDL_strstr((char *)path, "/z.gba"));
+    bar_pointer(180, 12, 960, true, false, 1);
+    assert(bar_press(180, 12));
+    bar_release();
+    assert(bar_commands() == 4 && !gba_window_chosen(path, sizeof path));
     SDL_Quit();
 }

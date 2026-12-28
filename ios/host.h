@@ -6,7 +6,7 @@ enum { keyTab = 133, padA = 192, padB, padX, padY, padL, padR, padStart = 202, p
        padUp, padDown, padLeft, padRight };
 
 // Status bits about other devices, explained in sdl/player.c.
-enum { statusPair = 1 << 12, statusStopPairing = 1 << 13, statusYes = 1 << 14, statusNo = 1 << 15, statusForget = 1 << 16 };
+enum { statusSave = 8, statusPair = 1 << 12, statusStopPairing = 1 << 13, statusYes = 1 << 14, statusNo = 1 << 15, statusForget = 1 << 16 };
 
 // Between the main thread and the one that runs the emulator. In host.m.
 void host_start(NSString *path, BOOL resume);     // Begin playing. An empty path is the built-in game.

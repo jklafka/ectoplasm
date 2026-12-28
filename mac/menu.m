@@ -96,6 +96,7 @@ static void add(NSMenu *list, NSString *command, NSString *key, NSInteger tag) {
     }
     if (list == states) return [self nameSlot];
     [list removeAllItems];
+    if (cartridge.length) add(list, @"Exit to Home", @"", menuHome);
     add(list, @"Library…", @"g", menuLibrary);
     NSArray *files = [[NSFileManager.defaultManager contentsOfDirectoryAtPath:games error:nil]
         sortedArrayUsingSelector:@selector(localizedStandardCompare:)];

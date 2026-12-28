@@ -75,6 +75,8 @@ also use H for X and L for Y. These are the defaults. See [Controls](#controls) 
 
 Move the pointer over the window to bring up a see-through bar at the bottom.
 It pauses, saves and loads the current state slot, mutes, and sets the volume.
+Click the house beside Load to save and exit to Home. You can also use **Games > Exit to Home**
+on Mac or **Ctrl-Home** on Linux and Windows, including in 3DS games.
 On a Mac the **Control** and **States** menus have the same commands.
 It disappears two seconds after the pointer stops. The player remembers the volume.
 Once a light gun is in use, only the bottom edge of the window brings it up.
@@ -114,11 +116,11 @@ commands above. Without the SDL3 development files the build still makes replays
 `--play` stops with a message.
 
 There is no menu bar. These shortcuts take its place, and dropping a cartridge
-file on the window opens it.
+file on the window imports it.
 
 | Keys | Action |
 |---|---|
-| Control-O | Open another cartridge |
+| Control-O | Import a cartridge |
 | Control-F | Full screen |
 | Control-T | Television pixel shape |
 | Control-P | [Pair with another device](#paired-devices) |
@@ -143,7 +145,7 @@ With a free Apple ID the app opens for seven days. Run it from Xcode again to
 renew it. Your games and saves stay unless you delete the app.
 
 **Games** lists your cartridges and imports more. They are in the Ectoplasm folder
-in the Files app, next to their saves, so back up that folder. **Menu** has save
+in the Files app, next to their saves, so back up that folder. **Menu > Exit to Home** saves and returns to Games. **Menu** has save
 states, fast forward, sound and reset. The button next to it pauses the game and resumes it. Hold ◀◀ to rewind and ▶▶ to fast forward.
 Choose the gear in **Games** to change gamepad controls. The controls file, a hardware keyboard
 and the light gun are not supported on the phone.

@@ -282,9 +282,8 @@ priv fn play_all(first: Option<str>, games: str, config: str, history: u64) -> u
         let next = if code == OPEN_NEXT { sync.next.clone() } else { chosen_path() }
         if code == OPEN_NEXT { Nearby.switched(std.bytes.of_str(next).view_of()) }
         if next.is_empty() {
-            picking = false
-            path = ""
-            cart = paddle()
+            // Exit to Home follows the normal switch path so saves finish first.
+            picking = true
             continue
         }
         let data = read_cart(next) catch { std.sys.IoError { .. } => [] }

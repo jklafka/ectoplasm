@@ -186,13 +186,18 @@ enum { sameSize, largeTop, oneScreen };
     // Nintendo 3DS games cannot go to other devices yet.
     // Their fast forward has one speed.
     __weak PlayerScreen *weak = self;
+    UIAction *home = [UIAction actionWithTitle:@"Exit to Home" image:[UIImage systemImageNamed:@"house"] identifier:nil
+        handler:^(UIAction *_) {
+            host_status(statusSave);
+            [weak showGamesAt:nil home:YES];
+        }];
     UIMenu *screens = group(@[
         [self choose:@"Screens" symbol:@"rectangle.split.1x2" from:@[@"Same Size", @"Large Top Screen", @"One at a Time"]
             key:@"Screens" then:^(int way) { [weak useLayout:way]; }],
         [self choose:@"Drawing" symbol:@"square.stack.3d.forward.dottedline" from:@[@"Automatic", @"Every Picture", @"Save Battery"]
             key:@"Drawing" then:^(int way) { host_drawing(way); }]]);
-    return [UIMenu menuWithTitle:@"" children:two ? @[states, screens, speeds, sound, group(@[reset])]
-        : @[states, speeds, sound, others, group(@[reset])]];
+    return [UIMenu menuWithTitle:@"" children:two ? @[states, screens, speeds, sound, group(@[reset, home])]
+        : @[states, speeds, sound, others, group(@[reset, home])]];
 }
 
 - (void)viewDidLayoutSubviews {
@@ -301,12 +306,12 @@ enum { sameSize, largeTop, oneScreen };
     }
 }
 
-- (void)showGames { [self showGamesAt:nil]; }
+- (void)showGames { [self showGamesAt:nil home:NO]; }
 
-- (void)showGamesAt:(NSString *)name {
+- (void)showGamesAt:(NSString *)name home:(BOOL)home {
     Library *library = [[Library alloc] initWithStyle:UITableViewStyleInsetGrouped];
     __weak PlayerScreen *weak = self;
-    library.initial = !started;
+    library.initial = home || !started;
     library.imported = name;
     library.choose = ^(NSString *path, BOOL resume) { [weak play:path resume:resume]; };
     UINavigationController *sheet = [[UINavigationController alloc] initWithRootViewController:library];
@@ -322,7 +327,7 @@ enum { sameSize, largeTop, oneScreen };
     UINavigationController *sheet = (id)self.presentedViewController;
     if (path && [sheet isKindOfClass:UINavigationController.class] && [sheet.topViewController isKindOfClass:Library.class]) {
         [(Library *)sheet.topViewController reveal:path.lastPathComponent];
-    } else if (path) [self showGamesAt:path.lastPathComponent];
+    } else if (path) [self showGamesAt:path.lastPathComponent home:NO];
     else [self tell:@"This file cannot be used." message:problem];
 }
 
