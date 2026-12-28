@@ -496,6 +496,11 @@ test rooms. In Clock Town Link talked, walked and swam, and in Snowhead he fough
 In Ikana Canyon the sky is plain white. The game asks for that colour, but nobody compared it with a
 real console. The story after the first scenes, the temples and the bosses were not played through.
 
+*Fire Emblem Fates* (Special Edition, USA) goes through its first setup, the title and the main menu, and
+a new game was followed up to choosing the character's face. It needed the list of files in a save, and
+extra data, a second save on the memory card, which is kept in the same save file here. After a restart
+it finds both. No chapter has been played yet, and its speed on an iPhone is not measured.
+
 The console's keyboard is drawn over the lower screen. *Majora's Mask* took a name typed by touch and one from the
 computer's keys, asked again after Cancel, and went on from a state in the middle of a word. It has only
 the letters and signs of an American keyboard. A game that wants to check the text itself is not asked,

@@ -362,7 +362,7 @@ that draw 239 lines show the middle 224.
 ./target/ectoplasm --play "$HOME/Downloads/game.3ds"
 ```
 
-This is new and has only been tried with *Ocarina of Time 3D* and *Majora's Mask 3D* on a Mac with Apple silicon. Other games may well stop. Tilting the console does nothing. The cartridge must be decrypted,
+This is new and has only been tried with *Ocarina of Time 3D*, *Majora's Mask 3D* and the start of *Fire Emblem Fates* on a Mac with Apple silicon. Other games may well stop. Tilting the console does nothing. The cartridge must be decrypted,
 as a `.3ds`, `.cci` or `.cxi` file. The iPhone app plays them too, [with touch controls](#3ds-games-on-an-iphone).
 
 When a game asks for a name, a keyboard covers the lower screen. Click or touch its keys, or type on

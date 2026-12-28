@@ -95,6 +95,95 @@ test "only the 3DS thread that reads a file waits for it" {
     }
 }
 
+priv fn say_request(mut c: Ctr, words: [u32]) {
+    for i in 0..words.len() { write32(mut c.cpu.memory, c.cpu.tls + 0x80 + i.to_u32() * 4, words[i]) }
+}
+
+test "a 3DS program lists, makes and deletes folders of its save" {
+    provide { std.sys.MemFs, Chip, std.tasks.PoolTasks } {
+        let c = ctr_program([0xeafffffe])
+        c.system.archives.push(SAVE_ARCHIVE)
+        c.system.files.push(SaveFile { path: "/a", data: [1, 2, 3] })
+        c.system.files.push(SaveFile { path: "/deep/b", data: [4] })
+        let at = c.cpu.tls + 0x80
+        // "/" and "/new" in letters of two bytes.
+        write32(mut c.cpu.memory, 0x200000, 0x2f)
+        write32(mut c.cpu.memory, 0x200010, 0x006e002f)
+        write32(mut c.cpu.memory, 0x200014, 0x00770065)
+        write32(mut c.cpu.memory, 0x200018, 0)
+        say_request(mut c, [0x08090182, 0, 1, 0, 4, 10, 0, 0x28002, 0x200010])
+        serve_files(mut c, 0x809)
+        assert read32(mut c.cpu.memory, at + 4) == OK && c.system.changed
+        say_request(mut c, [0x080b0102, 1, 0, 4, 4, 0x10002, 0x200000])
+        serve_files(mut c, 0x80b)
+        assert read32(mut c.cpu.memory, at + 4) == OK
+        let folder = thing_of(c, read32(mut c.cpu.memory, at + 12))
+        // Two at a time: a file, a folder known from its file, then the new one.
+        say_request(mut c, [0x08010042, 2, 0x450c, 0x200100])
+        serve_folder(mut c, folder, 0x801)
+        assert read32(mut c.cpu.memory, at + 8) == 2
+        assert read32(mut c.cpu.memory, 0x200100) == 0x61 && read32(mut c.cpu.memory, 0x20031c) == 0 && read32(mut c.cpu.memory, 0x200320) == 3
+        assert read32(mut c.cpu.memory, 0x200328) == 0x00650064 && read32(mut c.cpu.memory, 0x200330) == 0 && read32(mut c.cpu.memory, 0x200544) == 1
+        say_request(mut c, [0x08010042, 2, 0x450c, 0x200100])
+        serve_folder(mut c, folder, 0x801)
+        assert read32(mut c.cpu.memory, at + 8) == 1 && read32(mut c.cpu.memory, 0x200100) == 0x0065006e
+        // Gone once it is deleted, and then it cannot be opened.
+        say_request(mut c, [0x08060142, 0, 1, 0, 4, 10, 0x28002, 0x200010])
+        serve_files(mut c, 0x806)
+        assert read32(mut c.cpu.memory, at + 4) == OK
+        say_request(mut c, [0x080b0102, 1, 0, 4, 10, 0x28002, 0x200010])
+        serve_files(mut c, 0x80b)
+        assert read32(mut c.cpu.memory, at + 4) == NOT_FOUND && c.system.files.len() == 3
+    }
+}
+
+test "a 3DS program keeps extra data apart from its save" {
+    provide { std.sys.MemFs, Chip, std.tasks.PoolTasks } {
+        let c = ctr_program([0xeafffffe])
+        let at = c.cpu.tls + 0x80
+        // The memory card, its number, then "/a" and "/b" in letters of two bytes.
+        write32(mut c.cpu.memory, 0x200000, 1)
+        write32(mut c.cpu.memory, 0x200004, 0x1794)
+        write32(mut c.cpu.memory, 0x200010, 0x0061002f)
+        write32(mut c.cpu.memory, 0x200018, 0x0062002f)
+        let open: [u32; 6] = [0x080c00c2, EXTRA_ARCHIVE, 2, 12, 0x30002, 0x200000]
+        say_request(mut c, open)
+        serve_files(mut c, 0x80c)
+        assert read32(mut c.cpu.memory, at + 4) == NOT_FOUND
+        say_request(mut c, [0x08510242, 1, 0x1794, 0, 0, 10, 10, 0, 0, 0, 0xa, 0x200000])
+        serve_files(mut c, 0x851)
+        say_request(mut c, open)
+        serve_files(mut c, 0x80c)
+        assert read32(mut c.cpu.memory, at + 4) == OK && read32(mut c.cpu.memory, at + 8) == 1
+        c.system.archives.push(SAVE_ARCHIVE)
+        for archive in 1..3u32 {
+            say_request(mut c, [0x08080202, 0, archive, 0, 4, 6, 0, archive, 0, 0x18002, 0x200010])
+            serve_files(mut c, 0x808)
+        }
+        // A new name, but not one that is taken.
+        let rename: [u32; 14] = [0x08050244, 0, 1, 0, 4, 6, 1, 0, 4, 6, 0x18402, 0x200010, 0x18802, 0x200018]
+        say_request(mut c, rename)
+        serve_files(mut c, 0x805)
+        assert read32(mut c.cpu.memory, at + 4) == OK
+        say_request(mut c, rename)
+        serve_files(mut c, 0x805)
+        assert read32(mut c.cpu.memory, at + 4) == NOT_FOUND
+        // Formatting the save leaves the extra data, also in the file on the computer.
+        assert save_file(c, "/a") != NEVER
+        serve_files(mut c, 0x80f)
+        assert save_file(c, "/a") == NEVER
+        let packed = pack_saves(c.system)
+        assert unpack_saves(mut c.system, packed)
+        let kept = save_file(c, "${extra_root(0x1794)}/b")
+        assert kept != NEVER && c.system.files[kept].data.len() == 1
+        say_request(mut c, [0x08520100, 1, 0x1794, 0, 0])
+        serve_files(mut c, 0x852)
+        say_request(mut c, open)
+        serve_files(mut c, 0x80c)
+        assert read32(mut c.cpu.memory, at + 4) == NOT_FOUND
+    }
+}
+
 test "a 3DS picture that is left out leaves the last one on the screen" {
     provide { std.sys.MemFs, Chip, std.tasks.PoolTasks } {
         let c = ctr_program([0xeafffffe])
