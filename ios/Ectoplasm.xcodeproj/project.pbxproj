@@ -7,7 +7,7 @@
 
 /* Begin PBXBuildFile section */
 		AB1100000000000000000001 /* valley.bmp */ = {isa = PBXBuildFile; fileRef = AB1100000000000000000002; };
-		AB1200000000000000000001 /* home.wav */ = {isa = PBXBuildFile; fileRef = AB1200000000000000000002; };
+		AB1200000000000000000001 /* home.caf */ = {isa = PBXBuildFile; fileRef = AB1200000000000000000002; };
 		C4322E8E6618F23EA7F688E7 /* app.m */ = {isa = PBXBuildFile; fileRef = 67C54A642A3FCA6D06B7FF25 /* app.m */; };
 		1FEFCC4B958B7E6FF4D90D81 /* host.m */ = {isa = PBXBuildFile; fileRef = 036ADCF9A5A60B2877550432 /* host.m */; };
 		C41B0A7D5E3F46219A8D0E11 /* chip.m */ = {isa = PBXBuildFile; fileRef = C41B0A7D5E3F46219A8D0E12 /* chip.m */; };
@@ -26,7 +26,7 @@
 
 /* Begin PBXFileReference section */
 		AB1100000000000000000002 /* valley.bmp */ = {isa = PBXFileReference; lastKnownFileType = image.bmp; path = ../assets/valley.bmp; sourceTree = "<group>"; };
-		AB1200000000000000000002 /* home.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = ../assets/home.wav; sourceTree = "<group>"; };
+		AB1200000000000000000002 /* home.caf */ = {isa = PBXFileReference; lastKnownFileType = file; path = ../assets/home.caf; sourceTree = "<group>"; };
 		67C54A642A3FCA6D06B7FF25 /* app.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = app.m; sourceTree = "<group>"; };
 		036ADCF9A5A60B2877550432 /* host.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = host.m; sourceTree = "<group>"; };
 		C41B0A7D5E3F46219A8D0E12 /* chip.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = chip.m; path = ../native/chip.m; sourceTree = "<group>"; };

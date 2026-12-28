@@ -118,7 +118,7 @@ static BOOL sameStart(NSString *path, NSData *data) {
     if ([NSUserDefaults.standardUserDefaults boolForKey:@"HomeMusicOff"]) return;
     NSString *path = [Library.folder stringByAppendingPathComponent:@"home.wav"];
     NSURL *url = [NSFileManager.defaultManager fileExistsAtPath:path] ? [NSURL fileURLWithPath:path]
-        : [NSBundle.mainBundle URLForResource:@"home" withExtension:@"wav"];
+        : [NSBundle.mainBundle URLForResource:@"home" withExtension:@"caf"];
     if (!url) return;
     music = [[AVAudioPlayer alloc] initWithContentsOfURL:url error:nil];
     music.numberOfLoops = -1;
