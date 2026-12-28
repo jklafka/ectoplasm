@@ -1,7 +1,12 @@
 #!/bin/sh
-# The installed app runs this when it starts: update.sh APP VERSION
-# A newer release takes the app's place, and opens the next time.
+# The installed app runs this when it starts and every few hours: update.sh APP VERSION
+# A newer release takes the app's place.
 set -e
+# Two open copies of the app must not install at once.
+[ -n "$ECTOPLASM_LOCKED" ] || {
+    mkdir -p "$HOME/Library/Caches"
+    ECTOPLASM_LOCKED=1 exec /usr/bin/lockf -k -s -t 0 "$HOME/Library/Caches/io.github.jklafka.ectoplasm.lock" sh "$0" "$@"
+}
 app=$1 have=$2
 site=${ECTOPLASM_RELEASES:-https://github.com/jklafka/ectoplasm/releases}
 [ -w "$app" ] && [ -w "$(dirname "$app")" ] || { echo "$app cannot be replaced by this user"; exit 0; }

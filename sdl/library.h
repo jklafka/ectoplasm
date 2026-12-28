@@ -119,6 +119,14 @@ static int pickRow(const char *title, const char *const *rows, int count, int se
     enum { visible = 9, top = 188, height = 17 };
     int first = 0;
     while (!closing && !SDL_GetAtomicPointer(&chosen)) {
+#ifdef __APPLE__
+        // Restart into a new version, but only in front, and not in the middle of a click or a dialog.
+        if (resting && (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) && !SDL_GetAtomicInt(&asking) &&
+            !SDL_GetMouseState(NULL, NULL) && update_restart()) {
+            closing = true;
+            break;
+        }
+#endif
         first = SDL_clamp(first, selected - visible + 1, selected);
         ink(0x15122b);
         SDL_RenderClear(renderer);
@@ -239,7 +247,9 @@ static void browse(bool settings) {
         for (int i = 0; i < SystemCount; ++i) home[i + 1] = systemNames[i];
         int section = count ? 0 : builtIn;
         while (!closing && !SDL_GetAtomicPointer(&chosen)) {
+            resting = starting;
             int choice = pickRow("Library", home, SDL_arraysize(home), section);
+            resting = false;
             if (choice == openSettings) { controllers(); continue; }
             if (choice < 0) break;
             section = choice;
@@ -298,10 +308,12 @@ static bool confirmGame(void) {
 uint64_t gba_window_library(void) {
     if (!gba_window_open(240, 183, 1, 60, 0)) return 2;
     SDL_SetWindowTitle(window, "Ectoplasm Library");
+    starting = true;
     do {
         browse(false);
         if (!SDL_GetAtomicPointer(&chosen)) break;
     } while (!closing && !confirmGame());
+    starting = false;
     bool picked = !closing && SDL_GetAtomicPointer(&chosen);
     gba_window_close();
     return picked;

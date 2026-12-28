@@ -23,9 +23,12 @@ folder and opens it.
 curl -fsSL https://raw.githubusercontent.com/jklafka/ectoplasm/main/install.sh | sh
 ```
 
-The installed app looks for a newer release on GitHub each time it starts, and
-downloads and installs it in the background. The new version runs the next time you open
-the app. `~/Library/Logs/Ectoplasm update.log` tells what the last look did. To
+The installed app looks for a newer release on GitHub when it starts and every four
+hours while it stays open, and downloads and installs it in the background. If the new
+version is in place while you are still at the top list of the library shown at startup,
+the app restarts into it as soon as its window is in front. Once you have opened a game
+it never restarts by itself, and the new version runs the next time you open the app.
+`~/Library/Logs/Ectoplasm update.log` tells what the last look did. To
 stop this, run:
 
 ```sh

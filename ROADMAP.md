@@ -340,6 +340,12 @@ screen. The window appears, a held key moves the paddle and Escape quits. On a
 Mac the same SDL3 code was driven with made-up events, including two gamepads.
 Fed 0.2% too fast, a real sound device settled at 15 to 44 ms of waiting sound.
 
+The installed Mac app looks for a new version at launch and every four hours. It restarts into
+it only from the top list of the library shown at startup, before any game, and only when its
+window is in front. Copies in a scratch folder and a local release server showed the restart, no
+restart with a game open, and a restart that waited until the window came to the front. The
+four hour timer itself was not waited for.
+
 Not tried: a real Linux desktop, Wayland, a real gamepad, audible sound, the
 open dialog, and the mGBA comparison on Linux.
 
@@ -384,6 +390,14 @@ Each game remembers its own limit: automatic, 60, 30 or 20 pictures a second. In
 the paddle game and the start of *Ocarina of Time 3D* showed exactly that many. In the forest *Ocarina* makes 30 by itself. There a
 limit of 20 needed 29% fewer processor cycles, and one of 30 changed nothing. In the iPhone simulator the menu
 sets it. Not tried: how the limits look and how much cooler they keep a real iPhone.
+
+## Performance bar
+
+Two optional lines show the load of the emulated console and of the device. Waiting time is exact on the
+Game Boy Advance, except that only loops the emulator skips count. The other older consoles are looked at once per line of the picture.
+On the 3DS an instruction counts as one clock, so its processor looks less busy than on the console. Tests cover the
+numbers. The lines were seen in a window without a screen and in the iPhone simulator, which has no battery.
+Not tried: the battery's use on a real iPhone, and Linux or Windows.
 
 ## Save state menus
 
@@ -494,12 +508,9 @@ project under the MIT license, so their code is not copied.
 1. **Cooler 3DS games.** In the forest of *Ocarina*, the game keeps one core of an Apple M4
    busy all the time. Two thirds of that work is drawing dots, which the graphics chip of the device can do
    with far less power. Fewer threads are no help: with four instead of sixteen parts for six threads,
-   the work fell by 5% and the forest ran 9% slower.
-2. **Performance bar.** An optional line at the top with the load of the emulated console, and optionally
-   that of the computer or phone. Today the iPhone can only show the emulated speed.
-3. **Mac updates that take effect sooner.** The app looks for a new version only when it opens and runs it the next
-   time. A copy that is seldom opened is therefore always one start behind.
-4. **Touch controls that can be moved** on the iPhone. An idea for later.
+   the work fell by 5% and the forest ran 9% slower. Drawing triangles together that share no reason to be
+   apart helped more: the forest needs 10% less work and runs 19% faster on six threads.
+2. **Touch controls that can be moved** on the iPhone. An idea for later.
 
 ## Next milestones
 
