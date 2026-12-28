@@ -157,7 +157,7 @@ priv fn video_samples(mut m: Memory, from: Lines, most: u64) -> Vec<u8> {
         at += part + from.gap
     }
     // Missing samples are gray.
-    while out.len() < most { out.push(128) }
+    if out.len() < most { out.resize_u8(most, 128) }
     out
 }
 
