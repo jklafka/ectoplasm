@@ -511,11 +511,13 @@ In Ikana Canyon the sky is plain white. The game asks for that colour, but nobod
 real console. The story after the first scenes, the temples and the bosses were not played through.
 
 *Fire Emblem Fates* (Special Edition, USA) goes through its first setup, the title and the main menu, and
-a new game was followed through making a character, the opening movie and into the battle of the prologue. It needed
+a new game was played by script through making a character, the opening movie, the prologue and chapters 1 and 2, to the
+first turn of chapter 3. Fights, level-ups, Dragon Veins and saving between chapters worked, and after a restart the game
+went on from that save. Nobody has played it by hand. It needed
 the list of files in a save, extra data, a second save on the memory card, which is kept in the same save file here,
-and the chip that turns the colors of movies into dots. After a restart it finds both saves. Movies that
+and the chip that turns the colors of movies into dots. Movies that
 are turned, or that use 16 bits a sample, are written but no game has used them here. The movie runs at full speed on an
-Apple M4. No chapter has been finished, and the speed on an iPhone is not measured.
+Apple M4. The speed on an iPhone is not measured.
 
 The game's own processor takes less work since instructions run in one loop. In processor cycles on an Apple M4, with
 the same machine and picture afterwards:
@@ -557,7 +559,7 @@ project under the MIT license, so their code is not copied.
 
 1. **Cooler 3DS games on the iPhone.** With drawing on the graphics chip, an iPhone 16 Pro Max takes longer to get warm and gets less
    warm, but still warm. The programs for corners and the game's own processor have become cheaper since then. The next step is to measure it on the phone again.
-2. **The first chapters of Fire Emblem Fates**, to find what else 3DS games need. Its prologue is under way.
+2. **More of Fire Emblem Fates**, by hand. Its first chapters showed no further gaps beside shadows on the ground.
 3. **Touch controls that can be moved** on the iPhone. An idea for later.
 
 ## Next milestones
