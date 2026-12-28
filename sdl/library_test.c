@@ -20,6 +20,21 @@ int main(int argc, char **argv) {
     assert(argc == 2);
     assert(SDL_Init(SDL_INIT_VIDEO));
     games = argv[1]; // Disposable directory containing a.gba and z.gba.
+    // A short silent PCM sample exercises the loop without a music asset.
+    const Uint8 wav[44 + 800] = {
+        'R','I','F','F',68,3,0,0,'W','A','V','E','f','m','t',' ',16,0,0,0,
+        1,0,1,0,64,31,0,0,128,62,0,0,2,0,16,0,'d','a','t','a',32,3,0,0
+    };
+    char *song = NULL;
+    assert(SDL_asprintf(&song, "%s/home.wav", games) > 0);
+    assert(!SDL_GetPathInfo(song, NULL) && SDL_SaveFile(song, wav, sizeof wav));
+    startMusic();
+    assert(music && trackSize == 800);
+    SDL_Delay(120);
+    stopMusic();
+    assert(!music && !track);
+    assert(SDL_RemovePath(song));
+    SDL_free(song);
     const char *files[] = {"z.gba", NULL};
     dialogDone(NULL, files, 0);
     assert(confirmGame() && gba_window_importing());

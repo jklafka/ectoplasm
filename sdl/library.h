@@ -2,6 +2,49 @@
 #include "../native/controller.h"
 #include "../native/valley.h"
 
+// The library owns a separate stream, closed before the player starts.
+static SDL_AudioStream *music;
+static Uint8 *track;
+static Uint32 trackSize, position;
+
+static void SDLCALL loopMusic(void *context, SDL_AudioStream *output, int needed, int total) {
+    (void)context;
+    (void)total;
+    while (needed > 0) {
+        int bytes = SDL_min(needed, (int)(trackSize - position));
+        if (!SDL_PutAudioStreamData(output, track + position, bytes)) break;
+        position = (position + bytes) % trackSize;
+        needed -= bytes;
+    }
+}
+
+static void startMusic(void) {
+    char *path = NULL;
+    SDL_AudioSpec spec;
+    SDL_PathInfo info;
+    if (!games || SDL_asprintf(&path, "%s/home.wav", games) < 0) return;
+    bool loaded = SDL_GetPathInfo(path, &info) && info.type == SDL_PATHTYPE_FILE &&
+        info.size <= 16 * 1024 * 1024 && SDL_LoadWAV(path, &spec, &track, &trackSize);
+    SDL_free(path);
+    if (!loaded || !trackSize || !SDL_InitSubSystem(SDL_INIT_AUDIO)) return;
+    position = 0;
+    music = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, loopMusic, NULL);
+    if (music) {
+        SDL_SetAudioStreamGain(music, 0.25f * bar_gain());
+        SDL_ResumeAudioStreamDevice(music);
+    } else SDL_QuitSubSystem(SDL_INIT_AUDIO);
+}
+
+static void stopMusic(void) {
+    if (music) {
+        SDL_DestroyAudioStream(music);
+        music = NULL;
+        SDL_QuitSubSystem(SDL_INIT_AUDIO);
+    }
+    SDL_free(track);
+    track = NULL;
+}
+
 static int activeSystem = Advance;
 static Layout layout;
 
@@ -191,6 +234,14 @@ static int pickRow(const char *title, const char *const *rows, int count, int se
         } else handle(&e);
 #ifdef __APPLE__
         int command = menu_take();
+        if (music && command == menuVolume) {
+            SDL_SetAudioStreamGain(music, 0.25f * bar_gain());
+            saveSettings();
+        }
+        if (music && command == menuMute) {
+            if (SDL_AudioStreamDevicePaused(music)) SDL_ResumeAudioStreamDevice(music);
+            else SDL_PauseAudioStreamDevice(music);
+        }
         if (command == menuOpen) key = SDLK_O;
         if (command == menuSettings) return openSettings;
 #endif
@@ -341,6 +392,7 @@ uint64_t gba_window_importing(void) {
 uint64_t gba_window_library(const uint8_t *name, size_t length) {
     if (!gba_window_open(240, 183, 1, 60, 0)) return 2;
     SDL_SetWindowTitle(window, "Ectoplasm Library");
+    startMusic();
     char *focus = length ? SDL_strndup((const char *)name, length) : NULL;
     do {
         browse(false, focus);
@@ -348,6 +400,7 @@ uint64_t gba_window_library(const uint8_t *name, size_t length) {
         focus = NULL;
         if (!SDL_GetAtomicPointer(&chosen)) break;
     } while (!closing && !confirmGame());
+    stopMusic();
     bool picked = !closing && confirmed;
     gba_window_close();
     return picked;

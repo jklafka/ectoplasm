@@ -165,6 +165,10 @@ the copy. **Games > Show Games in Finder** opens the folder. Back it up to keep 
 progress, and delete a game there to take it off the list. A cartridge given on
 the command line plays from where it is and is not copied.
 
+For optional background music, put a short PCM WAV file named `home.wav` (up to 16 MiB)
+in the Games folder, or in Ectoplasm in Files on iPhone. It loops quietly on the home
+screen and stops before play. Remove or rename the file to turn it off.
+
 Choose a system to see its games, or **Recently Played** for games with automatic
 states, newest first. Game Boy and Game Boy Color share a list. Use the arrows
 and Return, click a row or a button along the bottom, or use the D-pad and the bottom face button. Escape

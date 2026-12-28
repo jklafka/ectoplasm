@@ -1,6 +1,7 @@
 // The list of cartridges. They live in the app's Documents folder, which the
 // Files app shows, together with their saves.
 #import "host.h"
+#import <AVFAudio/AVFAudio.h>
 #import "gamepad.h"
 #include "../native/valley.h"
 #import <QuartzCore/QuartzCore.h>
@@ -12,6 +13,7 @@
 @implementation Library {
     NSArray<NSArray<NSString *> *> *sections;
     NSArray<NSString *> *titles;
+    AVAudioPlayer *music;
     UIImageView *banner;
     NSTimer *breeze;
     CGContextRef canvas;
@@ -112,6 +114,13 @@ static BOOL sameStart(NSString *path, NSData *data) {
 
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
+    NSString *path = [Library.folder stringByAppendingPathComponent:@"home.wav"];
+    if ([NSFileManager.defaultManager fileExistsAtPath:path]) {
+        music = [[AVAudioPlayer alloc] initWithContentsOfURL:[NSURL fileURLWithPath:path] error:nil];
+        music.numberOfLoops = -1;
+        music.volume = 0.25;
+        [music play];
+    }
     UIImage *still = [UIImage imageNamed:@"valley.bmp"];
     banner.image = still;
     if (UIAccessibilityIsReduceMotionEnabled() || CGImageGetWidth(still.CGImage) != valleyWidth ||
@@ -132,6 +141,8 @@ static BOOL sameStart(NSString *path, NSData *data) {
 
 - (void)viewDidDisappear:(BOOL)animated {
     [super viewDidDisappear:animated];
+    [music stop];
+    music = nil;
     [breeze invalidate];
     breeze = nil;
     if (canvas) CGContextRelease(canvas);
@@ -248,6 +259,7 @@ static BOOL sameStart(NSString *path, NSData *data) {
 }
 
 - (void)launch:(NSString *)path resume:(BOOL)resume {
+    [music stop];
     self.choose(path, resume);
     [self.presentingViewController dismissViewControllerAnimated:YES completion:nil];
 }

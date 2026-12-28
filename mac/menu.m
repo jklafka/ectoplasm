@@ -101,7 +101,7 @@ static void add(NSMenu *list, NSString *command, NSString *key, NSInteger tag) {
     NSArray *files = [[NSFileManager.defaultManager contentsOfDirectoryAtPath:games error:nil]
         sortedArrayUsingSelector:@selector(localizedStandardCompare:)];
     for (NSString *name in files) {
-        if ([name hasPrefix:@"."] || [name containsString:@".blood."]) continue; // Not saves.
+        if ([name.lowercaseString isEqual:@"home.wav"] || [name hasPrefix:@"."] || [name containsString:@".blood."]) continue; // Not saves.
         [self add:name.stringByDeletingPathExtension path:[games stringByAppendingPathComponent:name] to:list];
     }
     [list addItem:NSMenuItem.separatorItem];
