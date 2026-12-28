@@ -55,7 +55,7 @@ static SDL_Gamepad *pads[2]; // In the order they came, so players keep their pl
 
 static void set(Uint64 *bits, unsigned code) { bits[code / 64] |= 1ULL << (code % 64); }
 
-// The volume and the pixel shape are kept in a small text file.
+static bool musicEnabled = true;
 static char *settingsPath(void) {
     char *folder = SDL_GetPrefPath(NULL, "Ectoplasm"), *path = NULL;
     if (folder) SDL_asprintf(&path, "%splayer.conf", folder);
@@ -66,10 +66,11 @@ static char *settingsPath(void) {
 static void loadSettings(void) {
     char *path = settingsPath(), *text = path ? SDL_LoadFile(path, NULL) : NULL;
     float volume = 1;
-    int shape = 1;
-    if (text && SDL_sscanf(text, "volume %f\ntelevision %d", &volume, &shape) == 2) {
+    int shape = 1, enabled = 1;
+    if (text && SDL_sscanf(text, "volume %f\ntelevision %d\nmusic %d", &volume, &shape, &enabled) >= 2) {
         bar_set_volume(volume);
         television = shape;
+        musicEnabled = enabled != 0;
     }
     SDL_free(text);
     SDL_free(path);
@@ -77,7 +78,8 @@ static void loadSettings(void) {
 
 static void saveSettings(void) {
     char text[64], *path = settingsPath();
-    int length = SDL_snprintf(text, sizeof text, "volume %.3f\ntelevision %d\n", bar_volume(), television);
+    int length = SDL_snprintf(text, sizeof text, "volume %.3f\ntelevision %d\nmusic %d\n",
+                              bar_volume(), television, musicEnabled);
     if (!path || !SDL_SaveFile(path, text, (size_t)length)) SDL_Log("Settings not saved: %s", SDL_GetError());
     SDL_free(path);
 }

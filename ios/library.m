@@ -112,15 +112,23 @@ static BOOL sameStart(NSString *path, NSData *data) {
     CGImageRelease(image);
 }
 
+- (void)updateMusic {
+    [music stop];
+    music = nil;
+    if ([NSUserDefaults.standardUserDefaults boolForKey:@"HomeMusicOff"]) return;
+    NSString *path = [Library.folder stringByAppendingPathComponent:@"home.wav"];
+    NSURL *url = [NSFileManager.defaultManager fileExistsAtPath:path] ? [NSURL fileURLWithPath:path]
+        : [NSBundle.mainBundle URLForResource:@"home" withExtension:@"wav"];
+    if (!url) return;
+    music = [[AVAudioPlayer alloc] initWithContentsOfURL:url error:nil];
+    music.numberOfLoops = -1;
+    music.volume = 0.25;
+    [music play];
+}
+
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
-    NSString *path = [Library.folder stringByAppendingPathComponent:@"home.wav"];
-    if ([NSFileManager.defaultManager fileExistsAtPath:path]) {
-        music = [[AVAudioPlayer alloc] initWithContentsOfURL:[NSURL fileURLWithPath:path] error:nil];
-        music.numberOfLoops = -1;
-        music.volume = 0.25;
-        [music play];
-    }
+    [self updateMusic];
     UIImage *still = [UIImage imageNamed:@"valley.bmp"];
     banner.image = still;
     if (UIAccessibilityIsReduceMotionEnabled() || CGImageGetWidth(still.CGImage) != valleyWidth ||
@@ -162,6 +170,7 @@ static BOOL sameStart(NSString *path, NSData *data) {
 }
 
 - (UIMenu *)settings {
+    __weak Library *weak = self;
     UIDeferredMenuElement *profiles = [UIDeferredMenuElement elementWithUncachedProvider:^(void (^show)(NSArray<UIMenuElement *> *)) {
         NSMutableArray *systems = [NSMutableArray array];
         for (int system = 0; system < SystemCount; ++system) {
@@ -185,9 +194,18 @@ static BOOL sameStart(NSString *path, NSData *data) {
                 handler:^(UIAction *_) { gamepad_save(system, standardLayout); }]];
             [systems addObject:[UIMenu menuWithTitle:@(systemNames[system]) children:buttons]];
         }
+        NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+        BOOL off = [defaults boolForKey:@"HomeMusicOff"];
+        UIAction *toggle = [UIAction actionWithTitle:@"Home Music" image:[UIImage systemImageNamed:@"music.note"]
+            identifier:nil handler:^(UIAction *_) {
+                [defaults setBool:!off forKey:@"HomeMusicOff"];
+                [weak updateMusic];
+            }];
+        toggle.state = off ? UIMenuElementStateOff : UIMenuElementStateOn;
+        [systems insertObject:toggle atIndex:0];
         show(systems);
     }];
-    return [UIMenu menuWithTitle:@"Controller Settings" children:@[profiles]];
+    return [UIMenu menuWithTitle:@"Settings" children:@[profiles]];
 }
 
 - (void)viewWillAppear:(BOOL)animated {

@@ -5,6 +5,7 @@ root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 install -Dm755 target/ectoplasm "$root/usr/lib/ectoplasm/ectoplasm"
 install -Dm644 assets/valley.bmp "$root/usr/lib/ectoplasm/valley.bmp"
+install -Dm644 assets/home.wav "$root/usr/lib/ectoplasm/home.wav"
 install -Dm644 LICENSE "$root/usr/share/doc/ectoplasm/copyright"
 mkdir -p "$root/usr/bin" "$root/usr/share/applications" "$root/DEBIAN"
 ln -s ../lib/ectoplasm/ectoplasm "$root/usr/bin/ectoplasm"
