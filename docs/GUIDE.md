@@ -145,8 +145,8 @@ renew it. Your games and saves stay unless you delete the app.
 **Games** lists your cartridges and imports more. They are in the Ectoplasm folder
 in the Files app, next to their saves, so back up that folder. **Menu** has save
 states, fast forward, sound and reset. The button next to it pauses the game and resumes it. Hold ◀◀ to rewind and ▶▶ to fast forward.
-Choose the gear in **Games** to change gamepad controls. The controls file, a hardware keyboard
-and the light gun are not supported on the phone.
+A gamepad uses the standard layout under [Controls](#controls). Changing it, the controls file,
+a hardware keyboard and the light gun are not supported on the phone.
 
 The app saves when you leave it. Choose **Continue** when you select the game again. If the game has written a newer battery save since then, it starts from
 that save instead. Games play sound in the phone's silent mode too. Use the volume buttons or **Menu > Sound On or Off**.
@@ -205,12 +205,12 @@ Some guest networks keep devices apart. On Linux this needs `avahi-daemon` and
 
 ## Controls
 
-Open **Settings** in the library (the gear on iPhone), or press **Command-,**
-on Mac or **Ctrl-,** on Linux during play. Choose a system, then a physical
+On a computer, open **Settings** in the library, or press **Command-,**
+on a Mac or **Ctrl-,** elsewhere during play. Choose a system, then a physical
 gamepad button and the input it should send. The two assignments swap so
 every input stays available. **Restore defaults** resets just that system.
-Both players share its layout. Touch controls and keyboard keys stay the same.
-On desktop the layout is applied before the bindings in `controls.conf`.
+Both players share its layout. Keyboard keys stay the same. The layout is
+applied before the bindings in `controls.conf`.
 
 Put your own choices in `~/Library/Application Support/Ectoplasm/controls.conf`
 on macOS or `~/.config/ectoplasm/controls.conf` on Linux,

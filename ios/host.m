@@ -332,9 +332,7 @@ uint64_t gba_window_chosen(uint8_t *out, size_t capacity) {
 }
 
 uint64_t gba_window_library(void) { return 0; } // UIKit owns the picker.
-void gba_window_game(const uint8_t *path, size_t length) {
-    @autoreleasepool { gamepad_select(length || pictureShape != twoScreens ? text(path, length).UTF8String : ".3ds"); }
-}
+void gba_window_game(const uint8_t *path, size_t length) {} // Every game uses the same gamepad layout.
 void gba_window_games(const uint8_t *folder, size_t length) {} // library.m has them.
 
 void gba_window_pairing(const uint8_t *code, size_t length) {

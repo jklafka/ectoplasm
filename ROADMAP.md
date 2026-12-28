@@ -347,9 +347,9 @@ open dialog, and the mGBA comparison on Linux.
 
 Opened cartridges are copied to the player's own folder with their saves.
 The library groups games by system, lists recent automatic saves and offers
-to continue or power on. Controller layouts are saved separately per system.
-Synthetic tests cover copying, equal names and button swaps. On a Mac, Fire Emblem opened as Finder does came
-back on the menu it was closed on, and the original files did not change. CI
+to continue or power on. On computers only, controller layouts are saved
+separately per system. Synthetic tests cover copying, equal names and button swaps.
+On a Mac, Fire Emblem opened as Finder does came back on the menu it was closed on, and the original files did not change. CI
 closes and continues the built-in game on Linux.
 
 Not tried: clicking the Games menu by hand. A program checked its entries and
@@ -372,8 +372,11 @@ simulator: touch in both orientations, the menus, a save state, and going on
 after the app was ended. On Linux the emulator library was called from a second
 thread, and a continued game showed the frame it had stopped on.
 
-Not tried: a real iPhone, its speed, sound and battery use, importing from the
-Files app, a gamepad, and phone calls or other interruptions.
+Gamepad remapping was taken out of the iPhone app. Customizing the layout of the
+touch controls is an idea for later.
+
+On an iPhone 16 Pro Max the player tried *Ocarina of Time 3D* by hand. See the
+[3DS plan](#nintendo-3ds-plan). Not tried: a gamepad, and phone calls or other interruptions.
 
 ## Save state menus
 
@@ -405,10 +408,10 @@ sound, so Ectoplasm provides those calls itself.
 5. **Majora's Mask 3D.** Playable through its opening and in Clock Town. Every other area opens too,
    but the story was not played further.
 6. **iPhone.** Playable: both screens, touch, a circle pad, all buttons, sound and
-   saves. So far this was only tried in the simulator. A game that falls behind
-   there fades out briefly and does not crackle. Nothing in the way of speed
-   needs translated code, which apps there normally cannot run. Next come longer play on a phone, with
-   its heat, and drawing on the graphics chip if the numbers call for it.
+   saves, tried by hand on an iPhone 16 Pro Max. A game that falls behind
+   fades out briefly and does not crackle. Nothing in the way of speed
+   needs translated code, which apps there normally cannot run. The phone gets
+   very hot within minutes, so using less power comes next. See [Planned](#planned).
 
 Pictures a second over the first minute of *Ocarina of Time 3D*. The console shows 60.
 
@@ -421,7 +424,11 @@ On the iPhone 16 Pro Max the forest ran at about 45 of 60, less once the phone w
 broke up. The game itself draws 30 pictures a second there. Slow devices now leave out some of
 them: on the Mac that raised the forest from 68 to 90. Only what goes straight to a screen is left out, since games
 draw some things, such as the background of a menu, just once. In a simulation with the phone's speed the forest
-then holds 59 to 60 without a break in the sound. This was not measured on a phone yet.
+then holds 59 to 60 without a break in the sound.
+
+Played by hand on the iPhone 16 Pro Max after that, *Ocarina* stayed at or close to full speed for most of the
+time. It fell to about 50 of 60 for a second when entering a large area, and the sound broke up for two split seconds in the
+opening. The phone got very hot within a few minutes and used its battery quickly.
 
 Step 3 was meant to need the graphics hardware and translated game code. A
 profile showed otherwise: game code takes a small part of the time, and most
@@ -474,6 +481,22 @@ not used again, and clocks are counted as one for each instruction. The clock al
 The work follows public documentation such as
 [3dbrew](https://www.3dbrew.org/wiki/Main_Page). Existing emulators are under the GPL and this
 project under the MIT license, so their code is not copied.
+
+## Planned
+
+1. **Cooler 3DS games.** In the forest of *Ocarina*, drawing on the processor keeps one core of an Apple M4
+   busy all the time. Splitting it over ten threads costs 23% more processor cycles than one thread, and
+   three threads cost 2%. The game draws 30 pictures a second by itself, so a limit of 30 would save nothing.
+   Leaving out every second one saves about 40% of the processor time, but shows only 15.
+   First use fewer threads and measure again on a phone. After that, drawing on the
+   graphics chip is the change that could help most.
+2. **Frame limits for each game.** Today the iPhone has one setting for all 3DS games, which counts the pictures
+   that a game makes and not time. A limit should mean pictures a second and be remembered for each game.
+3. **Performance bar.** An optional line at the top with the load of the emulated console, and optionally
+   that of the computer or phone. Today the iPhone can only show the emulated speed.
+4. **Mac updates that take effect sooner.** The app looks for a new version only when it opens and runs it the next
+   time. A copy that is seldom opened is therefore always one start behind.
+5. **Touch controls that can be moved** on the iPhone. An idea for later.
 
 ## Next milestones
 

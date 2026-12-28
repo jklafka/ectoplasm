@@ -1,7 +1,7 @@
 // The list of cartridges. They live in the app's Documents folder, which the
 // Files app shows, together with their saves.
 #import "host.h"
-#import "gamepad.h"
+#include "../native/controller.h"
 #include "../native/valley.h"
 #import <QuartzCore/QuartzCore.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -93,12 +93,8 @@ static BOOL sameStart(NSString *path, NSData *data) {
     [self.tableView registerClass:UITableViewCell.class forCellReuseIdentifier:@"game"];
     if (!self.initial) self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose
         target:self action:@selector(close)];
-    UIBarButtonItem *pick = [[UIBarButtonItem alloc] initWithTitle:@"Import"
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"Import"
         style:UIBarButtonItemStylePlain target:self action:@selector(pick)];
-    UIBarButtonItem *settings = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"gearshape"]
-        menu:[self settings]];
-    settings.accessibilityLabel = @"Settings";
-    self.navigationItem.rightBarButtonItems = @[pick, settings];
 }
 
 - (void)drawBanner {
@@ -148,35 +144,6 @@ static BOOL sameStart(NSString *path, NSData *data) {
         banner.frame = CGRectMake(0, 0, width, height);
         self.tableView.tableHeaderView = banner;
     }
-}
-
-- (UIMenu *)settings {
-    UIDeferredMenuElement *profiles = [UIDeferredMenuElement elementWithUncachedProvider:^(void (^show)(NSArray<UIMenuElement *> *)) {
-        NSMutableArray *systems = [NSMutableArray array];
-        for (int system = 0; system < SystemCount; ++system) {
-            Layout layout = gamepad_layout(system);
-            NSMutableArray *buttons = [NSMutableArray array];
-            for (int i = 0; i < 16; ++i) {
-                NSMutableArray *choices = [NSMutableArray array];
-                for (int j = 0; j < 16; ++j) {
-                    UIAction *assign = [UIAction actionWithTitle:@(buttonNames[j]) image:nil identifier:nil handler:^(UIAction *_) {
-                        Layout next = gamepad_layout(system);
-                        assignButton(&next, i, j);
-                        gamepad_save(system, next);
-                    }];
-                    if (layout.input[i] == j) assign.state = UIMenuElementStateOn;
-                    [choices addObject:assign];
-                }
-                NSString *label = [NSString stringWithFormat:@"%s → %s", buttonNames[i], buttonNames[layout.input[i]]];
-                [buttons addObject:[UIMenu menuWithTitle:label children:choices]];
-            }
-            [buttons addObject:[UIAction actionWithTitle:@"Restore Defaults" image:nil identifier:nil
-                handler:^(UIAction *_) { gamepad_save(system, standardLayout); }]];
-            [systems addObject:[UIMenu menuWithTitle:@(systemNames[system]) children:buttons]];
-        }
-        show(systems);
-    }];
-    return [UIMenu menuWithTitle:@"Controller Settings" children:@[profiles]];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
