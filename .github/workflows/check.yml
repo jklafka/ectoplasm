@@ -106,6 +106,7 @@ jobs:
           mv target/Ectoplasm.app "$RUNNER_TEMP/" && mv target/sdl3 target/moved
           "$RUNNER_TEMP/Ectoplasm.app/Contents/MacOS/ectoplasm" | cmp - target/frame.ppm
           mv target/moved target/sdl3
+      - run: sh mac/install_test.sh
       - name: Play in the iPhone simulator
         run: sh ios/smoke.sh target/ios-smoke
       - run: sh packaging/iphone.sh
