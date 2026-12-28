@@ -372,21 +372,26 @@ test "a 3DS state goes on exactly, and a bad one leaves the game alone" {
     }
 }
 
-test "a 3DS state of the first version still loads" {
+test "3DS states of earlier versions still load" {
     let c = ctr_program([0xeafffffe])
     write32(mut c.cpu.memory, 0x200800, 0xdeadbeef)
     let mark = ctr_mark(c.program)
     let whole = save_ctr_state(mut c, mark)
     let added = Codec { data: [], pos: 0, loading: false, ok: true }
-    visit_later(mut c.system, mut added)
-    // The same without what came later, and its own checksum.
-    let old = whole.view_of()[0..whole.len() - 8 - added.data.len()].to_vec()
-    old[8] = 0
-    let sum = std.hash.xxh64(old.view_of(), 0)
-    put_word(mut old, sum)
-    write32(mut c.cpu.memory, 0x200800, 0)
-    assert load_ctr_state(mut c, mark, move old) == "" && read32(mut c.cpu.memory, 0x200800) == 0xdeadbeef
-    assert save_ctr_state(mut c, mark) == whole
+    visit_later(mut c.system, mut added, true)
+    let some = Codec { data: [], pos: 0, loading: false, ok: true }
+    visit_later(mut c.system, mut some, false)
+    for version in 0..2 {
+        // The same without what came later, and its own checksum.
+        let missing = if version == 0 { added.data.len() } else { added.data.len() - some.data.len() }
+        let old = whole.view_of()[0..whole.len() - 8 - missing].to_vec()
+        old[8] = version.to_u8()
+        let sum = std.hash.xxh64(old.view_of(), 0)
+        put_word(mut old, sum)
+        write32(mut c.cpu.memory, 0x200800, 0)
+        assert load_ctr_state(mut c, mark, move old) == "" && read32(mut c.cpu.memory, 0x200800) == 0xdeadbeef
+        assert save_ctr_state(mut c, mark) == whole
+    }
 }
 
 test "3DS slots undo a load and back up a newer save" {
@@ -491,6 +496,21 @@ test "the 3DS keyboard types a name into the memory of the program" {
     write32(mut c.cpu.memory, 0x200800 + 0x48 * 4, 0xffffffff)
     leave_request(mut c, [0x001e0084, KEYBOARD, 0x400, 0, handle, 0x01000002, 0x200800])
     serve_applet(mut c, 0x1e)
+    // The game waits and does not see the keys. Capitals are only for the first letter.
+    assert c.system.typing.block != NEVER && c.system.parcel.is_empty()
+    c.system.keys = 1
+    update_buttons(mut c)
+    assert c.cpu.memory.words[c.system.button_page * 1024 + 7] == 0
+    let none: [u64; 3] = [0; 3]
+    for code in std.bytes.of_str("play!") {
+        let now = none
+        now[code.to_u64() / 64] = 1 << (code.to_u64() % 64)
+        // Shift belongs to the first one.
+        if code == 112 { now[2] = 1 << 9 }
+        assert type_on_computer(mut c, now, none)
+    }
+    type_key(mut c, KEY_RIGHT)
+    assert c.system.typing.block == NEVER && !type_on_computer(mut c, none, none)
     assert read32(mut c.cpu.memory, 0x200000) == 0x006c0050 && read32(mut c.cpu.memory, 0x200004) == 0x00790061 && read16(mut c.cpu.memory, 0x200008) == 0
     leave_request(mut c, [0x000d0080, 0x300, 0x400])
     let buffer = c.cpu.tls + 0x180
@@ -500,6 +520,85 @@ test "the 3DS keyboard types a name into the memory of the program" {
     assert request_word(mut c, 3) == 10 && c.system.parcel.is_empty()
     // The button on the right, and how long the text is.
     assert read32(mut c.cpu.memory, 0x200c00 + 0x4e * 4) == 2 && read16(mut c.cpu.memory, 0x200c00 + 0x52 * 4) == 4
+}
+
+/// Ask for a text the way a program does. The memory for it is at $200000.
+priv fn ask_text(buttons: u32, rule: u32, most: u32) -> Ctr {
+    let c = ctr_program([0xeafffffe])
+    leave_request(mut c, [0x00020080])
+    serve_applet(mut c, 2)
+    let shared = blank_thing(.Block)
+    shared.page = c.cpu.memory.table[0x200].to_u64()
+    shared.pages = 1
+    let handle = hand_out(mut c, move shared)
+    write32(mut c.cpu.memory, 0x200804, buttons)
+    write32(mut c.cpu.memory, 0x200808, rule)
+    write32(mut c.cpu.memory, 0x200820, most)
+    write32(mut c.cpu.memory, 0x200800 + 0x48 * 4, 0xffffffff)
+    leave_request(mut c, [0x001e0084, KEYBOARD, 0x400, 0, handle, 0x01000002, 0x200800])
+    serve_applet(mut c, 0x1e)
+    c
+}
+
+priv fn tap(mut c: Ctr, x: u32, y: u32) {
+    c.system.touch = x | (y << 16)
+    // A finger that stays down counts once.
+    for _ in 0..3 { follow_touch(mut c) }
+    c.system.touch = 0
+    follow_touch(mut c)
+}
+
+test "touches type on the 3DS keyboard" {
+    let c = ask_text(1, 2, 8)
+    // Nothing is typed, so the button on the right does nothing yet.
+    tap(mut c, 300, 215)
+    tap(mut c, 150, 215)
+    tap(mut c, 300, 215)
+    assert c.system.typing.block != NEVER && c.system.typing.text == [32]
+    // Delete, 1, delete, q, w, shift, E, the other page and its first sign.
+    for place in [[290u32, 180], [20, 60], [290, 180], [20, 100], [50, 100], [10, 180], [80, 100], [20, 215], [16, 100]] { tap(mut c, place[0], place[1]) }
+    assert c.system.typing.text == [113, 119, 69, 33]
+    // It is drawn over the lower screen only.
+    let out: Vec<u8> = []
+    ctr_picture(mut c, false, mut out)
+    // Between the field and the first row, and beside the lower screen.
+    assert out[(290 * 400 + 200) * 3] == 28 && out[(290 * 400 + 39) * 3] == 0
+    for i in 0..240 * 400 * 3 { assert out[i] == 0 }
+    // It goes on from a state.
+    let mark = ctr_mark(c.program)
+    let file = save_ctr_state(mut c, mark)
+    tap(mut c, 290, 180)
+    assert c.system.typing.text.len() == 3 && load_ctr_state(mut c, mark, move file) == "" && c.system.typing.text.len() == 4
+    c.system.touch = 300 | (215 << 16)
+    follow_touch(mut c)
+    assert c.system.typing.block == NEVER && read16(mut c.cpu.memory, 0x200006) == 33 && read16(mut c.cpu.memory, 0x200008) == 0
+    // The game does not see that finger.
+    follow_touch(mut c)
+    assert c.system.typing.quiet
+    c.system.touch = 0
+    follow_touch(mut c)
+    assert !c.system.typing.quiet
+}
+
+test "the 3DS keyboard keeps to the rules of the program" {
+    // Letters at most, and the left button gives no text.
+    let c = ask_text(1, 4, 3)
+    type_key(mut c, 65)
+    type_key(mut c, KEY_RIGHT)
+    assert c.system.typing.block != NEVER
+    for _ in 0..5 { type_key(mut c, 66) }
+    assert c.system.typing.text.len() == 3 && takes_text(c.system.typing)
+    type_key(mut c, KEY_LEFT)
+    assert c.system.parcel[2 + 0x4e] == 1 && (c.system.parcel[2 + 0x52] & 0xffff) == 0 && read16(mut c.cpu.memory, 0x200000) == 0
+    // A number pad, no digit more than two, and one button.
+    let d = ask_text(0, 0, 0)
+    d.system.typing.words[0] = 2
+    d.system.typing.words[6] = 1
+    d.system.typing.words[9] = 2
+    for letter in [65u32, 49, 50, 51] { type_key(mut d, letter) }
+    assert d.system.typing.text == [49, 50]
+    type_key(mut d, KEY_RIGHT)
+    assert d.system.parcel[2 + 0x4e] == 0 && (d.system.parcel[2 + 0x52] & 0xffff) == 2
 }
 
 test "nothing answers a 3DS by infrared" {

@@ -172,6 +172,9 @@ priv fn play_ctr(path: str, config: str) -> u8 needs { std.tasks.Tasks, Window, 
     let gamepad = ""
     let map = load_controls(config, gamepad) catch { BadControls { .. } => return 2 }
     let previous: u64 = 0
+    // Keys of the computer that were down before, for typing.
+    let pressed: [u64; 3] = [0; 3]
+    let typed = false
     let paused = false
     let locked = false
     let muted = false
@@ -213,6 +216,12 @@ priv fn play_ctr(path: str, config: str) -> u8 needs { std.tasks.Tasks, Window, 
         let away = (status & 2) != 0
         let keyboard = actions(map, [Window.inputs(0), Window.inputs(1), Window.inputs(2), 0])
         let buttons = actions(map, [0, 0, 0, Window.inputs(3)])
+        let fresh_keys: [u64; 3] = [Window.inputs(0), Window.inputs(1), Window.inputs(2)]
+        let typing = !away && !paused && type_on_computer(mut c, fresh_keys, pressed)
+        // Letters that are typed are no commands, until all are let go.
+        typed = typing || (typed && (fresh_keys[0] | fresh_keys[1] | fresh_keys[2]) != 0)
+        if typed { keyboard = 0 }
+        pressed = fresh_keys
         let keys = if away { 0 } else { keyboard | buttons | bar_actions(status) }
         let edge = keys & (keys ^ previous)
         previous = keys
@@ -265,7 +274,7 @@ priv fn play_ctr(path: str, config: str) -> u8 needs { std.tasks.Tasks, Window, 
             start = std.sys.Clock.now()
         }
         if !away && (!paused || (edge & STEP) != 0) {
-            press_ctr(mut c.system, keyboard, buttons, arrow_keys(map, Window.inputs(2)), Window.stick())
+            press_ctr(mut c.system, keyboard, buttons, if typed { 0 } else { arrow_keys(map, Window.inputs(2)) }, Window.stick())
             c.system.touch = Window.touch().to_u32()
             // 1 draws every picture, and 2 every second one.
             let drawing = Window.drawing()

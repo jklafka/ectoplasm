@@ -382,6 +382,7 @@ priv fn next_event(c: Ctr) -> u64 {
 
 /// Run until the next picture ends. False when the program has stopped.
 priv fn ctr_frame(mut c: Ctr) -> bool needs { std.tasks.Tasks, std.sys.Fs } {
+    follow_touch(mut c)
     let frame = c.frames
     while c.frames == frame && c.stopped.is_empty() {
         let soon = next_event(c)

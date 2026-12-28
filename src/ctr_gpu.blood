@@ -679,4 +679,5 @@ priv fn ctr_picture(mut c: Ctr, alpha: bool, mut out: Vec<u8>) {
             }
         }
     }
+    if c.system.typing.block != NEVER { draw_typing(c.system.typing, step, mut out) }
 }
