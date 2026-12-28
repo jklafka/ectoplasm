@@ -398,7 +398,9 @@ On Apple devices the graphics chip draws the dots of 3DS triangles, with the sam
 600 frames of the forest in *Ocarina* take 64% fewer processor cycles and a scene of *Majora's Mask* 56% fewer, at about the same speed.
 Six frames from each of 157 save states of both games were drawn both ways. *Ocarina* had at most 11 dots of a picture that differ, each by one step
 of 255, and *Majora's Mask* none. A test compares both for 60 random ways to paint, in all colour and depth formats.
-Not measured: a real iPhone, and the power that the graphics chip itself takes. Linux and Windows still use the processor.
+The programs that the game runs for each corner now take eight corners at once, with results equal to the last bit. With fewer
+wake-ups of other cores, 600 frames of three scenes then took 15 to 26% fewer cycles.
+Not measured: the battery's use on an iPhone, and the power that the graphics chip itself takes. Linux and Windows still use the processor.
 
 ## Performance bar
 
@@ -515,8 +517,8 @@ project under the MIT license, so their code is not copied.
 
 ## Planned
 
-1. **Cooler 3DS games on the iPhone.** The graphics chip now draws them, see below. Measure heat and battery on a phone
-   before doing more. What remains on the processor in the forest of *Ocarina* is mostly the programs for corners and the game itself.
+1. **Cooler 3DS games on the iPhone.** With drawing on the graphics chip, an iPhone 16 Pro Max takes longer to get warm and gets less
+   warm, but still warm. The programs for corners have become cheaper since then. What remains is mostly the game's own processor.
 2. **Touch controls that can be moved** on the iPhone. An idea for later.
 
 ## Next milestones

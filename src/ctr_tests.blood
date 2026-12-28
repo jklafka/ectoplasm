@@ -321,17 +321,45 @@ test "3DS programs count places in their constants from an index" {
     for pair in [(0i64, 94.0f32), (1, 95.0), (2, 1.0), (33, 1.0), (34, 0.0), (40, 6.0), (-90, 4.0), (200, 94.0)] {
         take_apart(mut s, 0)
         let r = new_runner(s)
-        r.index[1] = pair.0
-        run_shader(s, mut r, 0, 0, [0; 4])
-        assert r.values[OUTPUTS] == pair.1
+        r.index[0] = [pair.0; 8]
+        let _ = run_shader(s, mut r, 0, 0, [0; 4])
+        assert r.values[OUTPUTS][7] == pair.1
     }
     // A new program takes the place of what was worked out for the old one.
     shader_write(mut s, 0x1b, 0)
     shader_write(mut s, 0x1c, (0x13u32 << 26) | (37u32 << 12))
     settle_program(mut s)
     let r = new_runner(s)
-    run_shader(s, mut r, 0, 0, [0; 4])
-    assert r.values[OUTPUTS] == 5.0
+    let _ = run_shader(s, mut r, 0, 0, [0; 4])
+    assert r.values[OUTPUTS][7] == 5.0
+}
+
+test "3DS vertices that take different ways through a program run alone" {
+    let s = new_shader()
+    // CMP c0>v0; JMPC past the end of this way; MOV o0,c1; END; MOV o0,v0; END
+    s.code[0] = (0x2eu32 << 26) | (4u32 << 24) | (32u32 << 12)
+    s.code[1] = (0x2cu32 << 26) | (1u32 << 25) | (2u32 << 22) | (4u32 << 10)
+    s.code[2] = (0x13u32 << 26) | (33u32 << 12)
+    s.code[3] = 0x88000000
+    s.code[4] = 0x13u32 << 26
+    s.code[5] = 0x88000000
+    s.forms[0] = 15 | (0x1b << 5) | (0x1b << 14)
+    s.values[CONSTANTS] = 3.5
+    s.values[CONSTANTS + 4] = 100.0
+    for i in 0..6 { take_apart(mut s, i) }
+    let plan = Plan { entry: 0, flags: 0, counts: [0; 4], outputs: 1, total: 1, maps: [0x03020100; 7] }
+    // First they part ways, then all go the same one.
+    for step in [1.0f32, 0.25] {
+        let r = new_runner(s)
+        for i in 0..8 { r.values[0][i] = i.to_f32() * step }
+        assert run_shader(s, mut r, 0, 0, [0; 4]) == (step < 1.0)
+        let out = Vec.filled(8, Corner { v: [0.0; 24] })
+        shade(s, plan, mut r, mut out[0..8])
+        for i in 0..8 {
+            let x = i.to_f32() * step
+            assert out[i].v[0] == (if x < 3.5 { x } else { 100.0 })
+        }
+    }
 }
 
 test "a 3DS triangle behind the eye is cut off" {
@@ -362,8 +390,8 @@ test "a 3DS vertex program repeats a loop and adds constants" {
     for i in 0..4 { take_apart(mut s, i) }
     // Three rounds, from 0, one step each.
     let r = new_runner(s)
-    run_shader(s, mut r, 0, 0, [0x00010002, 0, 0, 0])
-    assert r.values[OUTPUTS + 0] == 30.0 && r.values[OUTPUTS + 1] == 33.0 && r.values[OUTPUTS + 3] == 39.0 && r.strange == 0
+    let _ = run_shader(s, mut r, 0, 0, [0x00010002, 0, 0, 0])
+    assert r.values[OUTPUTS + 0][7] == 30.0 && r.values[OUTPUTS + 1][7] == 33.0 && r.values[OUTPUTS + 3][7] == 39.0 && r.strange == 0
 }
 
 test "3DS lists skip padding and raise an interrupt only at their mark" {
