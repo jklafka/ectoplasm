@@ -290,7 +290,8 @@ uint64_t gba_window_chosen(uint8_t *out, size_t capacity) {
     }
 }
 
-uint64_t gba_window_library(void) { return 0; } // UIKit owns the picker.
+uint64_t gba_window_importing(void) { return 0; }
+uint64_t gba_window_library(const uint8_t *name, size_t length) { return 0; } // UIKit owns the picker.
 void gba_window_game(const uint8_t *path, size_t length) {} // Every game uses the same gamepad layout.
 void gba_window_games(const uint8_t *folder, size_t length) {} // library.m has them.
 

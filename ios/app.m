@@ -218,11 +218,16 @@ enum { sameSize, largeTop, oneScreen };
     // Nintendo 3DS games cannot go to other devices yet.
     // Their fast forward has one speed.
     __weak PlayerScreen *weak = self;
+    UIAction *home = [UIAction actionWithTitle:@"Exit to Home" image:[UIImage systemImageNamed:@"house"] identifier:nil
+        handler:^(UIAction *_) {
+            host_status(statusSave);
+            [weak showGamesAt:nil home:YES];
+        }];
     UIMenu *screens = group(@[
         [self choose:@"Screens" symbol:@"rectangle.split.1x2" from:@[@"Same Size", @"Large Top Screen", @"One at a Time"]
             now:^{ return [weak layout]; } then:^(int way) { [weak useLayout:way]; }]]);
-    return [UIMenu menuWithTitle:@"" children:two ? @[states, screens, speeds, sound, group(@[reset])]
-        : @[states, speeds, sound, others, group(@[reset])]];
+    return [UIMenu menuWithTitle:@"" children:two ? @[states, screens, speeds, sound, group(@[reset, home])]
+        : @[states, speeds, sound, others, group(@[reset, home])]];
 }
 
 - (void)viewDidLayoutSubviews {
@@ -331,10 +336,13 @@ enum { sameSize, largeTop, oneScreen };
     }
 }
 
-- (void)showGames {
+- (void)showGames { [self showGamesAt:nil home:NO]; }
+
+- (void)showGamesAt:(NSString *)name home:(BOOL)home {
     Library *library = [[Library alloc] initWithStyle:UITableViewStyleInsetGrouped];
     __weak PlayerScreen *weak = self;
-    library.initial = !started;
+    library.initial = home || !started;
+    library.imported = name;
     library.choose = ^(NSString *path, BOOL resume) { [weak play:path resume:resume]; };
     UINavigationController *sheet = [[UINavigationController alloc] initWithRootViewController:library];
     sheet.modalPresentationStyle = UIModalPresentationFullScreen; // So that viewDidAppear resumes the game.
@@ -346,9 +354,11 @@ enum { sameSize, largeTop, oneScreen };
 - (void)openFile:(NSURL *)file {
     NSString *problem = nil;
     NSString *path = [Library import:file problem:&problem];
-    [self dismissViewControllerAnimated:NO completion:nil];
-    if (!path) [self tell:@"This file cannot be used." message:problem];
-    else [self play:path resume:YES];
+    UINavigationController *sheet = (id)self.presentedViewController;
+    if ([sheet isKindOfClass:UINavigationController.class] && [sheet.topViewController isKindOfClass:Library.class]) {
+        [(Library *)sheet.topViewController showImport:path problem:problem];
+    } else if (path) [self showGamesAt:path.lastPathComponent home:NO];
+    else [self tell:@"This file cannot be used." message:problem];
 }
 
 - (void)enterCode:(NSString *)code {

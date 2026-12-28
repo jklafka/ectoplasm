@@ -16,7 +16,9 @@
     [app launch];
     XCTAssert([app.navigationBars[@"Library"] waitForExistenceWithTimeout:20]);
     [self keep:@"library"];
-    [app.staticTexts[@"Built-in paddle game"] tap];
+    XCTAssertFalse(app.staticTexts[@"Built-in paddle game"].exists);
+    [app.staticTexts[@"paddle"].firstMatch tap];
+    if ([app.buttons[@"Power On"] waitForExistenceWithTimeout:1]) [app.buttons[@"Power On"] tap];
     XCTAssert([[self picture] waitForExistenceWithTimeout:20]);
     sleep(2);
 }
@@ -78,10 +80,6 @@ static int differing(NSData *a, NSData *b) {
 }
 
 - (void)testTouchMovesThePaddle {
-    // The app may go on with a game whose paddle is already at the wall.
-    [app.buttons[@"Games"] tap];
-    [app.staticTexts[@"Built-in paddle game"] tap];
-    sleep(2);
     [self checkLayout:@"Portrait"];
     NSData *before = [self look];
     [self keep:@"portrait"];
@@ -141,7 +139,9 @@ static int differing(NSData *a, NSData *b) {
 }
 
 - (void)testMenusAndContinuing {
-    [app.buttons[@"Games"] tap];
+    [app.buttons[@"Menu"] tap];
+    [app.buttons[@"Exit to Home"] tap];
+    XCTAssert([app.navigationBars[@"Library"] waitForExistenceWithTimeout:5]);
     XCTAssert([app.staticTexts[@"paddle"].firstMatch waitForExistenceWithTimeout:5], @"The cartridge is not listed");
     [self keep:@"games"];
     [app.staticTexts[@"paddle"].firstMatch tap];

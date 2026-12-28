@@ -49,6 +49,8 @@ static bool fresh; // The game has just been opened.
 static bool starting; // In the library shown at startup, before any game.
 static bool resting;  // At its top list.
 static SDL_AtomicInt asking; // Open file dialogs.
+typedef struct { bool importing; char path[]; } Selection;
+static Selection *confirmed;
 static void *chosen; // A cartridge picked in a menu or the dialog, or dropped on the window.
 static Uint64 answers; // Status bits about other devices.
 static char *games;  // The folder with the player's own copies of cartridges.
@@ -127,11 +129,17 @@ static void clearInput(void) {
 }
 
 // The dialog may answer from another thread, so hand the path over whole.
-static void choose(const char *path) {
-    SDL_free(SDL_SetAtomicPointer(&chosen, SDL_strdup(path)));
+static void selectFile(const char *path, bool importing) {
+    Selection *item = SDL_malloc(sizeof *item + SDL_strlen(path) + 1);
+    if (!item) return;
+    item->importing = importing;
+    SDL_memcpy(item->path, path, SDL_strlen(path) + 1);
+    SDL_free(SDL_SetAtomicPointer(&chosen, item));
     SDL_Event wake = {.type = SDL_EVENT_USER};
     SDL_PushEvent(&wake);
 }
+
+static void choose(const char *path) { selectFile(path, false); }
 
 void gba_window_stop_audio(void) {
     SDL_DestroyAudioStream(stream);
@@ -234,6 +242,7 @@ void gba_window_switched(const uint8_t *path, size_t length) { (void)path, (void
 void gba_window_close(void) {
 #ifdef __APPLE__
     if (window) devices_end(nativeWindow());
+    menu_game("");
 #endif
     for (int i = 0; i < 2; ++i) {
         SDL_CloseGamepad(pads[i]);
@@ -336,7 +345,7 @@ static void SDLCALL dialogDone(void *ctx, const char *const *files, int filter) 
     (void)filter;
     SDL_AddAtomicInt(&asking, -1);
     if (!files) SDL_Log("No file dialog: %s", SDL_GetError());
-    else if (files[0]) choose(files[0]);
+    else if (files[0]) selectFile(files[0], true);
 }
 
 static void openDialog(void) {
@@ -374,7 +383,7 @@ static void changeLines(int line) {
     saveSettings();
 }
 
-static void browse(bool settings);
+static void browse(bool settings, const char *focusGame);
 
 // Commands that a menu bar would hold. True when the game should not see the key.
 static bool shortcut(const SDL_KeyboardEvent *key) {
@@ -383,8 +392,9 @@ static bool shortcut(const SDL_KeyboardEvent *key) {
     return true; // The menu bar has them.
 #endif
     switch (SDL_GetKeyFromScancode(key->scancode, SDL_KMOD_NONE, false)) {
-        case SDLK_COMMA: browse(true); return true;
-        case SDLK_G: browse(false); return true;
+        case SDLK_COMMA: browse(true, NULL); return true;
+        case SDLK_HOME: answers |= 4; return true;
+        case SDLK_G: browse(false, NULL); return true;
         case SDLK_O: openDialog(); return true;
         case SDLK_F: SDL_SetWindowFullscreen(window, !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN)); return true;
         case SDLK_T: changeShape(); return true;
@@ -477,7 +487,7 @@ static void handle(const SDL_Event *event) {
         case SDL_EVENT_QUIT:
         case SDL_EVENT_WINDOW_CLOSE_REQUESTED: closing = true; break;
         case SDL_EVENT_WINDOW_FOCUS_LOST: clearInput(); break;
-        case SDL_EVENT_DROP_FILE: choose(event->drop.data); break;
+        case SDL_EVENT_DROP_FILE: selectFile(event->drop.data, true); break;
         case SDL_EVENT_KEY_UP: pressed[event->key.scancode] = 0; break;
         case SDL_EVENT_KEY_DOWN: {
             if (event->key.repeat) break;
@@ -561,7 +571,7 @@ static void readInput(void) {
 static int waitingSamples(void) { return stream ? SDL_GetAudioStreamQueued(stream) / (int)sizeof(int16_t) : 0; }
 
 // Bit 0 asks the player to quit. Bit 1 reports that the window lost focus.
-// Bit 2 reports that another cartridge was chosen. Bit 4 asks once for each
+// Bit 2 switches games or exits to Home. Bit 4 asks once for each
 // game to go on from its automatic state. Bits 8 to 11 are clicks on the bar:
 // pause, save state, load state and mute. Bits 12 to 16 are about other
 // devices: pair, stop pairing, yes, no and forget them all. Bit 17 undoes a
@@ -591,8 +601,9 @@ uint64_t gba_window_poll(void) {
 #ifdef __APPLE__
     int command = menu_take();
     switch (command) {
-        case menuLibrary: browse(false); break;
-        case menuSettings: browse(true); break;
+        case menuHome: answers |= 4; break;
+        case menuLibrary: browse(false, NULL); break;
+        case menuSettings: browse(true, NULL); break;
         case menuOpen: openDialog(); break;
         case menuShape: changeShape(); break;
         case menuConsoleLine: changeLines(1); break;
@@ -642,13 +653,14 @@ uint64_t gba_input_controller(uint8_t *out, size_t capacity) {
     return length;
 }
 
-// Copy the chosen cartridge's path and forget it. Zero means the built-in game.
+// Copy the chosen cartridge's path and forget it. Zero returns to the library.
 uint64_t gba_window_chosen(uint8_t *out, size_t capacity) {
-    char *path = SDL_SetAtomicPointer(&chosen, NULL);
-    size_t length = path ? SDL_strlen(path) : 0;
+    Selection *item = confirmed;
+    confirmed = NULL;
+    size_t length = item ? SDL_strlen(item->path) : 0;
     if (length > capacity) length = 0;
-    if (length) SDL_memcpy(out, path, length);
-    SDL_free(path);
+    if (length) SDL_memcpy(out, item->path, length);
+    SDL_free(item);
     return length;
 }
 
@@ -832,7 +844,8 @@ uint64_t gba_window_open(uint64_t width, uint64_t height, uint64_t clocks, uint6
           stderr);
     return 0;
 }
-uint64_t gba_window_library(void) { gba_window_open(0, 0, 0, 0, 0); return 2; }
+uint64_t gba_window_importing(void) { return 0; }
+uint64_t gba_window_library(const uint8_t *name, size_t length) { (void)name; (void)length; gba_window_open(0, 0, 0, 0, 0); return 2; }
 uint64_t gba_window_poll(void) { return 1; }
 uint64_t gba_window_pointer(void) { return 0; }
 uint64_t gba_window_touch(void) { return 0; }

@@ -63,7 +63,6 @@ same way. For other distributions, see [building on Linux](docs/GUIDE.md#linux).
 
 ## First game
 
-On a computer, select **Built-in paddle game** and press **J** to serve.
-Use **A** and **D** to move. To play your own cartridge, choose **Import
-cartridge** on a computer or **Games** on iPhone. See the [player guide](docs/GUIDE.md)
-for controls and saves.
+Choose **Import cartridge** on a computer or **Import** on iPhone. The library
+shows the new game under its console. Select the game to play. See the
+[player guide](docs/GUIDE.md) for controls and saves.

@@ -1,6 +1,7 @@
 // The list of cartridges. They live in the app's Documents folder, which the
 // Files app shows, together with their saves.
 #import "host.h"
+#import <AVFAudio/AVFAudio.h>
 #include "../native/controller.h"
 #include "../native/valley.h"
 #import <QuartzCore/QuartzCore.h>
@@ -12,6 +13,7 @@
 @implementation Library {
     NSArray<NSArray<NSString *> *> *sections;
     NSArray<NSString *> *titles;
+    AVAudioPlayer *music;
     UIImageView *banner;
     NSTimer *breeze;
     CGContextRef canvas;
@@ -108,6 +110,13 @@ static BOOL sameStart(NSString *path, NSData *data) {
 
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
+    NSString *path = [Library.folder stringByAppendingPathComponent:@"home.wav"];
+    if ([NSFileManager.defaultManager fileExistsAtPath:path]) {
+        music = [[AVAudioPlayer alloc] initWithContentsOfURL:[NSURL fileURLWithPath:path] error:nil];
+        music.numberOfLoops = -1;
+        music.volume = 0.25;
+        [music play];
+    }
     UIImage *still = [UIImage imageNamed:@"valley.bmp"];
     banner.image = still;
     if (UIAccessibilityIsReduceMotionEnabled() || CGImageGetWidth(still.CGImage) != valleyWidth ||
@@ -128,6 +137,8 @@ static BOOL sameStart(NSString *path, NSData *data) {
 
 - (void)viewDidDisappear:(BOOL)animated {
     [super viewDidDisappear:animated];
+    [music stop];
+    music = nil;
     [breeze invalidate];
     breeze = nil;
     if (canvas) CGContextRelease(canvas);
@@ -148,6 +159,10 @@ static BOOL sameStart(NSString *path, NSData *data) {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    [self reloadGames];
+}
+
+- (void)reloadGames {
     NSArray *all = [NSFileManager.defaultManager contentsOfDirectoryAtPath:Library.folder error:nil];
     NSMutableArray *groups = [NSMutableArray array], *labels = [NSMutableArray array];
     NSMutableDictionary<NSString *, NSDate *> *dates = [NSMutableDictionary dictionary];
@@ -174,9 +189,18 @@ static BOOL sameStart(NSString *path, NSData *data) {
         }] atIndex:0];
         [labels insertObject:@"Recently Played" atIndex:0];
     }
-    sections = [groups arrayByAddingObject:@[@""]];
-    titles = [labels arrayByAddingObject:@"Built-in"];
+    sections = groups;
+    titles = labels;
     [self.tableView reloadData];
+    if (!self.imported) return;
+    for (NSUInteger section = dates.count ? 1 : 0; section < groups.count; ++section) {
+        NSUInteger row = [groups[section] indexOfObject:self.imported];
+        if (row == NSNotFound) continue;
+        NSIndexPath *at = [NSIndexPath indexPathForRow:row inSection:section];
+        [self.tableView selectRowAtIndexPath:at animated:NO scrollPosition:UITableViewScrollPositionMiddle];
+        break;
+    }
+    self.imported = nil;
 }
 
 - (void)close { [self dismissViewControllerAnimated:YES completion:nil]; }
@@ -192,15 +216,16 @@ static BOOL sameStart(NSString *path, NSData *data) {
 - (void)documentPicker:(UIDocumentPickerViewController *)picker didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     NSString *problem = nil;
     NSString *path = [Library import:urls.firstObject problem:&problem];
-    [self finish:path problem:problem];
+    [self showImport:path problem:problem];
 }
 
 - (void)launch:(NSString *)path resume:(BOOL)resume {
+    [music stop];
     self.choose(path, resume);
     [self.presentingViewController dismissViewControllerAnimated:YES completion:nil];
 }
 
-- (void)finish:(NSString *)path problem:(NSString *)problem {
+- (void)showImport:(NSString *)path problem:(NSString *)problem {
     if (!path) {
         UIAlertController *error = [UIAlertController alertControllerWithTitle:@"This file cannot be used."
             message:problem preferredStyle:UIAlertControllerStyleAlert];
@@ -208,8 +233,13 @@ static BOOL sameStart(NSString *path, NSData *data) {
         [self presentViewController:error animated:YES completion:nil];
         return;
     }
+    self.imported = path.lastPathComponent;
+    [self reloadGames];
+}
+
+- (void)selectGame:(NSString *)path {
     NSString *state = [path stringByAppendingString:@".blood.state0"];
-    if (!path.length || ![NSFileManager.defaultManager attributesOfItemAtPath:state error:nil].fileSize) {
+    if (![NSFileManager.defaultManager attributesOfItemAtPath:state error:nil].fileSize) {
         [self launch:path resume:YES];
         return;
     }
@@ -236,8 +266,8 @@ static BOOL sameStart(NSString *path, NSData *data) {
     UITableViewCell *cell = [table dequeueReusableCellWithIdentifier:@"game" forIndexPath:at];
     UIListContentConfiguration *content = cell.defaultContentConfiguration;
     NSString *name = sections[at.section][at.row];
-    content.text = name.length ? name.stringByDeletingPathExtension : @"Built-in paddle game";
-    if (name.length) content.secondaryText = name.pathExtension.uppercaseString;
+    content.text = name.stringByDeletingPathExtension;
+    content.secondaryText = name.pathExtension.uppercaseString;
     cell.contentConfiguration = content;
     return cell;
 }
@@ -245,6 +275,6 @@ static BOOL sameStart(NSString *path, NSData *data) {
 - (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)at {
     [table deselectRowAtIndexPath:at animated:YES];
     NSString *name = sections[at.section][at.row];
-    [self finish:name.length ? [Library.folder stringByAppendingPathComponent:name] : @"" problem:nil];
+    [self selectGame:[Library.folder stringByAppendingPathComponent:name]];
 }
 @end

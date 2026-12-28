@@ -100,15 +100,14 @@ static void add(NSMenu *list, NSString *command, NSString *key, NSInteger tag) {
     }
     if (list == states) return [self nameSlot];
     [list removeAllItems];
+    if (cartridge.length) add(list, @"Exit to Home", @"", menuHome);
     add(list, @"Library…", @"g", menuLibrary);
     NSArray *files = [[NSFileManager.defaultManager contentsOfDirectoryAtPath:games error:nil]
         sortedArrayUsingSelector:@selector(localizedStandardCompare:)];
     for (NSString *name in files) {
-        if ([name hasPrefix:@"."] || [name containsString:@".blood."]) continue; // Not saves.
+        if ([name.lowercaseString isEqual:@"home.wav"] || [name hasPrefix:@"."] || [name containsString:@".blood."]) continue; // Not saves.
         [self add:name.stringByDeletingPathExtension path:[games stringByAppendingPathComponent:name] to:list];
     }
-    [list addItem:NSMenuItem.separatorItem];
-    [self add:@"Built-in Paddle Game" path:@"" to:list];
     [list addItem:NSMenuItem.separatorItem];
     [list addItemWithTitle:@"Show Games in Finder" action:@selector(showFolder:) keyEquivalent:@""].target = self;
 }
@@ -148,7 +147,7 @@ void menu_open(bool (*shape)(void), const char *folder, void (*play)(const char 
     menu = [PlayerMenu new];
     games = @(folder ?: "");
     playGame = play;
-    add(addMenu(@"File", 1), @"Open…", @"o", menuOpen);
+    add(addMenu(@"File", 1), @"Import Cartridge…", @"o", menuOpen);
     add(NSApp.mainMenu.itemArray.firstObject.submenu, @"Settings…", @",", menuSettings);
     addMenu(@"Games", 2).delegate = menu;
     control = addMenu(@"Control", 3);
