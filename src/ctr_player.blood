@@ -158,7 +158,7 @@ priv const CTR_TIME: u64 = 16713680
 priv const TOO_LATE: u64 = 5000000
 
 /// Play until the window closes or another cartridge was chosen.
-priv fn play_ctr(path: str, config: str, history: u64) -> u8 needs { Chip, std.tasks.Tasks, Window, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+priv fn play_ctr(path: str, config: str, history: u64, mut sync: Sync) -> u8 needs { Chip, std.tasks.Tasks, Window, Nearby, std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     let why = ""
     let .Some(c) = start_ctr(path, mut why) else {
         Window.tell(std.bytes.of_str(why).view_of())
@@ -173,6 +173,7 @@ priv fn play_ctr(path: str, config: str, history: u64) -> u8 needs { Chip, std.t
     let rewinding = false
     let turn: u64 = 0
     Window.game(std.bytes.of_str(path).view_of())
+    enter_game(mut sync, path, ctr_identity(path))
     let gamepad = ""
     let map = load_controls(config, gamepad) catch { BadControls { .. } => return 2 }
     let previous: u64 = 0
@@ -203,6 +204,7 @@ priv fn play_ctr(path: str, config: str, history: u64) -> u8 needs { Chip, std.t
             notice = "Could not write the save file"
             notice_left = 300
         }
+        if (status & 8) != 0 && !keep_marks(mut sync) { std.sys.Stdio.eprintln("Could not note when this game was played.") }
         if (status & 8) != 0 && (status & 5) == 0 && !auto_save_ctr(mut c, slots) {
             std.sys.Stdio.eprintln("Could not write the automatic save state.")
         }
@@ -235,6 +237,11 @@ priv fn play_ctr(path: str, config: str, history: u64) -> u8 needs { Chip, std.t
             let _ = keep_saves(mut c, true)
             break
         }
+        if sync_ctr(mut sync, mut c, slots, status, !typed && (keys != 0 || Window.stick() != 0 || Window.touch() != 0), paused) { return OPEN_NEXT }
+        if !sync.notice.is_empty() {
+            notice = std.mem.take(mut sync.notice)
+            notice_left = 240
+        }
         if (edge & PAUSE) != 0 { paused = !paused }
         if (edge & FAST_LOCK) != 0 { locked = !locked }
         if (edge & MUTE) != 0 { muted = !muted }
@@ -259,10 +266,6 @@ priv fn play_ctr(path: str, config: str, history: u64) -> u8 needs { Chip, std.t
             notice = slots.notice.clone()
             notice_left = 240
             fresh_sound = true
-        }
-        if (status & (1 << 12)) != 0 {
-            notice = "3DS games cannot go to other devices yet"
-            notice_left = 240
         }
         if (edge & RESET) != 0 {
             let _ = keep_saves(mut c, true)
@@ -354,7 +357,27 @@ priv fn play_ctr(path: str, config: str, history: u64) -> u8 needs { Chip, std.t
     }
     let _ = keep_saves(mut c, true)
     if c.stopped.is_empty() && !auto_save_ctr(mut c, slots) { std.sys.Stdio.eprintln("Could not write the automatic save state.") }
+    if !keep_marks(mut sync) { std.sys.Stdio.eprintln("Could not note when this game was played.") }
+    if !sync.folder.is_empty() && sync.running {
+        share_ctr(mut sync, mut c)
+        wait_for_sync(mut sync)
+    }
     code
+}
+
+/// What sync_step does for the other consoles. A state takes longer here, so
+/// moments leave only while the game rests.
+priv fn sync_ctr(mut y: Sync, mut c: Ctr, slots: Slots, status: u64, playing: bool, paused: bool) -> bool needs { std.tasks.Tasks, Nearby, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if y.folder.is_empty() { return false }
+    sync_listen(mut y, status, playing)
+    if y.away || paused { share_ctr(mut y, mut c) }
+    if !sync_answer(mut y, status) { return false }
+    if !y.path.is_empty() && (!keep_saves(mut c, true) || !auto_save_ctr(mut c, slots) || !keep_marks(mut y)) {
+        y.offer = ""
+        y.notice = "Not continued, this game could not be saved"
+        return false
+    }
+    take_offer(mut y)
 }
 
 test "3DS saves are kept in one file and damaged ones are refused" {

@@ -284,7 +284,7 @@ priv fn play_all(first: Option<str>, games: str, config: str, history: u64) -> u
             if choice != 1 { return if choice == 0 { 0 } else { 1 } }
             OPEN_ANOTHER
         } else if is_ctr(cart.view_of()) {
-            play_ctr(path, config, history)
+            play_ctr(path, config, history, mut sync)
         } else if is_nes(cart) {
             player<Nes>(cart, path, config, history, mut sync)?
         } else if is_gb(cart) {

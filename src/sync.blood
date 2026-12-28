@@ -63,6 +63,7 @@ priv struct Link {
     /// The marks of the last moment sent, and whether it has not arrived yet.
     priv told: str
     priv waiting: bool
+    priv feed: Feed
     priv over: bool
 }
 
@@ -96,12 +97,15 @@ priv struct Sync {
     priv look: bool
     priv offer: str
     priv next: str
+    priv fetch: Option<Fetch>
+    /// Large games that the player did not want since the start.
+    priv unwanted: Vec<str>
 }
 
 priv fn new_sync(folder: str, name: str) -> Sync {
     Sync { folder: folder.clone(), me: 0, name: plain_name(name), peers: [], links: [], running: false, code: "", typed: "",
         typed_at: 0, notice: "", path: "", rom: [], marks: [], changed: false, last: .None, now: 0, opened: 0, touched: 0,
-        tried: 0, turn: 0, away: false, look: true, offer: "", next: "" }
+        tried: 0, turn: 0, away: false, look: true, offer: "", next: "", fetch: .None, unwanted: [] }
 }
 
 priv fn hex_word(value: u64) -> str { "${hex(value >> 32)[2..10]}${hex(value & 0xffffffff)[2..10]}" }
@@ -233,7 +237,7 @@ priv fn code_tag(code: str) -> str { hex_text(code_hash("tag", code))[0..8].clon
 
 priv fn new_link(y: Sync, connection: u64, move channel: Channel, peer: u64, pairing: bool) -> Link {
     Link { connection: connection, channel: move channel, peer: peer, pairing: pairing, proven: false, name: "", key: [],
-        begun: y.now, heard: y.now, spoke: y.now, told: "", waiting: false, over: false }
+        begun: y.now, heard: y.now, spoke: y.now, told: "", waiting: false, feed: no_feed(), over: false }
 }
 
 priv fn name_message(y: Sync) -> Vec<u8> {
@@ -311,8 +315,12 @@ priv fn obey(mut y: Sync, mut link: Link, message: Vec<u8>) needs { std.sys.Fs, 
         link.over = true
     } else if link.pairing || kind == PING {
         return
-    } else if kind == MOMENT {
+    } else if kind == MOMENT || kind == BIG_MOMENT {
         receive_moment(mut y, mut link, message)
+    } else if kind == BIG_NEED {
+        start_feed(y, mut link, rest)
+    } else if kind == BIG_PART {
+        take_part(mut y, link, rest)
     } else if kind == GOT {
         link.waiting = false
     } else if kind == NEED {
@@ -337,13 +345,18 @@ priv fn send_cart(y: Sync, mut link: Link, rom: Vec<u8>) needs { std.sys.Fs } {
     if last.rom != rom || y.rom != rom || y.path.is_empty() { return }
     let cart = read_whole(y.path) catch { std.sys.IoError { .. } => return }
     let whole = Moment { rom: rom.clone(), name: last.name.clone(), from: last.from.clone(), marks: last.marks.clone(),
-        battery: last.battery.clone(), state: last.state.clone(), cart: cart }
+        battery: last.battery.clone(), state: last.state.clone(), cart: cart, size: 0 }
     tell(y.now, mut link, moment_message(whole))
 }
 
 priv fn moment_message(m: Moment) -> Vec<u8> {
     let out = std.bytes.Bytes.with_capacity(m.state.len() + m.battery.len() + m.cart.len() + 1000)
-    out.push_byte(MOMENT)
+    if m.size == 0 {
+        out.push_byte(MOMENT)
+    } else {
+        out.push_byte(BIG_MOMENT)
+        out.push_u64_le(m.size)
+    }
     pack_moment(mut out, m)
     out.into_vec()
 }
@@ -367,9 +380,9 @@ priv fn find_game(y: Sync, rom: Vec<u8>, name: str) -> str needs { std.sys.Fs } 
 
 priv fn same_cart(path: str, rom: Vec<u8>) -> bool needs { std.sys.Fs } {
     if !(std.sys.Fs.exists(path) ?? false) { return false }
+    if is_ctr(read_part(path, 0, 512).view_of()) { return ctr_identity(path) == rom }
     let sum = packed_sum(path)
     if !sum.is_empty() { return sum == rom }
-    // Nintendo 3DS cartridges are far larger and do not go to other devices.
     let stat = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return false }
     if stat.len > 0x2000000 { return false }
     let data = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return false }
@@ -399,14 +412,14 @@ priv fn write_marks(path: str, marks: Vec<Mark>) -> bool needs { std.sys.Fs } {
 }
 
 priv fn receive_moment(mut y: Sync, mut link: Link, message: Vec<u8>) needs { std.sys.Fs } {
-    let .Some(m) = unpack_moment(message, 1) else {
+    let .Some(m) = read_moment(message) else {
         link.over = true
         return
     }
     let path = find_game(y, m.rom, m.name)
     let known = read_marks(y, path)
     if !covers(known, m.marks) {
-        if path.is_empty() && m.cart.is_empty() {
+        if path.is_empty() && m.cart.is_empty() && m.size == 0 {
             let out: Vec<u8> = [NEED]
             for i in 0..m.rom.len() { out.push(m.rom[i]) }
             tell(y.now, mut link, out)
@@ -417,13 +430,21 @@ priv fn receive_moment(mut y: Sync, mut link: Link, message: Vec<u8>) needs { st
             std.sys.Fs.write_atomic(aside(y, m.rom), message.view_of())?
         } catch { std.sys.IoError { .. } => return }
         y.look = true
+        // The connection is back, and the copy goes on.
+        if y.fetch is .Some(f) {
+            if f.rom == m.rom && path.is_empty() {
+                let have = if f.size == m.size { f.have } else { 0 }
+                y.fetch = .Some(Fetch { rom: f.rom.clone(), name: f.name.clone(), size: m.size, have: have, told: f.told })
+                tell(y.now, mut link, need_message(m.rom, have, m.size))
+            }
+        }
     }
     tell(y.now, mut link, [GOT])
 }
 
 priv fn read_aside(path: str) -> Option<Moment> needs { std.sys.Fs } {
     let data = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return .None }
-    if data.is_empty() { .None } else { unpack_moment(data, 1) }
+    read_moment(data)
 }
 
 priv fn discard(path: str) needs { std.sys.Fs } {
@@ -453,15 +474,23 @@ priv fn find_offer(mut y: Sync, seconds: u64) -> str needs { std.sys.Fs } {
         }
         let own = find_game(y, m.rom, m.name)
         let known = read_marks(y, own)
-        if covers(known, m.marks) || (own.is_empty() && m.cart.is_empty()) {
+        if covers(known, m.marks) || (own.is_empty() && m.cart.is_empty() && m.size == 0) {
             discard(path)
             continue
+        }
+        if own.is_empty() && m.size != 0 {
+            // Not again while it is on its way, or after a no.
+            let busy = if y.fetch is .Some(f) { f.rom == m.rom } else { false }
+            if busy || has_text(y.unwanted, files[i].name) { continue }
         }
         if newest(m.marks) < time { continue }
         time = newest(m.marks)
         best = path
-        let parts = m.name.split(".")
-        let title = if parts.len() < 2 { m.name.clone() } else { m.name[0..m.name.len() - parts[parts.len() - 1].len() - 1].clone() }
+        let title = game_title(m.name)
+        if own.is_empty() && m.size != 0 {
+            question = "Copy $title from ${m.from}?\nPlayed there ${ago(time, seconds)}. The game takes ${megabytes(m.size)}. Keep Ectoplasm open on both devices until it is here."
+            continue
+        }
         question = "Continue $title from ${m.from}?\nPlayed there ${ago(time, seconds)}."
         if !known.is_empty() {
             question.push(" Played here ${ago(newest(known), seconds)}.")
@@ -478,6 +507,7 @@ priv fn refuse(mut y: Sync) needs { std.sys.Fs } {
     let path = std.mem.replace(mut y.offer, "")
     if read_aside(path) is .Some(m) {
         let own = find_game(y, m.rom, m.name)
+        if own.is_empty() && m.size != 0 { y.unwanted.push(hex_text(m.rom)) }
         if !own.is_empty() {
             let marks = merged(read_marks(y, own), m.marks)
             if own == y.path {
@@ -498,8 +528,22 @@ priv fn take_offer(mut y: Sync) -> bool needs { std.sys.Fs } {
     let from = std.mem.replace(mut y.offer, "")
     let .Some(m) = read_aside(from) else { return false }
     let own = find_game(y, m.rom, m.name)
+    if own.is_empty() && m.size != 0 {
+        // The moment stays aside until the game is here.
+        fetch_game(mut y, m)
+        return false
+    }
     let known = read_marks(y, own)
     let marks = merged(known, m.marks)
+    let state = m.state.clone()
+    if m.size != 0 {
+        let .Some(whole) = unsqueeze_state(state) else {
+            y.notice = "The moment from ${m.from} is damaged"
+            discard(from)
+            return false
+        }
+        state = whole
+    }
     try {
         if own.is_empty() {
             let n: u64 = 1
@@ -515,7 +559,7 @@ priv fn take_offer(mut y: Sync) -> bool needs { std.sys.Fs } {
         }
         // Without a battery save the state brings that memory itself.
         if !m.battery.is_empty() { std.sys.Fs.write_atomic("$own.blood.sav", m.battery.view_of())? }
-        std.sys.Fs.write_atomic("$own.blood.state0", m.state.view_of())?
+        std.sys.Fs.write_atomic("$own.blood.state0", state.view_of())?
         std.sys.Fs.write_atomic("$own.blood.marks", std.bytes.of_str(marks_text(marks)).view_of())?
         if !m.cart.is_empty() && !std.sys.Fs.exists(own)? { std.sys.Fs.write_atomic(own, m.cart.view_of())? }
     } catch {
@@ -663,6 +707,7 @@ priv fn network(mut y: Sync, now: u64) needs { Nearby, std.sys.Fs, std.sys.Rando
         let link = links.pop() catch { std.NotFound => break }
         collect(now, mut link)
         serve(mut y, mut link)
+        if link.proven { feed_link(now, mut link) }
         if link.proven && now > link.spoke + 5 * SECOND { tell(now, mut link, [PING]) }
         deliver(now, mut link)
         if now > link.heard + 15 * SECOND || (!link.proven && now > link.begun + 10 * SECOND) { link.over = true }
@@ -673,19 +718,28 @@ priv fn network(mut y: Sync, now: u64) needs { Nearby, std.sys.Fs, std.sys.Rando
 
 /// Tell the devices that lack it about this game as it is now.
 priv fn share<C: Console>(mut y: Sync, mut m: C, slots: Slots) needs { std.sys.Fs } {
-    if y.path.is_empty() || y.marks.is_empty() || m.clock() == 0 { return }
-    let text = marks_text(y.marks)
-    let wanted = false
-    for i in 0..y.links.len() {
-        if y.links[i].proven && !y.links[i].pairing && y.links[i].told != text { wanted = true }
-    }
-    if !wanted { return }
+    if m.clock() == 0 || !wants_moment(y) { return }
     let battery: Vec<u8> = []
     if std.sys.Fs.exists("${y.path}.blood.sav") ?? false { battery = m.battery().to_owned() }
     let moment = Moment { rom: y.rom.clone(), name: file_name(y.path), from: y.name.clone(), marks: y.marks.clone(),
-        battery: battery, state: save_state(mut m, slots.rom), cart: [] }
+        battery: battery, state: save_state(mut m, slots.rom), cart: [], size: 0 }
     let message = moment_message(moment)
     y.last = .Some(move moment)
+    tell_moment(mut y, message)
+}
+
+/// Whether a connected device does not know how far the game is.
+priv fn wants_moment(y: Sync) -> bool {
+    if y.path.is_empty() || y.marks.is_empty() { return false }
+    let text = marks_text(y.marks)
+    for i in 0..y.links.len() {
+        if y.links[i].proven && !y.links[i].pairing && y.links[i].told != text { return true }
+    }
+    false
+}
+
+priv fn tell_moment(mut y: Sync, message: Vec<u8>) {
+    let text = marks_text(y.marks)
     let now = y.now
     for i in 0..y.links.len() {
         if !y.links[i].proven || y.links[i].pairing || y.links[i].told == text { continue }
@@ -739,6 +793,30 @@ priv fn seconds_now() -> u64 needs { std.sys.Clock } { std.num.max(std.sys.Clock
 /// writing this game's files again.
 priv fn sync_step<C: Console>(mut y: Sync, mut m: C, mut slots: Slots, status: u64, playing: bool) -> bool needs { Nearby, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     if y.folder.is_empty() { return false }
+    sync_listen(mut y, status, playing)
+    if y.away || y.now > y.touched + 5 * SECOND { share(mut y, mut m, slots) }
+    if sync_answer(mut y, status) {
+        let path = y.path.clone()
+        if !path.is_empty() {
+            keep_battery(mut m, "$path.blood.sav") catch { std.sys.IoError { .. } => y.notice = "Could not write the battery save" }
+            if !y.notice.is_empty() || !auto_save(mut m, slots) || !keep_marks(mut y) {
+                // Without a copy of this game's progress, do not replace it.
+                y.offer = ""
+                notify(mut slots, "Not continued, this game could not be saved")
+                return false
+            }
+        }
+        if take_offer(mut y) { return true }
+    }
+    if !y.notice.is_empty() {
+        notify(mut slots, y.notice)
+        y.notice = ""
+    }
+    false
+}
+
+/// Note what the player does and hear what other devices say.
+priv fn sync_listen(mut y: Sync, status: u64, playing: bool) needs { Nearby, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     let now = std.sys.Clock.now()
     if playing && !y.path.is_empty() {
         y.touched = now
@@ -768,32 +846,19 @@ priv fn sync_step<C: Console>(mut y: Sync, mut m: C, mut slots: Slots, status: u
     network(mut y, now)
     if y.code != code { Nearby.pairing(std.bytes.of_str(shown_code(y.code)).view_of()) }
 
-    if away || now > y.touched + 5 * SECOND { share(mut y, mut m, slots) }
+}
+
+/// Ask what the player wants of a moment from elsewhere. True for a yes.
+priv fn sync_answer(mut y: Sync, status: u64) -> bool needs { Nearby, std.sys.Fs, std.sys.Clock } {
     // The host may stop this thread once a moment on its way has arrived.
     Nearby.busy(if any_waiting(y) { 1 } else { 0 })
 
     if !y.offer.is_empty() {
         if (status & NO) != 0 { refuse(mut y) }
-        if (status & YES) != 0 {
-            let path = y.path.clone()
-            if !path.is_empty() {
-                keep_battery(mut m, "$path.blood.sav") catch { std.sys.IoError { .. } => y.notice = "Could not write the battery save" }
-                if !y.notice.is_empty() || !auto_save(mut m, slots) || !keep_marks(mut y) {
-                    // Without a copy of this game's progress, do not replace it.
-                    y.offer = ""
-                    notify(mut slots, "Not continued, this game could not be saved")
-                    return false
-                }
-            }
-            if take_offer(mut y) { return true }
-        }
-    } else if y.look && !away && (now < y.opened + 60 * SECOND || now > y.touched + 5 * SECOND) {
+        return (status & YES) != 0 && !y.offer.is_empty()
+    } else if y.look && !y.away && (y.now < y.opened + 60 * SECOND || y.now > y.touched + 5 * SECOND) {
         let question = find_offer(mut y, seconds_now())
         if !question.is_empty() { Nearby.ask(std.bytes.of_str(question).view_of()) }
-    }
-    if !y.notice.is_empty() {
-        notify(mut slots, y.notice)
-        y.notice = ""
     }
     false
 }
@@ -838,6 +903,10 @@ priv fn enter_code(mut y: Sync, text: str, now: u64) needs { std.sys.Fs, std.sys
 priv fn leave_sync<C: Console>(mut y: Sync, mut m: C, slots: Slots) needs { Nearby, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     if y.folder.is_empty() || !y.running { return }
     share(mut y, mut m, slots)
+    wait_for_sync(mut y)
+}
+
+priv fn wait_for_sync(mut y: Sync) needs { Nearby, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     let end = std.sys.Clock.now() + 3 * SECOND / 2
     while any_waiting(y) && std.sys.Clock.now() < end {
         network(mut y, std.sys.Clock.now())

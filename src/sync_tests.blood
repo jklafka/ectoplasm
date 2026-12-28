@@ -186,3 +186,77 @@ test "when both devices were played, either answer settles it for both" {
         assert mark_of(a.marks, 2) == 90
     }
 }
+
+test "states get smaller and come back whole" {
+    provide { std.tasks.PoolTasks } {
+        let data: Vec<u8> = []
+        let noise: u32 = 7
+        for i in 0..SQUEEZE_SIZE * 2 + 5000 {
+            noise = tumble(noise)
+            data.push(if i < SQUEEZE_SIZE { (i / 100 & 255).to_u8() } else { (noise >> 9 & 255).to_u8() })
+        }
+        let small = squeeze_state(data)
+        assert small.len() < SQUEEZE_SIZE * 3 / 2 && unsqueeze_state(small) == .Some(data)
+        assert unsqueeze_state(small.slice(0, small.len() - 1)) == .None && unsqueeze_state([]) == .None
+        assert unsqueeze_state(squeeze_state([])) == .Some([])
+    }
+}
+
+test "a 3DS game is copied in parts after a yes and goes on after a break" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, std.tasks.PoolTasks, Chip } {
+        let a = test_device("/a", 1)
+        let b = test_device("/b", 2)
+        pair_devices(mut a, mut b)
+        let cart = Vec.filled(PART_SIZE * 3 + 100, 7u8)
+        for i in 0..4 { cart[256 + i] = "NCSD".byte(i) }
+        std.sys.Fs.write("/a/big.3ds", cart)?
+        enter_game(mut a, "/a/big.3ds", ctr_identity("/a/big.3ds"))
+        raise_mark(mut a.marks, 1, 100)
+        let c = ctr_program([0xeafffffe])
+        assert ctr_frame(mut c)
+        let state = save_ctr_state(mut c, ctr_mark(c.program))
+        join_devices(mut a, mut b, false, a.peers[0].key)
+        talk(mut a, mut b)
+        share_ctr(mut a, mut c)
+        talk(mut a, mut b)
+        assert !a.links[0].waiting
+        assert find_offer(mut b, 160) == "Copy big from Device 1?\nPlayed there 1 minute ago. The game takes 3 MB. Keep Ectoplasm open on both devices until it is here."
+        assert !take_offer(mut b)
+        talk(mut a, mut b)
+        assert a.links[0].feed.path == "/a/big.3ds" && find_offer(mut b, 160) == ""
+        feed_link(SECOND, mut a.links[0])
+        talk(mut a, mut b)
+        assert b.notice == "Copying big from Device 1: 33%"
+
+        // The connection breaks and comes back.
+        join_devices(mut a, mut b, false, a.peers[0].key)
+        talk(mut a, mut b)
+        a.links[0].told = ""
+        share_ctr(mut a, mut c)
+        talk(mut a, mut b)
+        assert a.links[0].feed.at == PART_SIZE
+        for _ in 0..3 {
+            feed_link(SECOND, mut a.links[0])
+            talk(mut a, mut b)
+        }
+        assert b.fetch is .None && std.sys.Fs.read("/b/big.3ds")? == cart && b.notice == "big is here"
+        // Now it is like any other game.
+        assert find_offer(mut b, 160).starts_with("Continue big from Device 1?")
+        assert take_offer(mut b) && b.next == "/b/big.3ds" && std.sys.Fs.read("/b/big.3ds.blood.state0")? == state
+
+        // After a no there is no second question, and parts nobody asked for are dropped.
+        std.sys.Fs.remove("/b/big.3ds")?
+        a.links[0].told = ""
+        share_ctr(mut a, mut c)
+        talk(mut a, mut b)
+        assert find_offer(mut b, 160) != ""
+        refuse(mut b)
+        a.links[0].told = ""
+        share_ctr(mut a, mut c)
+        talk(mut a, mut b)
+        assert find_offer(mut b, 160) == ""
+        let link = std.mem.replace(mut b.links, [])
+        take_part(mut b, link[0], Vec.filled(100, 0u8))
+        assert !std.sys.Fs.exists("/b/big.3ds")?
+    }
+}
