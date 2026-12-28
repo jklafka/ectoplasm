@@ -157,7 +157,7 @@ priv fn get_bytes(mut c: Ctr, addr: u32, count: u32) -> Vec<u8> {
     out
 }
 
-priv fn serve_request(mut c: Ctr, at: u64) needs { std.tasks.Tasks, std.sys.Fs } {
+priv fn serve_request(mut c: Ctr, at: u64) needs { Chip, std.tasks.Tasks, std.sys.Fs } {
     let head = request_word(mut c, 0)
     let command = head >> 16
     let name = c.things[at].name.clone()
@@ -570,7 +570,7 @@ priv fn serve_file(mut c: Ctr, at: u64, command: u32) needs { std.sys.Fs } {
 
 // Pictures.
 
-priv fn serve_graphics(mut c: Ctr, command: u32) needs { std.tasks.Tasks } {
+priv fn serve_graphics(mut c: Ctr, command: u32) needs { Chip, std.tasks.Tasks } {
     match command {
         1 | 2 => {
             let to = request_word(mut c, 1)
@@ -643,7 +643,7 @@ priv fn finish_after(mut c: Ctr, wait: u64, what: u32) { c.system.later.push(Lat
 
 /// Do the graphics commands that a program put in the shared page.
 @overflow(wrap)
-priv fn run_queue(mut c: Ctr) needs { std.tasks.Tasks } {
+priv fn run_queue(mut c: Ctr) needs { Chip, std.tasks.Tasks } {
     let base = c.system.graphics_page * 1024 + 0x200
     while true {
         let head = c.cpu.memory.words[base]
@@ -844,7 +844,7 @@ priv fn sound_step(mut c: Ctr) {
 }
 
 /// What services have to do by now.
-priv fn run_later(mut c: Ctr) needs { std.tasks.Tasks } {
+priv fn run_later(mut c: Ctr) needs { Chip, std.tasks.Tasks } {
     let left: Vec<Later> = []
     let now: Vec<u32> = []
     for job in c.system.later {

@@ -158,12 +158,13 @@ priv const CTR_TIME: u64 = 16713680
 priv const TOO_LATE: u64 = 5000000
 
 /// Play until the window closes or another cartridge was chosen.
-priv fn play_ctr(path: str, config: str) -> u8 needs { std.tasks.Tasks, Window, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+priv fn play_ctr(path: str, config: str) -> u8 needs { Chip, std.tasks.Tasks, Window, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
     let why = ""
     let .Some(c) = start_ctr(path, mut why) else {
         Window.tell(std.bytes.of_str(why).view_of())
         return OPEN_ANOTHER
     }
+    c.gpu.chip = new_sheets(Chip.open())
     if Window.open(CTR_WIDTH, CTR_HEIGHT, CTR_FRAME, CTR_CLOCK, TWO_SCREENS) == 0 { return 1 }
     defer Window.close()
     defer Window.stop_audio()

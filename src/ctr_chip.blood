@@ -1,0 +1,207 @@
+namespace ectoplasm
+
+// Triangles of the PICA200 for the graphics chip of the device. This lays out
+// what waits as plain words. native/chip.m reads them, and does for each dot
+// what ctr_raster.blood does.
+
+priv extern service Chip {
+    fn open() -> u64 = "gba_chip_open"
+    fn texture(at: u64, dots: [u32]) = "gba_chip_texture"
+    fn draw(round: [u32], shapes: [u32], paints: [u32], extra: [u32], mut color: [u32], mut depth: [u32]) -> u64 = "gba_chip_draw"
+}
+
+/// Below this many dots the processor is done before the chip has started.
+priv const CHIP_DOTS: i64 = 4000
+
+/// Room for the words, kept from one time to the next.
+priv struct Sheets {
+    /// How many words the chip has for textures, or 0 to draw without it.
+    priv room: u64
+    priv taken: u64
+    priv shapes: Vec<u32>
+    priv paints: Vec<u32>
+    priv extra: Vec<u32>
+    priv color: Vec<u32>
+    priv depth: Vec<u32>
+}
+
+priv fn new_sheets(room: u64) -> Sheets { Sheets { room: room, taken: 0, shapes: [], paints: [], extra: [], color: [], depth: [] } }
+
+@inline
+priv fn as_word(value: bool) -> u32 { if value { 1 } else { 0 } }
+
+@inline
+priv fn push_slope(mut out: Vec<u32>, s: Slope) {
+    out.push(s.base.to_bits())
+    out.push(s.x.to_bits())
+    out.push(s.y.to_bits())
+}
+
+priv fn push_floats(mut out: Vec<u32>, values: [f32; 3]) { for value in values { out.push(value.to_bits()) } }
+
+/// Give the chip the textures that waiting triangles use. False if they are too many.
+priv fn send_textures(mut g: Pica) -> bool needs { Chip } {
+    for again in 0..2 {
+        let full = false
+        for p in g.paints {
+            for unit in p.units {
+                if !unit.on || g.kept[unit.kept].sent { continue }
+                let count = g.kept[unit.kept].dots.len()
+                if g.kept[unit.kept].place == NEVER {
+                    if g.chip.taken + count > g.chip.room {
+                        full = true
+                        break
+                    }
+                    g.kept[unit.kept].place = g.chip.taken
+                    g.chip.taken += count
+                }
+                Chip.texture(g.kept[unit.kept].place, g.kept[unit.kept].dots.view_of())
+                g.kept[unit.kept].sent = true
+            }
+        }
+        if !full { return true }
+        if again == 1 { break }
+        // Start over with only those that are in use now.
+        for i in 0..g.kept.len() {
+            g.kept[i].place = NEVER
+            g.kept[i].sent = false
+        }
+        g.chip.taken = 0
+    }
+    false
+}
+
+/// 88 words, of which the last are the units from 32 and the steps from 56.
+priv fn push_paint(mut out: Vec<u32>, p: Paint, kept: Vec<Texture>, fog: u64, lamp: u64, table: u64) {
+    let first: [u32; 32] = [p.color_kind, p.depth_kind, p.depth_test, as_word(p.depth_kept), as_word(p.by_w),
+        p.edges[0].to_u32(), p.edges[1].to_u32(), p.edges[2].to_u32(), p.edges[3].to_u32(), p.used & 1, p.count.to_u32(), p.first,
+        p.check, p.check_limit, as_word(p.stencil), p.stencil_rules, p.stencil_ops, as_word(p.stencil_kept), p.mask, as_word(p.plain), as_word(p.blends), p.blend, p.blend_fixed,
+        p.logic_kind, as_word(p.foggy), as_word(p.fog_turned), p.fog_color, fog.to_u32(), as_word(p.lit), lamp.to_u32(), table.to_u32(), 0]
+    for word in first { out.push(word) }
+    for u in p.units {
+        out.push(as_word(u.on))
+        out.push(if u.on { kept[u.kept].place.to_u32() } else { 0 })
+        out.push(u.wide.to_u32())
+        out.push(u.high.to_u32())
+        out.push(u.across)
+        out.push(u.down)
+        out.push(as_word(u.smooth))
+        out.push(u.border)
+    }
+    for s in p.stages {
+        out.push(s.from)
+        out.push(s.parts)
+        out.push(s.kind | (s.clear_kind << 8) | (s.scale << 16) | (s.clear_scale << 24))
+        out.push(s.fixed)
+        out.push(as_word(s.keeps_color) | (as_word(s.keeps_clear) << 1))
+    }
+    out.push(0)
+    out.push(0)
+}
+
+/// 16 words and 28 for each of the eight lights.
+priv fn push_lamp(mut out: Vec<u32>, l: Lamp) {
+    push_floats(mut out, l.around)
+    let rest: [u32; 13] = [l.count.to_u32(), l.tables, l.signed, l.inputs, l.scales, as_word(l.cuts), l.edge, l.bump, l.bump_unit.to_u32(), as_word(l.bump_deep), as_word(l.shines), 0, 0]
+    for word in rest { out.push(word) }
+    for b in l.bulbs {
+        for part in [b.shine, b.shine_two, b.plain, b.around, b.place, b.aim] { push_floats(mut out, part) }
+        let more: [u32; 10] = [as_word(b.far), as_word(b.both_sides), as_word(b.narrow[0]), as_word(b.narrow[1]), as_word(b.spot), as_word(b.fades), b.fade_from.to_bits(), b.fade_by.to_bits(), b.number.to_u32(), 0]
+        for word in more { out.push(word) }
+    }
+}
+
+/// 46 words.
+priv fn push_shape(mut out: Vec<u32>, s: Shape, turns: u64) {
+    for corner in s.corners { out.push(corner.cast_unsigned()) }
+    out.push(s.min_x.to_u32())
+    out.push(s.min_y.to_u32())
+    out.push(s.paint.to_u32())
+    out.push(turns.to_u32())
+    push_slope(mut out, s.far)
+    push_slope(mut out, s.deep)
+    for slope in s.slopes { push_slope(mut out, slope) }
+}
+
+/// The columns of a line inside all three edges. None if the first is higher.
+@inline(always)
+@overflow(wrap)
+priv fn columns(shape: Shape, row: i64) -> (i64, i64) {
+    let from: i64 = 0
+    let to = shape.last
+    for i in 0..3 {
+        let e = shape.start[i] + shape.step_y[i] * row
+        let step = shape.step_x[i]
+        if step > 0 {
+            if e < 0 { from = std.num.max(from, (-e + step - 1) / step) }
+        } else if e < 0 {
+            to = -1
+        } else if step < 0 { to = std.num.min(to, e / -step) }
+    }
+    (from, to)
+}
+
+/// Draw all triangles that wait on some lines of tiles. False if the chip did
+/// not, and then nothing has changed.
+priv fn draw_on_chip(mut c: Ctr, first: u32, tiles: u32) -> bool needs { Chip } {
+    let p = c.gpu.paints[0]
+    if !send_textures(mut c.gpu) { return false }
+    let s = std.mem.replace(mut c.gpu.chip, new_sheets(0))
+    let round: Vec<u32> = [p.width, p.height, first * 8, p.color_kind, p.color_size, if p.depth_at == 0 { 0 } else { p.depth_size }, tiles * 8]
+    s.shapes.clear()
+    s.paints.clear()
+    s.extra.clear()
+    for fog in c.gpu.fogs { s.extra.append_copy(fog) }
+    let lamps_at = s.extra.len()
+    for i in 1..c.gpu.lamps.len() { push_lamp(mut s.extra, c.gpu.lamps[i]) }
+    let tables_at = s.extra.len()
+    for i in 1..c.gpu.tables.len() { s.extra.append_copy(c.gpu.tables[i]) }
+    let turns_at = s.extra.len()
+    for i in 1..c.gpu.turns.len() { for slope in c.gpu.turns[i] { push_slope(mut s.extra, slope) } }
+    for paint in c.gpu.paints {
+        push_paint(mut s.paints, paint, c.gpu.kept, paint.fog * c.gpu.fog.len(), if paint.lit { lamps_at + (paint.lamp - 1) * 240 } else { 0 },
+            if paint.table != 0 { tables_at + (paint.table - 1) * c.gpu.light.len() } else { 0 })
+    }
+    let dots: u64 = 0
+    for shape in c.gpu.waiting {
+        push_shape(mut s.shapes, shape, if shape.turns != 0 { turns_at + (shape.turns - 1) * 21 } else { 0 })
+        for row in 0..shape.max_y - shape.min_y + 1 {
+            let (from, to) = columns(shape, row)
+            if from <= to { dots += (to - from + 1).cast_unsigned() }
+        }
+    }
+    let count = (p.width * tiles * 8).to_u64()
+    let color_words = tiles.to_u64() * tile_words(p, p.color_size)
+    let depth_words = if p.depth_at == 0 { 0 } else { tiles.to_u64() * tile_words(p, p.depth_size) }
+    let color_at = p.color_at + first.to_u64() * tile_words(p, p.color_size)
+    let depth_at = p.depth_at + first.to_u64() * tile_words(p, p.depth_size)
+    let words = c.cpu.memory.words.view_of()
+    get_words(words, color_at, color_words, mut s.color)
+    get_words(words, depth_at, depth_words, mut s.depth)
+    // The answer has a word for every dot, also where memory has less.
+    if s.color.len() < count {
+        s.color.reserve(count - s.color.len())
+        while s.color.len() < count { s.color.push(0) }
+    }
+    if depth_words != 0 && s.depth.len() < count {
+        s.depth.reserve(count - s.depth.len())
+        while s.depth.len() < count { s.depth.push(0) }
+    }
+    let done = Chip.draw(round.view_of(), s.shapes.view_of(), s.paints.view_of(), s.extra.view_of(), mut s.color.view_of_mut(), mut s.depth.view_of_mut()) == 1
+    if done {
+        put_dots(mut c.cpu.memory.words[color_at..color_at + color_words], s.color, p.color_size)
+        if depth_words != 0 { put_dots(mut c.cpu.memory.words[depth_at..depth_at + depth_words], s.depth, p.depth_size) }
+        c.gpu.dots += dots
+    }
+    c.gpu.chip = s
+    done
+}
+
+@overflow(wrap)
+priv fn put_dots(mut words: [u32], dots: Vec<u32>, size: u32) {
+    if size == 4 {
+        put_words(mut words, dots)
+        return
+    }
+    for i in 0..dots.len() { write_dot(mut words, 0, i.to_u32() * size, size, dots[i]) }
+}

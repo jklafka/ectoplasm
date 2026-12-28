@@ -48,7 +48,7 @@ test "3DS sums round towards zero as programs ask at the start" {
 }
 
 test "a 3DS thread waits for an event of a less urgent one" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, Chip, std.tasks.PoolTasks } {
         let c = ctr_program([
             // R4 is a new event. Start a thread with it, then wait for ever.
             0xe3a01000, 0xef000017, 0xe1a04001, 0xe28f1034, 0xe1a02004, 0xe3a03000, 0xe3a00031, 0xef000008,
@@ -66,7 +66,7 @@ test "a 3DS thread waits for an event of a less urgent one" {
 }
 
 test "a 3DS thread that waits too long is told so" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, Chip, std.tasks.PoolTasks } {
         // An event, then a wait of 1000 nanoseconds, then a sleep past the picture.
         let c = ctr_program([0xe3a01000, 0xef000017, 0xe1a00001, 0xe3a02ffa, 0xe3a03000, 0xef000024, 0xe1a08000, 0xe3e00000, 0xe3e01102, 0xef00000a])
         assert ctr_frame(mut c) && c.frames == 1 && c.threads[0].state == .Asleep
@@ -75,7 +75,7 @@ test "a 3DS thread that waits too long is told so" {
 }
 
 test "only the 3DS thread that reads a file waits for it" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, Chip, std.tasks.PoolTasks } {
         // Ask the file for its bytes, keep the answer and stay in a loop.
         let c = ctr_program([0xef000032, 0xe3a06602, 0xe5860000, 0xeafffffe])
         let data: Vec<u8> = []
@@ -96,7 +96,7 @@ test "only the 3DS thread that reads a file waits for it" {
 }
 
 test "a 3DS picture that is left out leaves the last one on the screen" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, Chip, std.tasks.PoolTasks } {
         let c = ctr_program([0xeafffffe])
         // Two screens' worth of memory take turns, and one place is drawn on.
         let shown: [u32; 2] = [0x1f300000, 0x1f400000]
@@ -136,7 +136,7 @@ test "a packed 3DS program unpacks from its end" {
 }
 
 /// The program that copies both of its inputs, set up by register writes.
-priv fn drawing_test() -> Ctr needs { std.tasks.Tasks } {
+priv fn drawing_test() -> Ctr needs { Chip, std.tasks.Tasks } {
     let c = ctr_program([0xeafffffe])
     // MOV o0,v0; MOV o1,v1; END
     let writes: [(u32, u32); 26] = [(0x2cb, 0), (0x2cc, 0x4c000000), (0x2cc, 0x4c201000), (0x2cc, 0x88000000), (0x2d5, 0), (0x2d6, 0x36f), (0x2ba, 0), (0x2b9, 1),
@@ -147,7 +147,7 @@ priv fn drawing_test() -> Ctr needs { std.tasks.Tasks } {
 }
 
 /// Give a value of four numbers of 24 bits, as a list of commands would.
-priv fn give24(mut c: Ctr, x: u32, y: u32, z: u32, w: u32) needs { std.tasks.Tasks } {
+priv fn give24(mut c: Ctr, x: u32, y: u32, z: u32, w: u32) needs { Chip, std.tasks.Tasks } {
     write_reg(mut c, 0x233, (w << 8) | (z >> 16), 15)
     write_reg(mut c, 0x234, ((z & 0xffff) << 16) | (y >> 8), 15)
     write_reg(mut c, 0x235, ((y & 255) << 24) | x, 15)
@@ -157,7 +157,7 @@ priv const ONE24: u32 = 0x3f0000
 priv const MINUS24: u32 = 0xbf0000
 
 test "two 3DS triangles that share a side fill a square once" {
-    provide { std.tasks.PoolTasks } {
+    provide { Chip, std.tasks.PoolTasks } {
         let c = drawing_test()
         let places: [(u32, u32); 6] = [(MINUS24, MINUS24), (ONE24, MINUS24), (MINUS24, ONE24), (ONE24, MINUS24), (ONE24, ONE24), (MINUS24, ONE24)]
         for i in 0..6 {
@@ -178,7 +178,7 @@ test "two 3DS triangles that share a side fill a square once" {
 }
 
 test "large 3DS triangles drawn in bands leave no line out" {
-    provide { std.tasks.PoolTasks } {
+    provide { Chip, std.tasks.PoolTasks } {
         let c = drawing_test()
         // 128 by 256 dots, and only lines 3 to 250 of them.
         for change in [(0x41u32, 0x450000u32), (0x43, 0x460000), (0x11e, 0x010ff080), (0x65, 3), (0x66, 3 << 16), (0x67, (250 << 16) | 127)] {
@@ -200,7 +200,7 @@ test "large 3DS triangles drawn in bands leave no line out" {
 }
 
 test "3DS triangles wait for a texture only where they draw" {
-    provide { std.tasks.PoolTasks } {
+    provide { Chip, std.tasks.PoolTasks } {
         let c = drawing_test()
         let places: [(u32, u32); 3] = [(MINUS24, MINUS24), (ONE24, MINUS24), (MINUS24, ONE24)]
         for place in places {
@@ -227,8 +227,59 @@ test "3DS triangles wait for a texture only where they draw" {
     }
 }
 
+/// Squares over each other, painted in ways picked by `seed`, and what is in memory after.
+@overflow(wrap)
+priv fn painted(seed: u64, room: u64) -> Vec<u32> needs { Chip, std.tasks.Tasks } {
+    let c = drawing_test()
+    c.gpu.chip = new_sheets(room)
+    let random = seed * 0x9e3779b97f4a7c15 + 1
+    // 128 by 250 dots, with depths and stencils after them.
+    for change in [(0x41u32, 0x450000u32), (0x43, 0x45f400), (0x11e, 0x010f9080), (0x11c, 0x03010000), (0x115, 3), (0x112, 15), (0x114, 3)] {
+        write_reg(mut c, change.0, change.1, 15)
+    }
+    write_reg(mut c, 0x117, ((seed % 5).to_u32() << 16) | [2u32, 1, 0, 0, 0][seed % 5], 15)
+    write_reg(mut c, 0x116, [3u32, 0, 2, 3][seed % 4], 15)
+    let base = picture_place(0x18000000)
+    for i in 0..0x20000u64 { c.cpu.memory.words[base + i] = ((i * 0x9e3779b1) & 0xffffffff).to_u32() }
+    let values: [u32; 4] = [0, 0x3d0000, 0x3e8000, ONE24]
+    for square in 0..6 {
+        for change in [(0x100u32, 0x100u32), (0x101, 0xffffffff), (0x102, 15), (0x103, 0xffffffff), (0x104, 0x4071), (0x105, 0xffffff71), (0x106, 0x777), (0x107, 0x1f71), (0xc0, 0xffffffff), (0xc1, 0x00777fff), (0xc2, 0x000f000f), (0xc3, 0xffffffff), (0xc4, 0x00030003), (0xc8, 0xfffffff), (0xca, 0x00090009)] {
+            random = random ^ (random << 13)
+            random = random ^ (random >> 7)
+            random = random ^ (random << 17)
+            let value = ((random >> 20) & 0xffffffff).to_u32() & change.1
+            // Blending knows five ways and fourteen factors.
+            if change.0 == 0x101 { value = (value & 0x77770000) | ((value % 5) << 8) | ((value >> 4) % 5) }
+            write_reg(mut c, change.0, value, 15)
+        }
+        let places: [(u32, u32); 6] = [(MINUS24, MINUS24), (0x3e8000, MINUS24), (MINUS24, 0x3e4000), (0x3e8000, MINUS24), (ONE24, ONE24), (MINUS24, 0x3e4000)]
+        for place in places {
+            give24(mut c, place.0, place.1, 0xbd0000 + (((random >> 9) & 3) << 14).to_u32(), ONE24)
+            give24(mut c, values[(random >> 11) & 3], values[(random >> 13) & 3], values[(random >> 15) & 3], values[(random >> 17) & 3])
+        }
+    }
+    flush(mut c)
+    let out: Vec<u32> = [c.gpu.dots.to_u32()]
+    for i in 0..0x20000u64 { out.push(c.cpu.memory.words[base + i]) }
+    // The chip was not passed over.
+    assert room == 0 || c.gpu.chip.color.len() != 0
+    out
+}
+
+test "the graphics chip and the processor draw the same 3DS dots" {
+    provide { Chip, std.tasks.PoolTasks } {
+        // Many devices have no such chip. Then the processor draws twice.
+        let room = Chip.open()
+        for seed in 0..60u64 {
+            let ours = painted(seed, 0)
+            let chip = painted(seed, room)
+            for i in 0..ours.len() { assert ours[i] == chip[i] }
+        }
+    }
+}
+
 test "a kept 3DS texture is unpacked again only when its memory changed" {
-    provide { std.tasks.PoolTasks } {
+    provide { Chip, std.tasks.PoolTasks } {
         let c = ctr_program([0xeafffffe])
         let base = picture_place(0x18000000)
         for i in 0..64u32 { write32(mut c.cpu.memory, 0x1f000000 + i * 4, i) }
@@ -284,7 +335,7 @@ test "3DS programs count places in their constants from an index" {
 }
 
 test "a 3DS triangle behind the eye is cut off" {
-    provide { std.tasks.PoolTasks } {
+    provide { Chip, std.tasks.PoolTasks } {
         let c = drawing_test()
         // One corner has a negative distance. What is left must stay in the picture.
         give24(mut c, MINUS24, MINUS24, 0xbe0000, ONE24)
@@ -316,7 +367,7 @@ test "a 3DS vertex program repeats a loop and adds constants" {
 }
 
 test "3DS lists skip padding and raise an interrupt only at their mark" {
-    provide { std.tasks.PoolTasks } {
+    provide { Chip, std.tasks.PoolTasks } {
         let c = ctr_program([0xeafffffe])
         let first: [u32; 8] = [0x11, 0x802f0081, 0x22, 0x33, 0x44, 0x000200c0, 0, 0]
         for i in 0..8 { write32(mut c.cpu.memory, 0x1f000000 + i.to_u32() * 4, first[i]) }
@@ -369,7 +420,7 @@ test "the player says that 3DS cartridges cannot be played yet" {
 }
 
 test "a 3DS state goes on exactly, and a bad one leaves the game alone" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, Chip, std.tasks.PoolTasks } {
         // Count in memory and sleep a little each time.
         let code: Vec<u32> = [0xe3a06602, 0xe5965000, 0xe2855001, 0xe5865000, 0xe3a00c27, 0xe3a01000, 0xef00000a, 0xeafffff8]
         let c = ctr_program(code)
@@ -424,7 +475,7 @@ test "3DS states of earlier versions still load" {
 }
 
 test "3DS slots undo a load and back up a newer save" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+    provide { std.sys.MemFs, Chip, std.tasks.PoolTasks } {
         let c = ctr_program([0xeafffffe])
         c.path = "/game.3ds"
         let s = ctr_slots(c)
@@ -482,7 +533,7 @@ test "3DS motion sensors give readings only after a program asks" {
 }
 
 test "a 3DS fill of two places ends with one interrupt" {
-    provide { std.tasks.PoolTasks } {
+    provide { Chip, std.tasks.PoolTasks } {
         let c = ctr_program([0xeafffffe])
         let base = c.system.graphics_page * 1024 + 0x200
         let fills: [[u32; 8]; 2] = [[0x01000102, 0x1f000000, 1, 0x1f000100, 0x1f100000, 2, 0x1f100200, 0x02010201], [0x01000102, 0, 0, 0, 0x1f200000, 3, 0x1f200100, 0x02010000]]

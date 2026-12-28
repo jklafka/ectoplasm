@@ -41,6 +41,7 @@ priv struct Pica {
     priv tables: Vec<Vec<u32>>
     priv turns: Vec<[Slope; 7]>
     priv bands: Vec<Band>
+    priv chip: Sheets
     /// Where this list has drawn so far, from and to.
     priv targets: Vec<(u64, u64)>
     priv skips: Skips
@@ -119,7 +120,7 @@ priv fn leaves_out(mut g: Pica, place: u64) -> bool {
 priv fn new_pica() -> Pica {
     Pica { regs: Vec.filled(0x400, 0u32), hollow: false, lists: 0, shader: new_shader(), fixed: Vec.filled(64, 0.0f32), fixed_part: [], fixed_count: 0,
         fog: Vec.filled(128, 0u32), light: Vec.filled(8192, 0u32), light_new: true, corners: [Corner { v: [0.0; 24] }; 3], held: 0, odd: false, triangles: 0, dots: 0, strange: 0,
-        paint: no_paint(), stale: true, kept: [blank_texture()], waiting: [], paints: [], queued: false, fogs: [], lamps: [NO_LAMP], tables: [[]], turns: [NO_TURNS], bands: [], targets: [], skips: new_skips() }
+        paint: no_paint(), stale: true, kept: [blank_texture()], waiting: [], paints: [], queued: false, fogs: [], lamps: [NO_LAMP], tables: [[]], turns: [NO_TURNS], bands: [], chip: new_sheets(0), targets: [], skips: new_skips() }
 }
 
 /// The place in memory of an address as the graphics processor counts, or 0.
@@ -282,7 +283,7 @@ priv fn copy_lines(mut c: Ctr, from: u32, to: u32, size: u32, lines_in: u32, lin
 /// Run a list of register writes. Returns about how long it takes, in clocks,
 /// or 0 if the list has no end mark, which is what raises the interrupt.
 @overflow(wrap)
-priv fn run_list(mut c: Ctr, from: u32, size: u32) -> u64 needs { std.tasks.Tasks } {
+priv fn run_list(mut c: Ctr, from: u32, size: u32) -> u64 needs { Chip, std.tasks.Tasks } {
     let before = c.gpu.dots
     let words = run_words(mut c, from, size)
     flush(mut c)
@@ -301,7 +302,7 @@ priv fn run_list(mut c: Ctr, from: u32, size: u32) -> u64 needs { std.tasks.Task
 
 /// Returns the number of words up to the end mark, or 0 without one.
 @overflow(wrap)
-priv fn run_words(mut c: Ctr, from: u32, size: u32) -> u64 needs { std.tasks.Tasks } {
+priv fn run_words(mut c: Ctr, from: u32, size: u32) -> u64 needs { Chip, std.tasks.Tasks } {
     c.gpu.lists += 1
     drop_textures(mut c)
     let at = shown_place(from)
@@ -342,7 +343,7 @@ priv fn run_words(mut c: Ctr, from: u32, size: u32) -> u64 needs { std.tasks.Tas
 
 @inline
 @overflow(wrap)
-priv fn write_reg(mut c: Ctr, reg: u32, value: u32, mask: u32) needs { std.tasks.Tasks } {
+priv fn write_reg(mut c: Ctr, reg: u32, value: u32, mask: u32) needs { Chip, std.tasks.Tasks } {
     let keep = (if (mask & 1) != 0 { 255u32 } else { 0 }) | (if (mask & 2) != 0 { 0xff00u32 } else { 0 })
         | (if (mask & 4) != 0 { 0xff0000u32 } else { 0 }) | (if (mask & 8) != 0 { 0xff000000u32 } else { 0 })
     let now = (c.gpu.regs[reg.to_u64()] & ~keep) | (value & keep)
@@ -382,7 +383,7 @@ priv fn write_reg(mut c: Ctr, reg: u32, value: u32, mask: u32) needs { std.tasks
 }
 
 /// One word of a value for all vertices, or of a vertex given right here.
-priv fn fixed_value(mut c: Ctr, value: u32) needs { std.tasks.Tasks } {
+priv fn fixed_value(mut c: Ctr, value: u32) needs { Chip, std.tasks.Tasks } {
     c.gpu.fixed_part.push(value)
     if c.gpu.fixed_part.len() < 3 { return }
     let v = unpack24(c.gpu.fixed_part[0], c.gpu.fixed_part[1], c.gpu.fixed_part[2])
@@ -470,7 +471,7 @@ priv struct Part {
 
 /// Draw what the registers describe, by number or by a list of numbers.
 @overflow(wrap)
-priv fn draw(mut c: Ctr, listed: bool) needs { std.tasks.Tasks } {
+priv fn draw(mut c: Ctr, listed: bool) needs { Chip, std.tasks.Tasks } {
     let base = (c.gpu.regs[0x200] & 0x1ffffffe) << 3
     let kinds = c.gpu.regs[0x201].to_u64() | ((c.gpu.regs[0x202] & 0xffff).to_u64() << 32)
     let parts: Vec<Part> = []
@@ -589,7 +590,7 @@ priv fn half_signed(value: u32) -> i32 {
 }
 
 /// Take the next corner and draw a triangle when there are enough.
-priv fn next_corner(mut c: Ctr, corner: Corner) needs { std.tasks.Tasks } {
+priv fn next_corner(mut c: Ctr, corner: Corner) needs { Chip, std.tasks.Tasks } {
     let kind = (c.gpu.regs[0x25e] >> 8) & 3
     let held = c.gpu.held
     if held < 2 {

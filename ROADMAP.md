@@ -391,6 +391,15 @@ the paddle game and the start of *Ocarina of Time 3D* showed exactly that many. 
 limit of 20 needed 29% fewer processor cycles, and one of 30 changed nothing. In the iPhone simulator the menu
 sets it. Not tried: how the limits look and how much cooler they keep a real iPhone.
 
+## 3DS drawing on the graphics chip
+
+On Apple devices the graphics chip draws the dots of 3DS triangles, with the same whole-number steps as
+`src/ctr_raster.blood`. The processor still draws where there is no such chip, in the iPhone simulator, and for small jobs. On an Apple M4,
+600 frames of the forest in *Ocarina* take 64% fewer processor cycles and *Majora's Mask* in Clock Town 56% fewer, at about the same speed.
+Six frames from each of 157 save states of both games were drawn both ways. *Ocarina* had at most 11 dots of a picture that differ, each by one step
+of 255, and *Majora's Mask* none. A test compares both for 60 random ways to paint, in all colour and depth formats.
+Not measured: a real iPhone, and the power that the graphics chip itself takes. Linux and Windows still use the processor.
+
 ## Performance bar
 
 Two optional lines show the load of the emulated console and of the device. Waiting time is close on the
@@ -506,11 +515,8 @@ project under the MIT license, so their code is not copied.
 
 ## Planned
 
-1. **Cooler 3DS games.** In the forest of *Ocarina*, the game keeps one core of an Apple M4
-   busy all the time. Two thirds of that work is drawing dots, which the graphics chip of the device can do
-   with far less power. Fewer threads are no help: with four instead of sixteen parts for six threads,
-   the work fell by 5% and the forest ran 9% slower. Drawing triangles together that share no reason to be
-   apart helped more: the forest needs 10% less work and runs 19% faster on six threads.
+1. **Cooler 3DS games on the iPhone.** The graphics chip now draws them, see below. Measure heat and battery on a phone
+   before doing more. What remains on the processor in the forest of *Ocarina* is mostly the programs for corners and the game itself.
 2. **Touch controls that can be moved** on the iPhone. An idea for later.
 
 ## Next milestones

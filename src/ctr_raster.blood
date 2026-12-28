@@ -35,7 +35,7 @@ priv fn inside(c: Ctr, corner: Corner, side: u64) -> f32 {
     }
 }
 
-priv fn triangle(mut c: Ctr, a: Corner, b: Corner, d: Corner) needs { std.tasks.Tasks } {
+priv fn triangle(mut c: Ctr, a: Corner, b: Corner, d: Corner) needs { Chip, std.tasks.Tasks } {
     c.gpu.triangles += 1
     let one = b
     let two = d
@@ -175,7 +175,7 @@ priv fn operands(kind: u32) -> u32 {
     }
 }
 
-priv fn paint_of(mut c: Ctr) -> Paint needs { std.tasks.Tasks } {
+priv fn paint_of(mut c: Ctr) -> Paint needs { Chip, std.tasks.Tasks } {
     let p = no_paint()
     let kind = (c.gpu.regs[0x117] >> 16) & 7
     let size = c.gpu.regs[0x11e]
@@ -274,7 +274,7 @@ priv fn paint_of(mut c: Ctr) -> Paint needs { std.tasks.Tasks } {
     p
 }
 
-priv fn unit_of(mut c: Ctr, unit: u64, format: u32) -> Unit needs { std.tasks.Tasks } {
+priv fn unit_of(mut c: Ctr, unit: u64, format: u32) -> Unit needs { Chip, std.tasks.Tasks } {
     let size = c.gpu.regs[unit + 1]
     let high = size & 0x7ff
     let wide = (size >> 16) & 0x7ff
@@ -310,6 +310,8 @@ priv struct Shape {
     priv paint: u64
     priv turns: u64
     priv min_x: i64
+    /// Where its corners are, in sixteenths of a dot, across and up.
+    priv corners: [i32; 6]
     priv last: i64
     priv min_y: i64
     priv max_y: i64
@@ -344,7 +346,7 @@ priv const BANDS: u32 = 16
 @overflow(wrap)
 priv fn tile_words(p: Paint, size: u32) -> u64 { (p.width * 2 * size).to_u64() }
 
-priv fn fill_triangle(mut c: Ctr, a: Corner, b: Corner, d: Corner) needs { std.tasks.Tasks } {
+priv fn fill_triangle(mut c: Ctr, a: Corner, b: Corner, d: Corner) needs { Chip, std.tasks.Tasks } {
     if c.gpu.stale {
         let p = paint_of(mut c)
         if !c.gpu.waiting.is_empty() && !same_target(p, c.gpu.paints[0]) {
@@ -381,7 +383,7 @@ priv fn same_target(a: Paint, b: Paint) -> bool {
 
 /// Draw the triangles that wait. All of them go to the same picture.
 @overflow(wrap)
-priv fn flush(mut c: Ctr) needs { std.tasks.Tasks } {
+priv fn flush(mut c: Ctr) needs { Chip, std.tasks.Tasks } {
     if c.gpu.waiting.is_empty() { return }
     if c.gpu.hollow {
         drop_shapes(mut c.gpu)
@@ -398,6 +400,10 @@ priv fn flush(mut c: Ctr) needs { std.tasks.Tasks } {
     }
     let first = (p.height - 1 - high.to_u32()) / 8
     let tiles = (p.height - 1 - low.to_u32()) / 8 - first + 1
+    if area >= CHIP_DOTS && c.gpu.chip.room != 0 && draw_on_chip(mut c, first, tiles) {
+        drop_shapes(mut c.gpu)
+        return
+    }
     let each = if area < FEW_DOTS { tiles } else { (tiles + BANDS - 1) / BANDS }
     let count = (tiles + each - 1) / each
     let bands = std.mem.replace(mut c.gpu.bands, [])
@@ -547,7 +553,7 @@ priv fn shape_of(p: Paint, a: Corner, b: Corner, d: Corner) -> Option<Shape> {
         let from: u64 = if i == 0 { 12 } else if i == 1 || p.shared_place { 14 } else { 22 }
         for j in 0..2 { slopes[4 + i * 2 + j] = slope(x, y, area, shift_x, shift_y, a.v[from + j] * over[0], b.v[from + j] * over[1], d.v[from + j] * over[2]) }
     }
-    .Some(Shape { paint: 0, turns: 0, min_x: min_x, last: max_x - min_x, min_y: min_y, max_y: max_y, start: start, step_x: step_x, step_y: step_y, far: far, deep: deep, slopes: slopes })
+    .Some(Shape { paint: 0, turns: 0, corners: [ix[0].to_i32(), iy[0].to_i32(), ix[1].to_i32(), iy[1].to_i32(), ix[2].to_i32(), iy[2].to_i32()], min_x: min_x, last: max_x - min_x, min_y: min_y, max_y: max_y, start: start, step_x: step_x, step_y: step_y, far: far, deep: deep, slopes: slopes })
 }
 
 /// Draw the lines `low` to `high` of a triangle in a band whose first line from
@@ -562,18 +568,7 @@ priv fn fill_shape(mut color_words: [u32], mut depth_words: [u32], first: u32, s
     let reads_depth = p.stencil || (p.depth_test != 1)
     let dots: u64 = 0
     for row in (low - shape.min_y)..(high - shape.min_y + 1) {
-        // The columns inside all three edges.
-        let from: i64 = 0
-        let to = shape.last
-        for i in 0..3 {
-            let e = shape.start[i] + shape.step_y[i] * row
-            let step = shape.step_x[i]
-            if step > 0 {
-                if e < 0 { from = std.num.max(from, (-e + step - 1) / step) }
-            } else if e < 0 {
-                to = -1
-            } else if step < 0 { to = std.num.min(to, e / -step) }
-        }
+        let (from, to) = columns(shape, row)
         if from > to { continue }
         dots += (to - from + 1).cast_unsigned()
         let ry = row.to_f32()
@@ -892,12 +887,15 @@ priv struct Texture {
     priv high: u32
     priv format: u32
     priv dots: Vec<u32>
+    /// Where the graphics chip has its copy, or NEVER, and whether that is this one.
+    priv place: u64
+    priv sent: bool
     /// A sum over its memory, and the list of commands that last compared it.
     priv sum: u64
     priv checked: u64
 }
 
-priv fn blank_texture() -> Texture { Texture { base: 0, wide: 1, high: 1, format: 0, dots: [0], sum: 0, checked: 0 } }
+priv fn blank_texture() -> Texture { Texture { base: 0, wide: 1, high: 1, format: 0, dots: [0], place: NEVER, sent: false, sum: 0, checked: 0 } }
 
 /// How many bits a dot of a texture takes.
 priv fn texture_bits(format: u32) -> u64 {
@@ -933,7 +931,7 @@ priv fn sum_words(m: Memory, base: u64, count: u64) -> u64 {
 /// The number of the unpacked texture at a place, unpacking it if it is new or
 /// its memory has changed. Memory only changes between two lists of commands,
 /// or where this list has drawn.
-priv fn texture(mut c: Ctr, base: u64, wide: u32, high: u32, format: u32) -> u64 needs { std.tasks.Tasks } {
+priv fn texture(mut c: Ctr, base: u64, wide: u32, high: u32, format: u32) -> u64 needs { Chip, std.tasks.Tasks } {
     let count = (wide * high).to_u64() * texture_bits(format) / 32
     if base + count + 1 > SPARE_FIRST * 1024 { return 0 }
     let found = NEVER
@@ -962,7 +960,7 @@ priv fn texture(mut c: Ctr, base: u64, wide: u32, high: u32, format: u32) -> u64
     if c.gpu.kept[found].base != 0 { flush(mut c) }
     let dots = std.mem.replace(mut c.gpu.kept[found].dots, [])
     unpack_texture(c.cpu.memory, base, wide, high, format, mut dots)
-    c.gpu.kept[found] = Texture { base: base, wide: wide, high: high, format: format, dots: dots, sum: sum, checked: c.gpu.lists }
+    c.gpu.kept[found] = Texture { base: base, wide: wide, high: high, format: format, dots: dots, place: c.gpu.kept[found].place, sent: false, sum: sum, checked: c.gpu.lists }
     found
 }
 
