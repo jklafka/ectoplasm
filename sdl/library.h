@@ -115,8 +115,26 @@ static void endMenu(void) {
 
 // Negative results leave the current list.
 enum { goBack = -1, pickedFile = -2, openSettings = -3 };
+enum { visible = 9, top = 188, height = 17, footerTop = 342, buttonWidth = 92 };
+static const struct { const char *label; SDL_Keycode key; } buttons[] = {
+    {"Up", SDLK_UP}, {"Down", SDLK_DOWN}, {"Enter: Go", SDLK_RETURN}, {"O: Import", SDLK_O}, {"Esc: Back", SDLK_ESCAPE}
+};
+
+// Rows and footer buttons share the renderer's 480 by 366 coordinates.
+static int menuHit(float x, float y, int first, int count) {
+    if (x < 12 || x >= 468) return -1;
+    if (y >= footerTop && y < footerTop + 19) {
+        int offset = (int)(x - 12);
+        return offset % buttonWidth < buttonWidth - 4 ? count + offset / buttonWidth : -1;
+    }
+    if (y < top || y >= top + visible * height) return -1;
+    int offset = (int)(y - top);
+    int row = first + offset / height;
+    return offset % height < height - 2 && row < count ? row : -1;
+}
+
 static int pickRow(const char *title, const char *const *rows, int count, int selected) {
-    enum { visible = 9, top = 188, height = 17 };
+    int hover = -1;
     int first = 0;
     while (!closing && !SDL_GetAtomicPointer(&chosen)) {
         first = SDL_clamp(first, selected - visible + 1, selected);
@@ -130,13 +148,18 @@ static int pickRow(const char *title, const char *const *rows, int count, int se
         SDL_RenderDebugTextFormat(renderer, 382, 170, "%d / %d", selected + 1, count);
         for (int i = first; i < count && i < first + visible; ++i) {
             int y = top + (i - first) * height;
-            ink(i == selected ? 0x62459a : 0x241e40);
+            ink(i == selected ? 0x62459a : i == hover ? 0x45346d : 0x241e40);
             SDL_RenderFillRect(renderer, &(SDL_FRect){12, y, 456, height - 2});
             ink(i == selected ? 0xffffff : 0xddd5f6);
             SDL_RenderDebugTextFormat(renderer, 20, y + 4, "%s %.51s", i == selected ? ">" : " ", rows[i]);
         }
-        ink(0xc3b5e0);
-        SDL_RenderDebugText(renderer, 18, 347, "Up / Down    Enter: Select    O: Import     Esc: Back");
+        for (int i = 0; i < (int)SDL_arraysize(buttons); ++i) {
+            int x = 12 + i * buttonWidth;
+            ink(hover == count + i ? 0x62459a : 0x342958);
+            SDL_RenderFillRect(renderer, &(SDL_FRect){x, footerTop, buttonWidth - 4, 19});
+            ink(0xddd5f6);
+            SDL_RenderDebugText(renderer, x + 44 - 4 * SDL_strlen(buttons[i].label), footerTop + 5, buttons[i].label);
+        }
         SDL_RenderPresent(renderer);
         SDL_Event e;
         if (!SDL_WaitEventTimeout(&e, animation ? valleyFrameMS : 200)) continue;
@@ -153,13 +176,18 @@ static int pickRow(const char *title, const char *const *rows, int count, int se
                 case SDL_GAMEPAD_BUTTON_EAST: key = SDLK_ESCAPE; break;
             }
         } else if (e.type == SDL_EVENT_MOUSE_WHEEL) key = e.wheel.y > 0 ? SDLK_UP : SDLK_DOWN;
-        else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
-            SDL_ConvertEventToRenderCoordinates(renderer, &e);
-            if (e.button.y >= 340 && e.button.x > 350) return goBack;
-            if (e.button.y >= 340 && e.button.x > 245) { openDialog(); continue; }
-            int row = first + (int)((e.button.y - top) / height);
-            if (e.button.y >= top && row < first + visible && row < count && e.button.x >= 12 && e.button.x < 468)
-                return row;
+        else if (e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+            bool click = e.type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+            if (click && e.button.button != SDL_BUTTON_LEFT) continue;
+            if (!SDL_ConvertEventToRenderCoordinates(renderer, &e)) continue;
+            hover = click ? menuHit(e.button.x, e.button.y, first, count)
+                          : menuHit(e.motion.x, e.motion.y, first, count);
+            if (click && hover >= 0) {
+                if (hover < count) return hover;
+                key = buttons[hover - count].key;
+            }
+        } else if (e.type == SDL_EVENT_WINDOW_MOUSE_LEAVE) {
+            hover = -1;
         } else handle(&e);
 #ifdef __APPLE__
         int command = menu_take();

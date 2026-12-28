@@ -84,7 +84,7 @@ Once a light gun is in use, only the bottom edge of the window brings it up.
 **M** toggles sound, **P** pauses or resumes, **N** advances a single paused frame, **R** resets
 and **Escape** closes the window. Switching away pauses execution and releases
 all buttons. Resize the window for integer scaling, or press Control-Command-F for full screen.
-**Command-O** opens another cartridge after saving the current game's state,
+**Command-O** imports another cartridge after saving the current game's state,
 and the **Games** menu goes back to one you have opened before.
 **View > Television Pixel Shape** shows NES and Super Nintendo games slightly
 wider, as a television did. It is on at first.
@@ -167,7 +167,7 @@ the command line plays from where it is and is not copied.
 
 Choose a system to see its games, or **Recently Played** for games with automatic
 states, newest first. Game Boy and Game Boy Color share a list. Use the arrows
-and Return, click a row, or use the D-pad and the bottom face button. Escape
+and Return, click a row or a button along the bottom, or use the D-pad and the bottom face button. Escape
 or the right face button goes back. **O** opens a file. During play, return to
 the library with **Games > Library** on Mac or **Ctrl-G** on Linux.
 
