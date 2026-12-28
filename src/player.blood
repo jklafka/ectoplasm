@@ -17,6 +17,7 @@ priv extern service Window {
     fn state(bits: u64) = "gba_window_state"
     fn game(path: [u8]) = "gba_window_game"
     fn title(text: [u8]) = "gba_window_title"
+    fn performance(text: [u8]) = "gba_window_performance"
     fn has_time() -> u64 = "gba_window_has_time"
     fn present(pixels: [u8]) = "gba_window_present"
     fn close() = "gba_window_close"
@@ -99,6 +100,7 @@ priv fn player<C: Console>(cart: Vec<u8>, rom_path: str, config: str, history: u
     let pace = Pace { locked: false, speed: 1 }
     let limit = load_limit(rom_path)
     let ration = FULL_RATION
+    let meter = new_meter()
     let turn: u64 = 0
     let another = false
     while true {
@@ -198,6 +200,13 @@ priv fn player<C: Console>(cart: Vec<u8>, rom_path: str, config: str, history: u
             out.clear()
             paint(m.picture(), mut out, true)
             Window.present(out.view_of())
+            meter.shown += 1
+        }
+        let work = Work { clock: m.clock(), idle: m.idle_clocks(), triangles: 0 }
+        let line = measure(mut meter, std.sys.Clock.now(), work, m.frame_clocks(), m.clock_rate())
+        if !line.is_empty() {
+            line.push("   Sprites ${m.sprites()}")
+            Window.performance(std.bytes.of_str(line).view_of())
         }
     }
     // Rewinding leaves the older battery save unwritten until play resumes.

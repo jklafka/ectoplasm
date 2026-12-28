@@ -1,6 +1,8 @@
 // The iOS app: one screen with the picture, touch controls and two menus.
 #import "host.h"
 #include "../native/bar.h"
+#include "../native/device.h"
+#import <QuartzCore/QuartzCore.h>
 
 @interface PausingButton : UIButton
 @property (copy) void (^opened)(BOOL open);
@@ -41,8 +43,9 @@ enum { sameSize, largeTop, oneScreen };
     int layout;
     BOOL lowerShown;
     UIButton *hold; // Pauses the game until it is pressed again.
+    NSString *consoleLine; // The newest numbers about the console.
     CGFloat shape; // Width of the picture over its height.
-    BOOL shoulders, four, two, speedShown, menuOpen, alertOpen, listOpen, started;
+    BOOL shoulders, four, two, menuOpen, alertOpen, listOpen, started;
     UIAlertController *pairing;
 }
 
@@ -72,9 +75,11 @@ enum { sameSize, largeTop, oneScreen };
     speed = [UILabel new];
     speed.textColor = UIColor.whiteColor;
     speed.backgroundColor = [UIColor colorWithWhite:0 alpha:0.5];
-    speed.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightMedium];
-    speed.textAlignment = NSTextAlignmentCenter;
-    speed.accessibilityIdentifier = @"Speed";
+    speed.font = [UIFont monospacedDigitSystemFontOfSize:11 weight:UIFontWeightMedium];
+    speed.numberOfLines = 2;
+    speed.adjustsFontSizeToFitWidth = YES;
+    speed.minimumScaleFactor = 0.5;
+    speed.accessibilityIdentifier = @"Performance";
     speed.hidden = YES;
     __weak PlayerScreen *weak = self;
     games = [UIButton systemButtonWithPrimaryAction:[UIAction actionWithTitle:@"Games" image:nil identifier:nil
@@ -115,15 +120,43 @@ enum { sameSize, largeTop, oneScreen };
     return [UIMenu menuWithTitle:title image:[UIImage systemImageNamed:symbol] identifier:nil options:0 children:@[list]];
 }
 
-- (UIMenuElement *)speedSwitch {
+// Two lines at the top of the picture, each with its own switch.
+- (UIMenu *)performanceMenu {
     __weak PlayerScreen *weak = self;
-    return [UIAction actionWithTitle:@"Pictures per Second" image:[UIImage systemImageNamed:@"gauge"] identifier:nil
-        handler:^(UIAction *_) { [weak switchSpeed]; }];
+    UIDeferredMenuElement *list = [UIDeferredMenuElement elementWithUncachedProvider:^(void (^show)(NSArray<UIMenuElement *> *)) {
+        NSMutableArray<UIMenuElement *> *items = [NSMutableArray array];
+        for (NSString *name in @[@"Console", @"iPhone"]) {
+            BOOL on = [NSUserDefaults.standardUserDefaults boolForKey:[name stringByAppendingString:@"Performance"]];
+            UIAction *item = [UIAction actionWithTitle:name image:nil identifier:nil handler:^(UIAction *_) {
+                [NSUserDefaults.standardUserDefaults setBool:!on forKey:[name stringByAppendingString:@"Performance"]];
+                [weak showPerformance:nil];
+            }];
+            item.state = on ? UIMenuElementStateOn : UIMenuElementStateOff;
+            [items addObject:item];
+        }
+        show(items);
+    }];
+    return [UIMenu menuWithTitle:@"Performance" image:[UIImage systemImageNamed:@"gauge"] identifier:nil options:0 children:@[list]];
 }
 
-- (void)switchSpeed {
-    speedShown = !speedShown;
-    host_speed(speedShown);
+- (void)showPerformance:(NSString *)console {
+    NSUserDefaults *settings = NSUserDefaults.standardUserDefaults;
+    BOOL phone = [settings boolForKey:@"iPhonePerformance"];
+    if (console) consoleLine = console;
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    if ([settings boolForKey:@"ConsolePerformance"] && consoleLine.length) [lines addObject:consoleLine];
+    UIDevice *device = UIDevice.currentDevice;
+    if (device.batteryMonitoringEnabled != phone) device.batteryMonitoringEnabled = phone;
+    if (phone) {
+        char text[160];
+        float level = device.batteryLevel; // Negative in the simulator.
+        device_text(text, sizeof text, CACurrentMediaTime(), level < 0 ? -1 : (int)lroundf(level * 100),
+            device.batteryState != UIDeviceBatteryStateUnplugged, (int)NSProcessInfo.processInfo.thermalState);
+        [lines addObject:@(text)];
+    }
+    speed.text = [lines componentsJoinedByString:@"\n"];
+    speed.hidden = !lines.count;
+    [self.view setNeedsLayout];
 }
 
 // A list of ways, with a mark at the one in use. Looked up when it opens.
@@ -154,11 +187,6 @@ enum { sameSize, largeTop, oneScreen };
     [self.view setNeedsLayout];
 }
 
-- (void)showSpeed:(NSString *)text {
-    speed.text = text;
-    speed.hidden = !speedShown || !text.length;
-}
-
 // These press the keys that the default controls give each command.
 - (UIMenu *)commands {
     UIAction *(^press)(NSString *, NSString *, unsigned) = ^(NSString *title, NSString *symbol, unsigned key) {
@@ -183,8 +211,8 @@ enum { sameSize, largeTop, oneScreen };
         from:@[@"Automatic", @"60 (Every Picture)", @"30", @"20"]
         now:^{ return bar_limit(); } then:^(int way) { host_status((uint64_t)(way + 1) << 24); }];
     UIAction *lock = press(@"Lock Fast Forward", @"forward", 'f');
-    UIMenu *speeds = group(two ? @[lock, limit, [self speedSwitch]]
-        : @[lock, press(@"Fast Forward Speed", @"speedometer", 'v'), limit, [self speedSwitch]]);
+    UIMenu *speeds = group(two ? @[lock, limit, [self performanceMenu]]
+        : @[lock, press(@"Fast Forward Speed", @"speedometer", 'v'), limit, [self performanceMenu]]);
     UIMenu *sound = group(@[press(@"Sound On or Off", @"speaker.wave.2", 'm')]);
     UIMenu *others = group(@[tell(@"Pair with Other Device", @"link", statusPair), tell(@"Forget Paired Devices", @"xmark.circle", statusForget)]);
     // Nintendo 3DS games cannot go to other devices yet.
@@ -241,7 +269,7 @@ enum { sameSize, largeTop, oneScreen };
     picture.layer.contentsRect = two ? CGRectMake(0, 0, 1, 0.5) : CGRectMake(0, 0, 1, 1);
     [CATransaction commit];
     pad.frame = all;
-    speed.frame = CGRectMake(CGRectGetMinX(both) + 4, CGRectGetMinY(both) + 4, 66, 18);
+    speed.frame = CGRectMake(CGRectGetMinX(both), CGRectGetMinY(both), both.size.width, [speed.text containsString:@"\n"] ? 30 : 16);
     pad.circle = two;
     pad.lower = under;
     if (wide) {

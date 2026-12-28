@@ -28,7 +28,6 @@ static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
 static uint64_t held[banks], taps[banks];
 static double stickX, stickY;
 static uint64_t touching, touched;     // Bit 32 tells a touch from none.
-static BOOL speedShown;
 static BOOL paused, hidden, opened, skipResume;
 static uint64_t answers;      // Status bits to hand over once.
 static NSString *entered;     // A pairing code.
@@ -137,13 +136,6 @@ void host_touch(int x, int y) {
     pthread_mutex_unlock(&lock);
 }
 
-void host_speed(BOOL shown) {
-    pthread_mutex_lock(&lock);
-    speedShown = shown;
-    pthread_mutex_unlock(&lock);
-    if (!shown) [screen showSpeed:@""];
-}
-
 static void *measure(void *path) {
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     NSData *name = [CFBridgingRelease(path) dataUsingEncoding:NSUTF8StringEncoding];
@@ -219,24 +211,6 @@ static void waitForFrame(void) {
     if (deadline > now) [NSThread sleepForTimeInterval:deadline - now];
 }
 
-// Report every second how many pictures the player made in it.
-static void countPicture(BOOL playable) {
-    static double since;
-    static int count;
-    double now = CACurrentMediaTime();
-    if (!playable || now - since > 3) { // Paused, or just switched on.
-        since = now;
-        count = 0;
-        return;
-    }
-    ++count;
-    if (now - since < 1) return;
-    NSString *speed = [NSString stringWithFormat:@"%.0f of %.0f", count / (now - since), 1 / frameTime];
-    since = now;
-    count = 0;
-    onScreen(^{ [screen showSpeed:speed]; });
-}
-
 // The bits are explained in src/player.blood and sdl/player.c.
 uint64_t gba_window_poll(void) {
     static BOOL saved; // The state was written since the app went out of sight.
@@ -274,14 +248,12 @@ uint64_t gba_window_poll(void) {
         currentStick = playable ? gamepad_stick() : 0;
         if (playable && !currentStick)
             currentStick = (uint16_t)(int16_t)(stickX * 32767) | (uint64_t)(uint16_t)(int16_t)(stickY * 32767) << 16;
-        BOOL showSpeed = speedShown;
         if (opened && !skipResume && ![playing isEqual:broken]) status |= carryOn;
         if (opened) { broken = nil; skipResume = NO; }
         opened = NO;
         // The built-in game has no path to hand over, so end and start again.
         if (next && !hidden) status |= save | (next.length ? another : quit);
         pthread_mutex_unlock(&lock);
-        if (showSpeed) countPicture(playable);
         return status;
     }
 }
@@ -385,6 +357,14 @@ void gba_window_tell(const uint8_t *bytes, size_t length) {
             message = [message substringFromIndex:NSMaxRange(end)];
         }
         report(title, message);
+    }
+}
+
+// Comes about once a second while a game runs.
+void gba_window_performance(const uint8_t *bytes, size_t length) {
+    @autoreleasepool {
+        NSString *line = text(bytes, length);
+        onScreen(^{ [screen showPerformance:line]; });
     }
 }
 

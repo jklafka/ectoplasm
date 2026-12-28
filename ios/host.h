@@ -15,7 +15,6 @@ void host_hold(const uint64_t *bits); // The 256 inputs the touch controls hold 
 void host_tap(unsigned code);        // Press an input for one frame.
 void host_stick(double x, double y); // The circle pad, from -1 to 1. Right and up are positive.
 void host_touch(int x, int y);       // A dot of the lower screen, or -1 for no touch.
-void host_speed(BOOL shown);         // Show how many pictures a second the game makes.
 void host_measure(NSString *path);   // Print how fast a Nintendo 3DS cartridge runs, then end the app.
 void host_pause(BOOL paused);
 void host_hide(void (^saved)(void)); // Save everything, then stop until host_show.
@@ -32,7 +31,7 @@ enum { plain, television, twoScreens };
 - (void)openWidth:(size_t)width height:(size_t)height shape:(int)shape;
 - (void)showPicture:(CGImageRef)picture;
 - (void)showNotice:(NSString *)notice;
-- (void)showSpeed:(NSString *)speed;
+- (void)showPerformance:(NSString *)console; // Numbers about the emulated console, once a second.
 - (void)showPaused:(BOOL)paused; // By the player, with the pause button or a gamepad.
 - (void)tell:(NSString *)title message:(NSString *)message;
 - (void)pairing:(NSString *)code; // Show this device's code. Empty takes it away.

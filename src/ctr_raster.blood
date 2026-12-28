@@ -948,8 +948,8 @@ priv fn texture(mut c: Ctr, base: u64, wide: u32, high: u32, format: u32) -> u64
         for target in c.gpu.targets { if target.0 < base + count && base < target.1 { drawn = true } }
         if !drawn { return found }
     }
-    // Triangles that wait may still draw here, or need what was here before.
-    flush(mut c)
+    // Triangles that wait may still draw here.
+    if waits_for(c.gpu, base, base + count) { flush(mut c) }
     let sum = sum_words(c.cpu.memory, base, count)
     if found == NEVER {
         c.gpu.kept.push(blank_texture())
@@ -958,10 +958,22 @@ priv fn texture(mut c: Ctr, base: u64, wide: u32, high: u32, format: u32) -> u64
         c.gpu.kept[found].checked = c.gpu.lists
         return found
     }
+    // Or they need what was here before.
+    if c.gpu.kept[found].base != 0 { flush(mut c) }
     let dots = std.mem.replace(mut c.gpu.kept[found].dots, [])
     unpack_texture(c.cpu.memory, base, wide, high, format, mut dots)
     c.gpu.kept[found] = Texture { base: base, wide: wide, high: high, format: format, dots: dots, sum: sum, checked: c.gpu.lists }
     found
+}
+
+/// Whether triangles that wait will change this part of memory.
+priv fn waits_for(g: Pica, from: u64, to: u64) -> bool {
+    if g.waiting.is_empty() { return false }
+    let p = g.paints[0]
+    let tiles = ((p.height + 7) / 8).to_u64()
+    let color_end = p.color_at + tiles * tile_words(p, p.color_size)
+    let depth_end = p.depth_at + tiles * tile_words(p, p.depth_size)
+    (p.color_at < to && from < color_end) || (p.depth_at != 0 && p.depth_at < to && from < depth_end)
 }
 
 priv fn unpack_texture(m: Memory, base: u64, wide: u32, high: u32, format: u32, mut dots: Vec<u32>) {

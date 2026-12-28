@@ -5,7 +5,7 @@ Package {
     toolchain: "0.0.25"
     ffi: .Some { value: Ffi {
         symbols: ["gba_window_*", "gba_player_*", "gba_input_*", "gba_reference_*"]
-        common: Link { c_sources: ["native/bar.c"] }
+        common: Link { c_sources: ["native/bar.c", "native/device.c"] }
         // SDL3 comes from mac/sdl.sh.
         macos: Link {
             c_sources: ["native/reference.c", "native/nearby.c", "sdl/player.c", "mac/menu.m", "mac/update.m", "mac/devices.m"]

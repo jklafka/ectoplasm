@@ -199,6 +199,34 @@ test "large 3DS triangles drawn in bands leave no line out" {
     }
 }
 
+test "3DS triangles wait for a texture only where they draw" {
+    provide { std.tasks.PoolTasks } {
+        let c = drawing_test()
+        let places: [(u32, u32); 3] = [(MINUS24, MINUS24), (ONE24, MINUS24), (MINUS24, ONE24)]
+        for place in places {
+            give24(mut c, place.0, place.1, 0xbe0000, ONE24)
+            give24(mut c, 0x3d0000, 0, 0, 0)
+        }
+        assert c.gpu.waiting.len() == 1
+        // Somewhere else in memory they can go on waiting.
+        let other = texture(mut c, picture_place(0x18000000) + 0x100000, 8, 8, 0)
+        assert other == 1 && c.gpu.waiting.len() == 1
+        // Its first dots were just drawn.
+        let same = texture(mut c, picture_place(0x18000000), 8, 8, 0)
+        assert c.gpu.waiting.is_empty() && c.gpu.kept[same].dots[0] == 0x40000000
+        // A texture that changes is unpacked anew, but not before those that wait have read it.
+        c.gpu.lists += 1
+        c.gpu.stale = true
+        for place in places {
+            give24(mut c, place.0, place.1, 0xbe0000, ONE24)
+            give24(mut c, 0x3d0000, 0, 0, 0)
+        }
+        write32(mut c.cpu.memory, 0x1f000000 + 0x400000, 5)
+        assert c.gpu.waiting.len() == 1 && texture(mut c, picture_place(0x18000000) + 0x100000, 8, 8, 0) == other
+        assert c.gpu.waiting.is_empty() && c.gpu.kept[other].dots[56] == 5
+    }
+}
+
 test "a kept 3DS texture is unpacked again only when its memory changed" {
     provide { std.tasks.PoolTasks } {
         let c = ctr_program([0xeafffffe])

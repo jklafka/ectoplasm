@@ -178,6 +178,7 @@ priv fn play_ctr(path: str, config: str) -> u8 needs { std.tasks.Tasks, Window, 
     let paused = false
     let locked = false
     let limit = load_limit(path)
+    let meter = new_meter()
     let muted = false
     let available = true
     // Sound of several fast frames, waiting to be squeezed into one.
@@ -325,7 +326,15 @@ priv fn play_ctr(path: str, config: str) -> u8 needs { std.tasks.Tasks, Window, 
             add_work(mut effort, std.sys.Clock.now() - start, CTR_TIME)
         }
         // Showing it may wait for the display, which is no work.
-        if fresh { Window.present(out.view_of()) }
+        if fresh {
+            Window.present(out.view_of())
+            meter.shown += 1
+        }
+        let line = measure(mut meter, std.sys.Clock.now(), Work { clock: c.ticks, idle: c.idle, triangles: c.gpu.triangles }, CTR_FRAME, CTR_CLOCK)
+        if !line.is_empty() {
+            line.push("   RAM ${c.used / 256} of 64 MB")
+            Window.performance(std.bytes.of_str(line).view_of())
+        }
     }
     let _ = keep_saves(mut c, true)
     if c.stopped.is_empty() && !auto_save_ctr(mut c, slots) { std.sys.Stdio.eprintln("Could not write the automatic save state.") }

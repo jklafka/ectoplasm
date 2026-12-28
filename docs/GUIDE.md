@@ -121,6 +121,7 @@ file on the window opens it.
 | Control-O | Open another cartridge |
 | Control-F | Full screen |
 | Control-T | Television pixel shape |
+| Control-1 / Control-2 | [Performance bar](#performance-bar) for the console / the computer |
 | Control-P | [Pair with another device](#paired-devices) |
 | Control-Q or Control-W | Quit |
 
@@ -392,9 +393,7 @@ When the phone cannot keep up, the game leaves out drawing some pictures, so tha
 sound go on at full speed. If that is not enough, the sound gets slower without a change
 in pitch. A [frame limit](#frame-limit) changes this.
 
-**Menu >
-Pictures per Second** shows how fast the game runs in the corner of the picture, out of 60.
-It works for every console.
+A [performance bar](#performance-bar) can show how fast the game runs.
 
 ### Speed of 3DS games
 
@@ -458,6 +457,29 @@ The player remembers it for each game, in a small file such as `game.gba.blood.f
 
 Older consoles draw so quickly that a limit saves little. Their games often blink things on every second
 picture to make them look see-through, and a limit can make those vanish.
+
+## Performance bar
+
+Two lines at the top of the picture can show how hard everything works. Each has its own switch:
+**View > Console Performance** and **Mac Performance** on a Mac, **Menu > Performance** on an iPhone, and
+Ctrl-1 and Ctrl-2 on Linux and Windows. They change once a second.
+
+| Console | Meaning |
+|---|---|
+| Speed | Pictures of the console's time that passed in a second, and how many make full speed |
+| Shown | Pictures that really came to the screen |
+| CPU | How much of the time the console's processor was busy. This is an estimate |
+| Sprites | On older consoles, moving objects that touch the screen |
+| Triangles, RAM | On the 3DS, triangles in each picture, and memory the game has taken |
+
+| Device | Meaning |
+|---|---|
+| CPU | Processor cores that Ectoplasm keeps busy |
+| RAM | Memory it uses |
+| Heat | Normal, warm, hot or critical, as the system reports it. macOS and iPhone only |
+| Battery | What is left, and after two steps down, how much an hour would use |
+
+An iPhone gives apps no temperature in degrees and no load of its graphics chip.
 
 ## Fast forward and rewind
 

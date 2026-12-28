@@ -10,6 +10,7 @@ static bool (*shapeOn)(void); // Null when the console has no other shape.
 static NSString *games, *cartridge = @"";
 static NSMenu *control, *states, *saveTo, *loadFrom;
 static NSSlider *volume;
+static int lines; // Of the performance bar.
 static void (*playGame)(const char *path);
 
 @interface PlayerMenu : NSObject <NSMenuItemValidation, NSMenuDelegate>
@@ -44,6 +45,8 @@ static void add(NSMenu *list, NSString *command, NSString *key, NSInteger tag) {
         return shapeOn != NULL;
     }
     if (item.tag == menuPause) item.title = bar_paused() ? @"Resume" : @"Pause";
+    if (item.tag == menuConsoleLine) item.state = lines & 1;
+    if (item.tag == menuDeviceLine) item.state = lines >> 1 & 1;
     if (item.tag == menuMute) item.state = bar_muted();
     if (item.tag == menuUndo) return cartridge.length > 0;
     if (item.tag >= menuLimit) item.state = item.tag - menuLimit == bar_limit();
@@ -169,12 +172,19 @@ void menu_open(bool (*shape)(void), const char *folder, void (*play)(const char 
     [view addItemWithTitle:limits.title action:nil keyEquivalent:@""].submenu = limits;
     NSArray *names = @[@"Automatic", @"60 (Every Picture)", @"30", @"20"];
     for (NSUInteger i = 0; i < names.count; ++i) add(limits, names[i], @"", menuLimit + i);
+    [view addItem:NSMenuItem.separatorItem];
+    add(view, @"Console Performance", @"1", menuConsoleLine);
+    add(view, @"Mac Performance", @"2", menuDeviceLine);
     NSMenu *devices = addMenu(@"Devices", 6);
     add(devices, @"Pair with Other Device…", @"", menuPair);
     add(devices, @"Forget Paired Devices", @"", menuForget);
 }
 
 bool menu_reduce_motion(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion; }
+
+void menu_lines(int shown) { lines = shown; }
+
+int menu_heat(void) { return (int)NSProcessInfo.processInfo.thermalState; }
 
 void menu_game(const char *path) { cartridge = @(path); }
 

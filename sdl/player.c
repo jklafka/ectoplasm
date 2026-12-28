@@ -6,6 +6,7 @@
 
 #if __has_include(<SDL3/SDL.h>)
 #include <SDL3/SDL.h>
+#include "../native/device.h"
 #include "../native/bar.h"
 #ifdef __APPLE__
 #include <copyfile.h>
@@ -41,6 +42,8 @@ static int pictureWidth, pictureHeight;
 static bool narrowPixels; // The console was made for a television.
 static bool twoScreens; // One above the other, and the lower one feels touches.
 static bool television = true;
+static int lines; // Of the performance bar: 1 the console, 2 the computer.
+static char consoleLine[160], deviceLine[160];
 static bool closing;
 static bool fresh; // The game has just been opened.
 static void *chosen; // A cartridge picked in a menu or the dialog, or dropped on the window.
@@ -53,7 +56,7 @@ static SDL_Gamepad *pads[2]; // In the order they came, so players keep their pl
 
 static void set(Uint64 *bits, unsigned code) { bits[code / 64] |= 1ULL << (code % 64); }
 
-// The volume and the pixel shape are kept in a small text file.
+// The volume, the pixel shape and the performance bar are kept in a small text file.
 static char *settingsPath(void) {
     char *folder = SDL_GetPrefPath(NULL, "Ectoplasm"), *path = NULL;
     if (folder) SDL_asprintf(&path, "%splayer.conf", folder);
@@ -64,8 +67,9 @@ static char *settingsPath(void) {
 static void loadSettings(void) {
     char *path = settingsPath(), *text = path ? SDL_LoadFile(path, NULL) : NULL;
     float volume = 1;
-    int shape = 1;
-    if (text && SDL_sscanf(text, "volume %f\ntelevision %d", &volume, &shape) == 2) {
+    int shape = 1, shown = 0;
+    if (text && SDL_sscanf(text, "volume %f\ntelevision %d\nperformance %d", &volume, &shape, &shown) >= 2) {
+        lines = shown & 3;
         bar_set_volume(volume);
         television = shape;
     }
@@ -75,7 +79,7 @@ static void loadSettings(void) {
 
 static void saveSettings(void) {
     char text[64], *path = settingsPath();
-    int length = SDL_snprintf(text, sizeof text, "volume %.3f\ntelevision %d\n", bar_volume(), television);
+    int length = SDL_snprintf(text, sizeof text, "volume %.3f\ntelevision %d\nperformance %d\n", bar_volume(), television, lines);
     if (!path || !SDL_SaveFile(path, text, (size_t)length)) SDL_Log("Settings not saved: %s", SDL_GetError());
     SDL_free(path);
 }
@@ -297,6 +301,7 @@ uint64_t gba_window_open(uint64_t width, uint64_t height, uint64_t clocks, uint6
     fillPads();
     SDL_RaiseWindow(window);
 #ifdef __APPLE__
+    menu_lines(lines);
     menu_open(narrowPixels ? televisionShape : NULL, games, choose);
 #endif
     deadline = SDL_GetTicksNS();
@@ -345,6 +350,25 @@ static void changeShape(void) {
     saveSettings();
 }
 
+static void measureDevice(void) {
+    int percent = -1, heat = -1;
+    SDL_PowerState power = SDL_GetPowerInfo(NULL, &percent);
+#ifdef __APPLE__
+    heat = menu_heat();
+#endif
+    device_text(deviceLine, sizeof deviceLine, SDL_GetTicksNS() / 1e9, power == SDL_POWERSTATE_NO_BATTERY ? -1 : percent,
+        power != SDL_POWERSTATE_ON_BATTERY, heat);
+}
+
+static void changeLines(int line) {
+    lines ^= line;
+#ifdef __APPLE__
+    menu_lines(lines);
+#endif
+    if (lines & 2) measureDevice();
+    saveSettings();
+}
+
 static void browse(bool settings);
 
 // Commands that a menu bar would hold. True when the game should not see the key.
@@ -359,6 +383,8 @@ static bool shortcut(const SDL_KeyboardEvent *key) {
         case SDLK_O: openDialog(); return true;
         case SDLK_F: SDL_SetWindowFullscreen(window, !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN)); return true;
         case SDLK_T: changeShape(); return true;
+        case SDLK_1: changeLines(1); return true;
+        case SDLK_2: changeLines(2); return true;
         case SDLK_P: answers |= 1 << 12; return true;
         case SDLK_Q: case SDLK_W: closing = true; return true;
         default: return false;
@@ -564,6 +590,8 @@ uint64_t gba_window_poll(void) {
         case menuSettings: browse(true); break;
         case menuOpen: openDialog(); break;
         case menuShape: changeShape(); break;
+        case menuConsoleLine: changeLines(1); break;
+        case menuDeviceLine: changeLines(2); break;
         case menuPair: answers |= 1 << 12; break;
         case menuForget: answers |= 1 << 16; break;
         case menuPause: answers |= 1 << 8; break;
@@ -680,6 +708,38 @@ void gba_window_title(const uint8_t *text, size_t length) {
 #endif
 }
 
+// Comes about once a second while a game runs.
+void gba_window_performance(const uint8_t *text, size_t length) {
+    SDL_strlcpy(consoleLine, (const char *)text, SDL_min(length + 1, sizeof consoleLine));
+    if (lines & 2) measureDevice();
+}
+
+static void drawLines(void) {
+    int width = 0, pixels = 0;
+    SDL_GetWindowSize(window, &width, NULL);
+    SDL_GetRenderOutputSize(renderer, &pixels, NULL);
+    if (!lines || width == 0) return;
+    const char *const texts[] = {lines & 1 ? consoleLine : NULL, lines & 2 ? deviceLine : NULL};
+    // Each letter has 8 by 8 dots. Use the largest whole size that fits.
+    size_t longest = 60;
+    for (int i = 0; i < 2; ++i) if (texts[i]) longest = SDL_max(longest, SDL_strlen(texts[i]));
+    float dot = SDL_clamp(SDL_floorf(pixels / (longest * 8 + 8.0f)), 1, SDL_ceilf(1.5f * pixels / width));
+    SDL_SetRenderScale(renderer, dot, dot);
+    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+    float y = 0;
+    for (int i = 0; i < 2; ++i) {
+        if (!texts[i]) continue;
+        SDL_FRect row = {0, y, pixels / dot, 12};
+        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 160);
+        SDL_RenderFillRect(renderer, &row);
+        SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+        SDL_RenderDebugText(renderer, 4, y + 2, texts[i]);
+        y += row.h;
+    }
+    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
+    SDL_SetRenderScale(renderer, 1, 1);
+}
+
 static void drawBar(void) {
     int width = 0, height = 0, pixels = 0, lines = 0;
     SDL_GetWindowSize(window, &width, &height);
@@ -707,6 +767,7 @@ void gba_window_present(const uint8_t *pixels, size_t length) {
     SDL_SetRenderDrawColor(renderer, 64, 64, 64, 255);
     SDL_RenderClear(renderer);
     SDL_RenderTexture(renderer, texture, NULL, &picture);
+    drawLines();
     drawBar();
     SDL_RenderPresent(renderer);
 }
@@ -777,6 +838,7 @@ void gba_window_ask(const uint8_t *text, size_t length) { (void)text, (void)leng
 void gba_window_busy(uint64_t busy) { (void)busy; }
 void gba_window_switched(const uint8_t *path, size_t length) { (void)path, (void)length; }
 uint64_t gba_window_has_time(void) { return 0; }
+void gba_window_performance(const uint8_t *text, size_t length) { (void)text, (void)length; }
 void gba_window_title(const uint8_t *text, size_t length) { (void)text, (void)length; }
 void gba_window_present(const uint8_t *pixels, size_t length) { (void)pixels, (void)length; }
 void gba_window_close(void) {}

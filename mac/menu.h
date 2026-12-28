@@ -2,7 +2,7 @@
 #include <stdbool.h>
 
 typedef enum {
-    menuNothing, menuSettings, menuLibrary, menuOpen, menuShape, menuPair, menuForget, menuPause, menuMute, menuVolume, menuUndo,
+    menuNothing, menuConsoleLine, menuDeviceLine, menuSettings, menuLibrary, menuOpen, menuShape, menuPair, menuForget, menuPause, menuMute, menuVolume, menuUndo,
     menuSave = 32, // Plus the number of a slot.
     menuLoad = 64, // The same.
     menuLimit = 96, // Plus the choice, as in src/limits.blood.
@@ -15,4 +15,6 @@ typedef enum {
 void menu_open(bool (*shape)(void), const char *folder, void (*play)(const char *path));
 bool menu_reduce_motion(void);
 void menu_game(const char *path); // The cartridge being played, whose save states are listed. Empty for none.
+void menu_lines(int shown);        // Which lines of the performance bar show: 1 the console, 2 the computer.
+int menu_heat(void);               // How hot the Mac is, from 0 to 3.
 MenuCommand menu_take(void); // The command chosen since the last call.

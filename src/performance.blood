@@ -1,0 +1,60 @@
+namespace ectoplasm
+
+// The line about the emulated console in the performance bar.
+
+/// What a console has done since power-on. The numbers may start over.
+@derive(Copy)
+priv struct Work {
+    priv clock: u64
+    /// Clocks in which the processor only waited.
+    priv idle: u64
+    /// Triangles drawn. Zero on the older consoles.
+    priv triangles: u64
+}
+
+priv struct Meter {
+    priv since: u64
+    priv shown: u64
+    priv last: Work
+}
+
+priv fn new_meter() -> Meter { Meter { since: 0, shown: 0, last: Work { clock: 0, idle: 0, triangles: 0 } } }
+
+priv fn less(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
+
+/// The line for the time since the last one, once a second. Otherwise nothing.
+priv fn measure(mut m: Meter, now: u64, work: Work, frame_clocks: u64, clock_rate: u64) -> str {
+    let passed = less(now, m.since)
+    if m.since != 0 && passed < SECOND { return "" }
+    let clocks = less(work.clock, m.last.clock)
+    let idle = less(work.idle, m.last.idle)
+    let triangles = less(work.triangles, m.last.triangles)
+    let shown = m.shown
+    let first = m.since == 0
+    m.since = now
+    m.shown = 0
+    m.last = work
+    // Loading a state or rewinding moves the clock. The next second counts again.
+    if first || clocks == 0 || passed > 3 * SECOND { return "" }
+    let speed = (clocks * SECOND / passed + frame_clocks / 2) / frame_clocks
+    let full = (clock_rate + frame_clocks / 2) / frame_clocks
+    let load = 100 - std.num.min(100, idle * 100 / clocks)
+    let out = "Speed $speed/$full   Shown ${(shown * SECOND + passed / 2) / passed}   CPU $load%"
+    if triangles != 0 { out.push("   Triangles ${triangles / std.num.max(shown, 1)}") }
+    out
+}
+
+test "the performance line counts one second of work" {
+    let m = new_meter()
+    let start = Work { clock: 5000, idle: 100, triangles: 7 }
+    assert measure(mut m, 10, start, 100, 6000).is_empty()
+    m.shown = 30
+    assert measure(mut m, SECOND, Work { clock: 9000, idle: 100, triangles: 7 }, 100, 6000).is_empty()
+    let after = Work { clock: 11000, idle: 3100, triangles: 3007 }
+    assert measure(mut m, SECOND + 10, after, 100, 6000) == "Speed 60/60   Shown 30   CPU 50%   Triangles 100"
+    // Half the speed, and nothing was shown.
+    let slow = Work { clock: 14000, idle: 3100, triangles: 3007 }
+    assert measure(mut m, 2 * SECOND + 10, slow, 100, 6000) == "Speed 30/60   Shown 0   CPU 100%"
+    // A loaded state may lie in the past.
+    assert measure(mut m, 3 * SECOND + 10, start, 100, 6000).is_empty()
+}

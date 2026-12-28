@@ -81,6 +81,8 @@ priv struct Ctr {
     priv running: u64
     priv turns: u64
     priv ticks: u64
+    /// Ticks in which no thread had work. Only for the performance bar.
+    priv idle: u64
     priv frame_at: u64
     priv frames: u64
     /// Main memory is handed out from both ends: linear memory from the start.
@@ -104,7 +106,7 @@ priv fn blank_thing(kind: Kind) -> Thing {
 priv fn blank_registers() -> Registers { Registers { r: [0; 16], s: [0; 32], next: 0, status: 16, fpscr: 0x03c00000 } }
 
 priv fn start_program(move program: Program, path: str) -> Ctr {
-    let c = Ctr { cpu: new_arm(), things: [], handles: [], threads: [], running: 0, turns: 0, ticks: 0, frame_at: CTR_FRAME, frames: 0,
+    let c = Ctr { cpu: new_arm(), things: [], handles: [], threads: [], running: 0, turns: 0, ticks: 0, idle: 0, frame_at: CTR_FRAME, frames: 0,
         linear: 0, heap: 16384, used: 0, program: move program, path: path.clone(), system: new_system(), gpu: new_pica(), stopped: "", log: [], logging: false }
     // The program goes to the end of the memory for applications.
     let at: u64 = 0
@@ -386,7 +388,10 @@ priv fn ctr_frame(mut c: Ctr) -> bool needs { std.tasks.Tasks, std.sys.Fs } {
     let frame = c.frames
     while c.frames == frame && c.stopped.is_empty() {
         let soon = next_event(c)
-        if !schedule(mut c) { c.ticks = std.num.max(c.ticks, soon) }
+        if !schedule(mut c) && c.ticks < soon {
+            c.idle += soon - c.ticks
+            c.ticks = soon
+        }
         while c.ticks < soon && c.cpu.call == 0 && !c.cpu.unknown {
             arm_step(mut c.cpu)
             c.ticks += 1

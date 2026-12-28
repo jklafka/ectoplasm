@@ -42,6 +42,7 @@ priv const FULL_RATION: u64 = 60
 /// Whether a picture may show, `passed` frames of the console after the one
 /// before it. What is left over counts for the next, since games are not quite regular.
 priv fn picture_due(mut ration: u64, limit: u64, passed: u64) -> bool {
+    if limit <= LIMIT_NONE { return true }
     ration = std.num.min(ration + LIMITS[limit] * passed, 2 * FULL_RATION - 1)
     if ration < FULL_RATION { return false }
     ration -= FULL_RATION
@@ -64,8 +65,11 @@ test "a frame limit spreads pictures evenly" {
         }
         assert shown >= one[2] * 10 && shown <= one[2] * 10 + 1
     }
-    // A game that makes 30 pictures a second, but not quite regularly, loses none.
     let ration = FULL_RATION
+    // Without a limit every picture is due, also when nobody counts the frames.
+    for _ in 0..3 { assert picture_due(mut ration, LIMIT_AUTO, 0) && picture_due(mut ration, LIMIT_NONE, 0) }
+    // A game that makes 30 pictures a second, but not quite regularly, loses none.
+    ration = FULL_RATION
     for i in 0..100u64 { assert picture_due(mut ration, 2, if i % 2 == 0 { 3 } else { 1 }) }
 }
 
