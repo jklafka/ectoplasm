@@ -448,10 +448,9 @@ sound, so Ectoplasm provides those calls itself.
 
 1. **Start up.** Done. The cartridge, its memory, the processor, the system calls and the services.
 2. **First picture.** Done. The graphics chip's commands and vertex programs, drawn on the processor.
-3. **Playable on the Mac.** Done: both screens, touch by mouse, the circle pad and
+3. **Playable on the Mac.** Done, with rewind and sharing: both screens, touch by mouse, the circle pad and
    saves on disk. Save states work: *Ocarina* went through one at every step in the title, the
-   house, a menu and the forest, and the machine stayed identical to a run without them. Rewind
-   and sharing with other devices are missing.
+   house, a menu and the forest, and the machine stayed identical to a run without them.
 4. **Sound.** Done: 24 voices, compressed samples, filters, and the echo that games add themselves.
 5. **Majora's Mask 3D.** Playable through its opening and in Clock Town. Every other area opens too,
    but the story was not played further.
@@ -512,9 +511,28 @@ In Ikana Canyon the sky is plain white. The game asks for that colour, but nobod
 real console. The story after the first scenes, the temples and the bosses were not played through.
 
 *Fire Emblem Fates* (Special Edition, USA) goes through its first setup, the title and the main menu, and
-a new game was followed up to choosing the character's face. It needed the list of files in a save, and
-extra data, a second save on the memory card, which is kept in the same save file here. After a restart
-it finds both. No chapter has been played yet, and its speed on an iPhone is not measured.
+a new game was followed through making a character, the opening movie and into the battle of the prologue. It needed
+the list of files in a save, extra data, a second save on the memory card, which is kept in the same save file here,
+and the chip that turns the colors of movies into dots. After a restart it finds both saves. Movies that
+are turned, or that use 16 bits a sample, are written but no game has used them here. The movie runs at full speed on an
+Apple M4. No chapter has been finished, and the speed on an iPhone is not measured.
+
+The game's own processor takes less work since instructions run in one loop. In processor cycles on an Apple M4, with
+the same machine and picture afterwards:
+
+| Scene | Before | After |
+|---|---|---|
+| *Fates*, opening movie | 16.1 G | 10.1 G |
+| *Ocarina*, title | 6.9 G | 5.7 G |
+| *Ocarina*, Link's house | 11.1 G | 9.0 G |
+| *Majora's Mask* | 8.7 G | 6.1 G |
+
+Rewind keeps what changed every half second. In four scenes of the three games all 21 steps back gave exactly the
+earlier machine. Each step costs 2 to 2.6 ms while playing, 6.9 at most. A phone's memory use and speed with it are not measured.
+
+Sharing sends the game's file in parts and squeezes the state. On one Mac, a second player copied a 343 MB game from the first in
+6 seconds over the real network code, byte for byte, and went on from its state. *Fates*, 1.7 GB when packed, took 27 seconds.
+A test covers a broken connection. Not tried: a real iPhone and two separate machines.
 
 The console's keyboard is drawn over the lower screen. *Majora's Mask* took a name typed by touch and one from the
 computer's keys, asked again after Cancel, and went on from a state in the middle of a word. It has only
@@ -538,10 +556,9 @@ project under the MIT license, so their code is not copied.
 ## Planned
 
 1. **Cooler 3DS games on the iPhone.** With drawing on the graphics chip, an iPhone 16 Pro Max takes longer to get warm and gets less
-   warm, but still warm. The programs for corners have become cheaper since then. What remains is mostly the game's own processor.
-2. **The first chapters of Fire Emblem Fates**, to find what else 3DS games need.
-3. **Rewind and sharing for 3DS games**, which the older consoles have.
-4. **Touch controls that can be moved** on the iPhone. An idea for later.
+   warm, but still warm. The programs for corners and the game's own processor have become cheaper since then. The next step is to measure it on the phone again.
+2. **The first chapters of Fire Emblem Fates**, to find what else 3DS games need. Its prologue is under way.
+3. **Touch controls that can be moved** on the iPhone. An idea for later.
 
 ## Next milestones
 
