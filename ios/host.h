@@ -55,5 +55,7 @@ void host_screen(id<HostScreen> screen);
 // Copy a file in unless it is there already. Nil and a reason when it cannot be used.
 + (NSString *)import:(NSURL *)file problem:(NSString **)problem;
 @property BOOL initial;
+@property (copy) NSString *imported;
+- (void)reveal:(NSString *)name;
 @property (copy) void (^choose)(NSString *path, BOOL resume);
 @end

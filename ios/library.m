@@ -181,6 +181,10 @@ static BOOL sameStart(NSString *path, NSData *data) {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    [self reloadGames];
+}
+
+- (void)reloadGames {
     NSArray *all = [NSFileManager.defaultManager contentsOfDirectoryAtPath:Library.folder error:nil];
     NSMutableArray *groups = [NSMutableArray array], *labels = [NSMutableArray array];
     NSMutableDictionary<NSString *, NSDate *> *dates = [NSMutableDictionary dictionary];
@@ -210,6 +214,15 @@ static BOOL sameStart(NSString *path, NSData *data) {
     sections = [groups arrayByAddingObject:@[@""]];
     titles = [labels arrayByAddingObject:@"Built-in"];
     [self.tableView reloadData];
+    if (!self.imported) return;
+    for (NSUInteger section = dates.count ? 1 : 0; section < groups.count; ++section) {
+        NSUInteger row = [groups[section] indexOfObject:self.imported];
+        if (row == NSNotFound) continue;
+        NSIndexPath *at = [NSIndexPath indexPathForRow:row inSection:section];
+        [self.tableView selectRowAtIndexPath:at animated:NO scrollPosition:UITableViewScrollPositionMiddle];
+        break;
+    }
+    self.imported = nil;
 }
 
 - (void)close { [self dismissViewControllerAnimated:YES completion:nil]; }
@@ -225,7 +238,13 @@ static BOOL sameStart(NSString *path, NSData *data) {
 - (void)documentPicker:(UIDocumentPickerViewController *)picker didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     NSString *problem = nil;
     NSString *path = [Library import:urls.firstObject problem:&problem];
-    [self finish:path problem:problem];
+    if (!path) { [self finish:nil problem:problem]; return; }
+    [self reveal:path.lastPathComponent];
+}
+
+- (void)reveal:(NSString *)name {
+    self.imported = name;
+    [self reloadGames];
 }
 
 - (void)launch:(NSString *)path resume:(BOOL)resume {

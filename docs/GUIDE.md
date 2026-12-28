@@ -153,7 +153,9 @@ that save instead. Games play sound in the phone's silent mode too. Use the volu
 
 ## Your games
 
-A cartridge that you open in the window is copied to
+Importing a cartridge or dropping one on the window highlights it in its console list.
+Select it to start playing. On iPhone, Import also selects the new copy without starting it.
+The desktop player copies a cartridge to
 `~/Library/Application Support/Ectoplasm/Games` on macOS or
 `~/.local/share/ectoplasm/games` on Linux, with the saves next to it. From then on
 the player uses the copy, so you can delete or move the original. New saves go next to

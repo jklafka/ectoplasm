@@ -212,7 +212,7 @@ static void controllers(void) {
     }
 }
 
-static void browse(bool settings) {
+static void browse(bool settings, const char *focusGame) {
     beginMenu();
     if (settings) controllers();
     else {
@@ -239,7 +239,10 @@ static void browse(bool settings) {
         for (int i = 0; i < SystemCount; ++i) home[i + 1] = systemNames[i];
         int section = count ? 0 : builtIn;
         while (!closing && !SDL_GetAtomicPointer(&chosen)) {
-            int choice = pickRow("Library", home, SDL_arraysize(home), section);
+            int choice = focusGame ? cartridgeSystem(focusGame) + 1 :
+                pickRow("Library", home, SDL_arraysize(home), section);
+            const char *focus = focusGame;
+            focusGame = NULL;
             if (choice == openSettings) { controllers(); continue; }
             if (choice < 0) break;
             section = choice;
@@ -257,7 +260,10 @@ static void browse(bool settings) {
                     const char *empty[] = {"No games yet. Back to library"};
                     pickRow(home[section], empty, 1, 0);
                 } else {
-                    int row = pickRow(home[section], rows, matches, 0);
+                    int selected = 0;
+                    for (int i = 0; focus && i < matches; ++i)
+                        if (!SDL_strcmp(rows[i], focus)) selected = i;
+                    int row = pickRow(home[section], rows, matches, selected);
                     if (row >= 0) {
                         char *path = NULL;
                         if (SDL_asprintf(&path, "%s/%s", games, rows[row]) > 0) choose(path);
@@ -276,33 +282,46 @@ static void browse(bool settings) {
 // Ask before handing the selection to Blood, so Back leaves the current game intact.
 static bool startOver;
 static bool confirmGame(void) {
-    char *path = SDL_SetAtomicPointer(&chosen, NULL);
-    if (!path) return false;
+    Selection *item = SDL_SetAtomicPointer(&chosen, NULL);
+    if (!item) return false;
+    if (item->importing && cartridgeSystem(item->path) < 0) {
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Import", "Choose a supported cartridge file.", window);
+        SDL_free(item);
+        return false;
+    }
+    const char *path = item->path;
     startOver = false;
-    if (lastPlayed(path)) {
+    if (!item->importing && lastPlayed(path)) {
         const char *options[] = {"Continue where you left off", "Power On (keep battery save)", "Cancel"};
         beginMenu();
         const char *name = SDL_strrchr(path, '/');
         int answer = pickRow(name ? name + 1 : path, options, 3, 0);
         endMenu();
         if (answer < 0 || answer == 2) {
-            SDL_free(path);
+            SDL_free(item);
             return false;
         }
         startOver = answer == 1;
     }
-    SDL_free(SDL_SetAtomicPointer(&chosen, path));
+    confirmed = item;
     return true;
 }
 
-uint64_t gba_window_library(void) {
+uint64_t gba_window_importing(void) {
+    return confirmed && confirmed->importing;
+}
+
+uint64_t gba_window_library(const uint8_t *name, size_t length) {
     if (!gba_window_open(240, 183, 1, 60, 0)) return 2;
     SDL_SetWindowTitle(window, "Ectoplasm Library");
+    char *focus = length ? SDL_strndup((const char *)name, length) : NULL;
     do {
-        browse(false);
+        browse(false, focus);
+        SDL_free(focus);
+        focus = NULL;
         if (!SDL_GetAtomicPointer(&chosen)) break;
     } while (!closing && !confirmGame());
-    bool picked = !closing && SDL_GetAtomicPointer(&chosen);
+    bool picked = !closing && confirmed;
     gba_window_close();
     return picked;
 }

@@ -301,10 +301,13 @@ enum { sameSize, largeTop, oneScreen };
     }
 }
 
-- (void)showGames {
+- (void)showGames { [self showGamesAt:nil]; }
+
+- (void)showGamesAt:(NSString *)name {
     Library *library = [[Library alloc] initWithStyle:UITableViewStyleInsetGrouped];
     __weak PlayerScreen *weak = self;
     library.initial = !started;
+    library.imported = name;
     library.choose = ^(NSString *path, BOOL resume) { [weak play:path resume:resume]; };
     UINavigationController *sheet = [[UINavigationController alloc] initWithRootViewController:library];
     sheet.modalPresentationStyle = UIModalPresentationFullScreen; // So that viewDidAppear resumes the game.
@@ -316,9 +319,11 @@ enum { sameSize, largeTop, oneScreen };
 - (void)openFile:(NSURL *)file {
     NSString *problem = nil;
     NSString *path = [Library import:file problem:&problem];
-    [self dismissViewControllerAnimated:NO completion:nil];
-    if (!path) [self tell:@"This file cannot be used." message:problem];
-    else [self play:path resume:YES];
+    UINavigationController *sheet = (id)self.presentedViewController;
+    if (path && [sheet isKindOfClass:UINavigationController.class] && [sheet.topViewController isKindOfClass:Library.class]) {
+        [(Library *)sheet.topViewController reveal:path.lastPathComponent];
+    } else if (path) [self showGamesAt:path.lastPathComponent];
+    else [self tell:@"This file cannot be used." message:problem];
 }
 
 - (void)enterCode:(NSString *)code {

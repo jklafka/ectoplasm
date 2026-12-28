@@ -13,6 +13,10 @@ target/valley-test
 HOME=$(mktemp -d)
 export HOME
 unset XDG_DATA_HOME XDG_CONFIG_HOME
+clang sdl/library_test.c native/bar.c -lSDL3 -lm -o target/library-test
+mkdir "$HOME/picker"
+touch "$HOME/picker/a.gba" "$HOME/picker/z.gba"
+SDL_VIDEO_DRIVER=dummy timeout 15 target/library-test "$HOME/picker"
 export DISPLAY=:97 SDL_VIDEO_DRIVER=x11 SDL_AUDIO_DRIVER=dummy
 Xvfb $DISPLAY -screen 0 1280x800x24 >"$out/xvfb.txt" 2>&1 &
 screen=$!
