@@ -112,7 +112,8 @@ test "a 3DS picture that is left out leaves the last one on the screen" {
             show_transfer(mut c, drawn, shown[turn % 2], 0x019000f0, 0x019000f0, 0)
             c.system.shown[0] = Shown { at: shown[turn % 2], stride: 960, format: 0 }
             screen_turned(mut c.gpu, 0, shown_place(shown[turn % 2]))
-            assert next_picture(mut c, mut out) && !next_picture(mut c, mut out)
+            // What was left out does not have to be shown again.
+            assert next_picture(mut c, mut out) == (turn != 3) && !next_picture(mut c, mut out)
             // Both screens and where they come from have to be known first.
             let seen: [u8; 5] = [1, 2, 3, 3, 5]
             assert out[0] == seen[turn] && out[3] == 255

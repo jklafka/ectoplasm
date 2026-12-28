@@ -1,5 +1,6 @@
 // The iOS app: one screen with the picture, touch controls and two menus.
 #import "host.h"
+#include "../native/bar.h"
 
 @interface PausingButton : UIButton
 @property (copy) void (^opened)(BOOL open);
@@ -61,7 +62,6 @@ enum { sameSize, largeTop, oneScreen };
     lower.hidden = YES;
     NSUserDefaults *settings = NSUserDefaults.standardUserDefaults;
     layout = (int)MAX(sameSize, MIN(oneScreen, [settings integerForKey:@"Screens"]));
-    host_drawing((int)MAX(0, MIN(2, [settings integerForKey:@"Drawing"])));
     pad = [ControlPad new];
     notice = [UILabel new];
     notice.textColor = UIColor.whiteColor;
@@ -127,15 +127,12 @@ enum { sameSize, largeTop, oneScreen };
 }
 
 // A list of ways, with a mark at the one in use. Looked up when it opens.
-- (UIMenu *)choose:(NSString *)title symbol:(NSString *)symbol from:(NSArray<NSString *> *)names key:(NSString *)key then:(void (^)(int way))then {
+- (UIMenu *)choose:(NSString *)title symbol:(NSString *)symbol from:(NSArray<NSString *> *)names now:(int (^)(void))now then:(void (^)(int way))then {
     UIDeferredMenuElement *list = [UIDeferredMenuElement elementWithUncachedProvider:^(void (^show)(NSArray<UIMenuElement *> *)) {
         NSMutableArray<UIMenuElement *> *items = [NSMutableArray array];
         for (NSUInteger i = 0; i < names.count; ++i) {
-            UIAction *item = [UIAction actionWithTitle:names[i] image:nil identifier:nil handler:^(UIAction *_) {
-                [NSUserDefaults.standardUserDefaults setInteger:i forKey:key];
-                then((int)i);
-            }];
-            item.state = [NSUserDefaults.standardUserDefaults integerForKey:key] == (NSInteger)i ? UIMenuElementStateOn : UIMenuElementStateOff;
+            UIAction *item = [UIAction actionWithTitle:names[i] image:nil identifier:nil handler:^(UIAction *_) { then((int)i); }];
+            item.state = now() == (int)i ? UIMenuElementStateOn : UIMenuElementStateOff;
             [items addObject:item];
         }
         show(items);
@@ -143,8 +140,11 @@ enum { sameSize, largeTop, oneScreen };
     return [UIMenu menuWithTitle:title image:[UIImage systemImageNamed:symbol] identifier:nil options:0 children:@[list]];
 }
 
+- (int)layout { return layout; }
+
 - (void)useLayout:(int)way {
     layout = way;
+    [NSUserDefaults.standardUserDefaults setInteger:way forKey:@"Screens"];
     lowerShown = NO;
     [self.view setNeedsLayout];
 }
@@ -178,9 +178,13 @@ enum { sameSize, largeTop, oneScreen };
                 [self slots:@"Save To" symbol:@"tray.and.arrow.down" from:1 bit:1 << 18],
                 [self slots:@"Load From" symbol:@"tray.and.arrow.up" from:0 bit:1 << 19],
                 press(@"Undo Load", @"arrow.uturn.backward", 'b')]);
+    // The player keeps this for each game.
+    UIMenu *limit = [self choose:@"Frame Limit" symbol:@"square.stack.3d.forward.dottedline"
+        from:@[@"Automatic", @"60 (Every Picture)", @"30", @"20"]
+        now:^{ return bar_limit(); } then:^(int way) { host_status((uint64_t)(way + 1) << 24); }];
     UIAction *lock = press(@"Lock Fast Forward", @"forward", 'f');
-    UIMenu *speeds = group(two ? @[lock, [self speedSwitch]]
-        : @[lock, press(@"Fast Forward Speed", @"speedometer", 'v'), [self speedSwitch]]);
+    UIMenu *speeds = group(two ? @[lock, limit, [self speedSwitch]]
+        : @[lock, press(@"Fast Forward Speed", @"speedometer", 'v'), limit, [self speedSwitch]]);
     UIMenu *sound = group(@[press(@"Sound On or Off", @"speaker.wave.2", 'm')]);
     UIMenu *others = group(@[tell(@"Pair with Other Device", @"link", statusPair), tell(@"Forget Paired Devices", @"xmark.circle", statusForget)]);
     // Nintendo 3DS games cannot go to other devices yet.
@@ -188,9 +192,7 @@ enum { sameSize, largeTop, oneScreen };
     __weak PlayerScreen *weak = self;
     UIMenu *screens = group(@[
         [self choose:@"Screens" symbol:@"rectangle.split.1x2" from:@[@"Same Size", @"Large Top Screen", @"One at a Time"]
-            key:@"Screens" then:^(int way) { [weak useLayout:way]; }],
-        [self choose:@"Drawing" symbol:@"square.stack.3d.forward.dottedline" from:@[@"Automatic", @"Every Picture", @"Save Battery"]
-            key:@"Drawing" then:^(int way) { host_drawing(way); }]]);
+            now:^{ return [weak layout]; } then:^(int way) { [weak useLayout:way]; }]]);
     return [UIMenu menuWithTitle:@"" children:two ? @[states, screens, speeds, sound, group(@[reset])]
         : @[states, speeds, sound, others, group(@[reset])]];
 }

@@ -29,7 +29,6 @@ static uint64_t held[banks], taps[banks];
 static double stickX, stickY;
 static uint64_t touching, touched;     // Bit 32 tells a touch from none.
 static BOOL speedShown;
-static int drawing;
 static BOOL paused, hidden, opened, skipResume;
 static uint64_t answers;      // Status bits to hand over once.
 static NSString *entered;     // A pairing code.
@@ -135,12 +134,6 @@ void host_touch(int x, int y) {
     pthread_mutex_lock(&lock);
     touching = x < 0 ? 0 : 1ULL << 32 | (uint64_t)y << 16 | (uint64_t)MAX(x, 1); // The corner would look like no touch.
     if (touching) touched = touching; // Keep taps shorter than a frame.
-    pthread_mutex_unlock(&lock);
-}
-
-void host_drawing(int way) {
-    pthread_mutex_lock(&lock);
-    drawing = way;
     pthread_mutex_unlock(&lock);
 }
 
@@ -297,12 +290,6 @@ uint64_t gba_input_bank(uint64_t bank) { return bank < banks ? current[bank] : 0
 uint64_t gba_window_pointer(void) { return 0; } // No light gun yet.
 uint64_t gba_window_touch(void) { return currentTouch; }
 uint64_t gba_window_stick(void) { return currentStick; }
-uint64_t gba_window_drawing(void) {
-    pthread_mutex_lock(&lock);
-    int way = drawing;
-    pthread_mutex_unlock(&lock);
-    return way;
-}
 
 // What is left to hear, where 1000 is the right amount.
 uint64_t gba_window_sound_left(void) {

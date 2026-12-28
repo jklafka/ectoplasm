@@ -144,6 +144,14 @@ static int differing(NSData *a, NSData *b) {
     NSData *left = [self look];
     XCTAssertGreaterThan(differing(start, left), 10);
 
+    [app.buttons[@"Menu"] tap];
+    XCTAssert([app.buttons[@"Frame Limit"] waitForExistenceWithTimeout:5]);
+    [app.buttons[@"Frame Limit"] tap];
+    XCTAssert([app.buttons[@"30"] waitForExistenceWithTimeout:5]);
+    [self keep:@"limits"];
+    [app.buttons[@"30"] tap];
+    XCTAssert([self notice:@"Frame limit: 30 a second" within:5], @"The limit did not reach the player");
+
     // Leave, let the system end the app, and come back to the same moment.
     [XCUIDevice.sharedDevice pressButton:XCUIDeviceButtonHome];
     sleep(3);

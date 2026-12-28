@@ -423,6 +423,7 @@ priv fn load_ctr_state(mut m: Ctr, mark: [u8; 32], move file: Vec<u8>) -> str {
     if !c.ok || c.pos != end || !plausible_ctr(other) { return "damaged" }
     other.gpu.skips.wanted = m.gpu.skips.wanted
     other.gpu.skips.count = m.gpu.skips.count
+    other.gpu.skips.limit = m.gpu.skips.limit
     other.logging = m.logging
     // The save on the computer follows.
     other.system.changed = true

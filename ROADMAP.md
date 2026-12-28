@@ -378,6 +378,13 @@ touch controls is an idea for later.
 On an iPhone 16 Pro Max the player tried *Ocarina of Time 3D* by hand. See the
 [3DS plan](#nintendo-3ds-plan). Not tried: a gamepad, and phone calls or other interruptions.
 
+## Frame limits
+
+Each game remembers its own limit: automatic, 60, 30 or 20 pictures a second. In a window without a screen
+the paddle game and the start of *Ocarina of Time 3D* showed exactly that many. In the forest *Ocarina* makes 30 by itself. There a
+limit of 20 needed 29% fewer processor cycles, and one of 30 changed nothing. In the iPhone simulator the menu
+sets it. Not tried: how the limits look and how much cooler they keep a real iPhone.
+
 ## Save state menus
 
 Synthetic tests cover the ten slots. On a Mac a program chose the menu commands in
@@ -484,19 +491,15 @@ project under the MIT license, so their code is not copied.
 
 ## Planned
 
-1. **Cooler 3DS games.** In the forest of *Ocarina*, drawing on the processor keeps one core of an Apple M4
-   busy all the time. Splitting it over ten threads costs 23% more processor cycles than one thread, and
-   three threads cost 2%. The game draws 30 pictures a second by itself, so a limit of 30 would save nothing.
-   Leaving out every second one saves about 40% of the processor time, but shows only 15.
-   First use fewer threads and measure again on a phone. After that, drawing on the
-   graphics chip is the change that could help most.
-2. **Frame limits for each game.** Today the iPhone has one setting for all 3DS games, which counts the pictures
-   that a game makes and not time. A limit should mean pictures a second and be remembered for each game.
-3. **Performance bar.** An optional line at the top with the load of the emulated console, and optionally
+1. **Cooler 3DS games.** In the forest of *Ocarina*, the game keeps one core of an Apple M4
+   busy all the time. Two thirds of that work is drawing dots, which the graphics chip of the device can do
+   with far less power. Fewer threads are no help: with four instead of sixteen parts for six threads,
+   the work fell by 5% and the forest ran 9% slower.
+2. **Performance bar.** An optional line at the top with the load of the emulated console, and optionally
    that of the computer or phone. Today the iPhone can only show the emulated speed.
-4. **Mac updates that take effect sooner.** The app looks for a new version only when it opens and runs it the next
+3. **Mac updates that take effect sooner.** The app looks for a new version only when it opens and runs it the next
    time. A copy that is seldom opened is therefore always one start behind.
-5. **Touch controls that can be moved** on the iPhone. An idea for later.
+4. **Touch controls that can be moved** on the iPhone. An idea for later.
 
 ## Next milestones
 

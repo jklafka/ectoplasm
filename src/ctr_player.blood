@@ -177,6 +177,7 @@ priv fn play_ctr(path: str, config: str) -> u8 needs { std.tasks.Tasks, Window, 
     let typed = false
     let paused = false
     let locked = false
+    let limit = load_limit(path)
     let muted = false
     let available = true
     // Sound of several fast frames, waiting to be squeezed into one.
@@ -232,6 +233,11 @@ priv fn play_ctr(path: str, config: str) -> u8 needs { std.tasks.Tasks, Window, 
         if (edge & PAUSE) != 0 { paused = !paused }
         if (edge & FAST_LOCK) != 0 { locked = !locked }
         if (edge & MUTE) != 0 { muted = !muted }
+        let told = choose_limit(mut limit, path, status, edge)
+        if !told.is_empty() {
+            notice = told
+            notice_left = 240
+        }
         if c.system.changed { slots.played = true }
         let wanted = edge & (SAVE_STATE | LOAD_STATE | UNDO_LOAD | PREVIOUS_SLOT | NEXT_SLOT)
         if (status & (3 << 18)) != 0 && ((status >> 20) & 15) <= LAST_SLOT {
@@ -276,9 +282,8 @@ priv fn play_ctr(path: str, config: str) -> u8 needs { std.tasks.Tasks, Window, 
         if !away && (!paused || (edge & STEP) != 0) {
             press_ctr(mut c.system, keyboard, buttons, if typed { 0 } else { arrow_keys(map, Window.inputs(2)) }, Window.stick())
             c.system.touch = Window.touch().to_u32()
-            // 1 draws every picture, and 2 every second one.
-            let drawing = Window.drawing()
-            c.gpu.skips.wanted = drawing == 2 || (drawing == 0 && effort.behind > TOO_LATE)
+            c.gpu.skips.limit = limit
+            c.gpu.skips.wanted = limit != LIMIT_NONE && effort.behind > TOO_LATE
             let going = ctr_frame(mut c)
             let frames: u64 = 1
             if locked || (keys & FAST_FORWARD) != 0 {
@@ -311,7 +316,7 @@ priv fn play_ctr(path: str, config: str) -> u8 needs { std.tasks.Tasks, Window, 
             Window.title(std.bytes.of_str(caption).view_of())
             shown = caption
         }
-        Window.state((if paused { 1 } else { 0 }) | (if muted { 2 } else { 0 }))
+        Window.state((if paused { 1 } else { 0 }) | (if muted { 2 } else { 0 }) | (limit << 8))
         let fresh = next_picture(mut c, mut out)
         // Fast forward uses all the time there is.
         if away || paused || locked || (keys & FAST_FORWARD) != 0 {

@@ -239,7 +239,7 @@ the choices above it, so put it first.
 
 - **Actions:** `up down left right a b l r start select mute pause step reset quit
   save_state load_state undo_load previous_slot next_slot
-  fast_forward fast_forward_lock fast_forward_speed rewind x y`. The second
+  fast_forward fast_forward_lock fast_forward_speed rewind x y frame_limit`. The second
   player's are `p2.a p2.b p2.select p2.start p2.up p2.down p2.left p2.right p2.l
   p2.r p2.x p2.y`.
 - **Keys:** any unshifted character, or `up down left right return tab space
@@ -390,9 +390,7 @@ state, so you can close it and go on later.
 
 When the phone cannot keep up, the game leaves out drawing some pictures, so that it and its
 sound go on at full speed. If that is not enough, the sound gets slower without a change
-in pitch. **Menu > Drawing** changes this: **Automatic** does it only when needed, **Every Picture**
-never does, and **Save Battery** always leaves out every second picture, which should also keep the phone cooler.
-On a computer it is always automatic.
+in pitch. A [frame limit](#frame-limit) changes this.
 
 **Menu >
 Pictures per Second** shows how fast the game runs in the corner of the picture, out of 60.
@@ -445,6 +443,21 @@ Each state includes its picture, except those of Nintendo 3DS games.
 ```sh
 ./target/ectoplasm --state-image 2048.gba.blood.state1 > target/state.ppm
 ```
+
+## Frame limit
+
+A game can show fewer pictures a second. It and its sound keep their normal speed. Choose
+**View > Frame Limit** on a Mac, **Menu > Frame Limit** on an iPhone, or press O for the next choice.
+The player remembers it for each game, in a small file such as `game.gba.blood.frames`.
+
+- **Automatic** leaves out pictures only when a 3DS game falls behind.
+- **60 (Every Picture)** never leaves one out. A device that is too slow then slows the game down.
+- **30** and **20** show at most that many. For 3DS games this saves work, so a phone stays cooler
+  and a heavy game runs more evenly. Many of them, such as *Ocarina of Time 3D*, make only 30
+  pictures a second by themselves, so there only 20 makes a difference.
+
+Older consoles draw so quickly that a limit saves little. Their games often blink things on every second
+picture to make them look see-through, and a limit can make those vanish.
 
 ## Fast forward and rewind
 

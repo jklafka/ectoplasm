@@ -15,7 +15,6 @@ void host_hold(const uint64_t *bits); // The 256 inputs the touch controls hold 
 void host_tap(unsigned code);        // Press an input for one frame.
 void host_stick(double x, double y); // The circle pad, from -1 to 1. Right and up are positive.
 void host_touch(int x, int y);       // A dot of the lower screen, or -1 for no touch.
-void host_drawing(int way);          // Nintendo 3DS: 0 leaves out pictures when behind, 1 none, 2 every second one.
 void host_speed(BOOL shown);         // Show how many pictures a second the game makes.
 void host_measure(NSString *path);   // Print how fast a Nintendo 3DS cartridge runs, then end the app.
 void host_pause(BOOL paused);

@@ -1,0 +1,85 @@
+namespace ectoplasm
+
+// How many pictures a second a game may show. The game and its sound keep
+// their speed. The choice is kept in a small file next to the cartridge.
+
+/// Leave out pictures only when the device falls behind.
+priv const LIMIT_AUTO: u64 = 0
+/// Never leave one out, even when the device falls behind.
+priv const LIMIT_NONE: u64 = 1
+priv const LIMIT_COUNT: u64 = 4
+/// Pictures a second by choice, of the 60 that a console shows.
+priv const LIMITS: [u64; 4] = [60, 60, 30, 20]
+
+priv fn limit_words() -> Vec<str> { "auto 60 30 20".split(" ") }
+
+priv fn limit_path(rom_path: str) -> str { "$rom_path.blood.frames" }
+
+priv fn load_limit(rom_path: str) -> u64 needs { std.sys.Fs } {
+    if rom_path.is_empty() { return LIMIT_AUTO }
+    let data = std.sys.Fs.read(limit_path(rom_path)) catch { std.sys.IoError { .. } => return LIMIT_AUTO }
+    let at = position(limit_words(), (std.text.from_utf8(data) ?? "").trim())
+    if at < LIMIT_COUNT { at } else { LIMIT_AUTO }
+}
+
+/// A menu names the choice in status bits 24 to 26, counted from 1. The key
+/// takes the next one. Returns what to tell the player, or nothing.
+priv fn choose_limit(mut limit: u64, rom_path: str, status: u64, edge: u64) -> str needs { std.sys.Fs } {
+    let named = (status >> 24) & 7
+    if named > 0 && named <= LIMIT_COUNT {
+        limit = named - 1
+    } else if (edge & FRAME_LIMIT) != 0 {
+        limit = (limit + 1) % LIMIT_COUNT
+    } else { return "" }
+    let kept = rom_path.is_empty() || write_file(limit_path(rom_path), std.bytes.of_str("${limit_words()[limit]}\n"))
+    if !kept { return "Could not keep the frame limit" }
+    if limit == LIMIT_AUTO { "Frame limit: automatic" } else { "Frame limit: ${LIMITS[limit]} a second" }
+}
+
+/// Shares out pictures evenly. It starts so that the first one shows.
+priv const FULL_RATION: u64 = 60
+
+/// Whether a picture may show, `passed` frames of the console after the one
+/// before it. What is left over counts for the next, since games are not quite regular.
+priv fn picture_due(mut ration: u64, limit: u64, passed: u64) -> bool {
+    ration = std.num.min(ration + LIMITS[limit] * passed, 2 * FULL_RATION - 1)
+    if ration < FULL_RATION { return false }
+    ration -= FULL_RATION
+    true
+}
+
+test "a frame limit spreads pictures evenly" {
+    // The choice, how often the game makes a picture, and how many show in a second.
+    for one in [[LIMIT_AUTO, 1, 60], [LIMIT_NONE, 2, 30], [2u64, 1, 30], [2, 2, 30], [3, 1, 20], [3, 2, 20], [3, 3, 20], [2, 3, 20]] {
+        let ration = FULL_RATION
+        let shown: u64 = 0
+        let gap: u64 = 0
+        for _ in 0..600 / one[1] {
+            gap += one[1]
+            if picture_due(mut ration, one[0], one[1]) {
+                shown += 1
+                gap = 0
+            }
+            assert gap <= 4
+        }
+        assert shown >= one[2] * 10 && shown <= one[2] * 10 + 1
+    }
+    // A game that makes 30 pictures a second, but not quite regularly, loses none.
+    let ration = FULL_RATION
+    for i in 0..100u64 { assert picture_due(mut ration, 2, if i % 2 == 0 { 3 } else { 1 }) }
+}
+
+test "the frame limit is kept for each game" {
+    provide { std.sys.MemFs } {
+        let limit = load_limit("a.gba")
+        assert limit == LIMIT_AUTO && choose_limit(mut limit, "a.gba", 0, PAUSE).is_empty()
+        assert choose_limit(mut limit, "a.gba", 3 << 24, 0) == "Frame limit: 30 a second" && load_limit("a.gba") == 2
+        assert load_limit("b.gba") == LIMIT_AUTO && load_limit("") == LIMIT_AUTO
+        assert choose_limit(mut limit, "a.gba", 0, FRAME_LIMIT).contains("20") && load_limit("a.gba") == 3
+        assert choose_limit(mut limit, "a.gba", 0, FRAME_LIMIT).contains("automatic") && load_limit("a.gba") == LIMIT_AUTO
+        // Without a cartridge it lasts until the player closes.
+        assert choose_limit(mut limit, "", 2 << 24, 0).contains("60") && limit == LIMIT_NONE
+        let _ = write_file(limit_path("a.gba"), [255, 1])
+        assert load_limit("a.gba") == LIMIT_AUTO
+    }
+}

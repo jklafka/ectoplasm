@@ -5,6 +5,7 @@ typedef enum {
     menuNothing, menuSettings, menuLibrary, menuOpen, menuShape, menuPair, menuForget, menuPause, menuMute, menuVolume, menuUndo,
     menuSave = 32, // Plus the number of a slot.
     menuLoad = 64, // The same.
+    menuLimit = 96, // Plus the choice, as in src/limits.blood.
 } MenuCommand;
 
 // Add the menus once SDL has a window. `shape` tells whether pixels have

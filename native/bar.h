@@ -28,4 +28,5 @@ void bar_set_volume(double volume);
 bool bar_paused(void);              // What the player reported last.
 bool bar_muted(void);
 int bar_slot(void);                 // The save state slot in use.
+int bar_limit(void);                // The frame limit: 0 automatic, 1 none, 2 for 30 and 3 for 20 a second.
 float bar_gain(void);               // The same as a factor for the sound.

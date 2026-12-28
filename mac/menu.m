@@ -46,9 +46,10 @@ static void add(NSMenu *list, NSString *command, NSString *key, NSInteger tag) {
     if (item.tag == menuPause) item.title = bar_paused() ? @"Resume" : @"Pause";
     if (item.tag == menuMute) item.state = bar_muted();
     if (item.tag == menuUndo) return cartridge.length > 0;
-    if (item.tag >= menuLoad) return stateDate(item.tag - menuLoad) != nil;
-    if (item.tag == menuSave) return NO; // The automatic slot is not for saving.
-    if (item.tag >= menuSave) return cartridge.length > 0;
+    if (item.tag >= menuLimit) item.state = item.tag - menuLimit == bar_limit();
+    else if (item.tag >= menuLoad) return stateDate(item.tag - menuLoad) != nil;
+    else if (item.tag == menuSave) return NO; // The automatic slot is not for saving.
+    else if (item.tag >= menuSave) return cartridge.length > 0;
     return YES;
 }
 
@@ -162,7 +163,12 @@ void menu_open(bool (*shape)(void), const char *folder, void (*play)(const char 
     saveTo = addList(states, @"Save To");
     loadFrom = addList(states, @"Load From");
     [menu nameSlot];
-    add(addMenu(@"View", 5), @"Television Pixel Shape", @"", menuShape);
+    NSMenu *view = addMenu(@"View", 5);
+    add(view, @"Television Pixel Shape", @"", menuShape);
+    NSMenu *limits = [[NSMenu alloc] initWithTitle:@"Frame Limit"];
+    [view addItemWithTitle:limits.title action:nil keyEquivalent:@""].submenu = limits;
+    NSArray *names = @[@"Automatic", @"60 (Every Picture)", @"30", @"20"];
+    for (NSUInteger i = 0; i < names.count; ++i) add(limits, names[i], @"", menuLimit + i);
     NSMenu *devices = addMenu(@"Devices", 6);
     add(devices, @"Pair with Other Device…", @"", menuPair);
     add(devices, @"Forget Paired Devices", @"", menuForget);

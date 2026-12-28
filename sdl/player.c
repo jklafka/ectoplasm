@@ -535,6 +535,7 @@ static int waitingSamples(void) { return stream ? SDL_GetAudioStreamQueued(strea
 // pause, save state, load state and mute. Bits 12 to 16 are about other
 // devices: pair, stop pairing, yes, no and forget them all. Bit 17 undoes a
 // load. Bit 18 saves a state and 19 loads one, in the slot that bits 20 to 23 name.
+// Bits 24 to 26 choose a frame limit, counted from 1.
 uint64_t gba_window_poll(void) {
     SDL_zeroa(taps);
     Uint64 now = SDL_GetTicksNS();
@@ -574,7 +575,8 @@ uint64_t gba_window_poll(void) {
         case menuUndo: answers |= 1 << 17; break;
         case menuNothing: break;
         default: // Bit 18 saves and 19 loads, with the slot from bit 20.
-            if (command >= menuLoad) answers |= 1 << 19 | (Uint64)(command - menuLoad) << 20;
+            if (command >= menuLimit) answers |= (Uint64)(command - menuLimit + 1) << 24;
+            else if (command >= menuLoad) answers |= 1 << 19 | (Uint64)(command - menuLoad) << 20;
             else answers |= 1 << 18 | (Uint64)(command - menuSave) << 20;
     }
     answers |= devices_take();
@@ -711,7 +713,6 @@ void gba_window_present(const uint8_t *pixels, size_t length) {
 
 // What is left to hear, where 1000 is the right amount.
 uint64_t gba_window_sound_left(void) { return playing ? (uint64_t)waitingSamples() * 1000 / target : 1000; }
-uint64_t gba_window_drawing(void) { return 0; } // Leave out pictures only when behind.
 
 uint64_t gba_window_audio(const int16_t *samples, size_t count) {
     if (!stream) {
@@ -760,7 +761,6 @@ uint64_t gba_window_pointer(void) { return 0; }
 uint64_t gba_window_touch(void) { return 0; }
 uint64_t gba_window_stick(void) { return 0; }
 uint64_t gba_window_sound_left(void) { return 1000; }
-uint64_t gba_window_drawing(void) { return 0; }
 uint64_t gba_window_copy(const uint8_t *from, size_t fromLength, const uint8_t *to, size_t toLength) {
     (void)from, (void)fromLength, (void)to, (void)toLength;
     return 0;
