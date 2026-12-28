@@ -361,6 +361,21 @@ closes and continues the built-in game on Linux.
 Not tried: clicking the Games menu by hand. A program checked its entries and
 what they open.
 
+## Smaller games
+
+Cartridges in the player's folder are cut into pieces of 64 KB, and each is compressed by code in Blood. A game reads
+only the pieces that it needs. An independent program unpacked every 50th piece of the two larger games below and found the original.
+
+| Game | Before | After | Time on an Apple M4 |
+|---|---|---|---|
+| Fire Emblem Fates | 2,147 MB | 1,717 MB | 12 s |
+| Majora's Mask 3D | 1,074 MB | 599 MB | 4 s |
+| Ocarina of Time 3D | 537 MB | 343 MB | 3 s |
+| Fire Emblem: The Binding Blade | 16.8 MB | 6.0 MB | 0.2 s |
+
+The three 3DS games ran for 1,500 to 1,800 frames from both files with the same machine and picture. *Majora's Mask* and *Fates* needed under
+1% more processor cycles. In the iPhone simulator the bar was seen and the game started after it. Not measured: the time on a real iPhone.
+
 ## Paired devices
 
 Synthetic tests cover the encrypted channel, codes, pairing, both answers to
@@ -524,7 +539,9 @@ project under the MIT license, so their code is not copied.
 
 1. **Cooler 3DS games on the iPhone.** With drawing on the graphics chip, an iPhone 16 Pro Max takes longer to get warm and gets less
    warm, but still warm. The programs for corners have become cheaper since then. What remains is mostly the game's own processor.
-2. **Touch controls that can be moved** on the iPhone. An idea for later.
+2. **The first chapters of Fire Emblem Fates**, to find what else 3DS games need.
+3. **Rewind and sharing for 3DS games**, which the older consoles have.
+4. **Touch controls that can be moved** on the iPhone. An idea for later.
 
 ## Next milestones
 

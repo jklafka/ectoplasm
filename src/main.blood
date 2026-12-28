@@ -60,6 +60,18 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
     if args.len() == 2 && args[0] == "--speed" {
         provide { Chip, std.tasks.PoolTasks } { return try_speed(args[1])? }
     }
+    if args.len() == 2 && args[0] == "--pack" {
+        provide { std.tasks.PoolTasks } {
+            if pack_cart(args[1]) { return 0 }
+        }
+        std.sys.Stdio.eprintln("The file could not be packed, or it is packed already. It was left as it is.")
+        return 1
+    }
+    if args.len() == 3 && args[0] == "--unpack" {
+        if unpack_cart(args[1], args[2])? { return 0 }
+        std.sys.Stdio.eprintln("The cartridge is damaged.")
+        return 1
+    }
     // Nintendo 3DS cartridges without a window.
     if args.len() >= 3 && args[0] == "--ctr" {
         provide { Chip, std.tasks.PoolTasks } { return try_ctr(args)? }
@@ -75,11 +87,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
         return 0
     }
     if args.len() > 2 || (args.len() > 0 && args[0].starts_with("-")) {
-        std.sys.Stdio.eprintln("usage: ectoplasm --diff-mgba LIB ROM FRAMES:KEYS... | ectoplasm [--probe] [ROM [ticks]] | ectoplasm --replay ROM FRAMES:KEYS... > frame.ppm  |  ectoplasm --play [ROM]  |  ectoplasm --speed ROM  |  ectoplasm --controls  |  ectoplasm --state-image STATE > frame.ppm  |  ectoplasm --demo-rom or --paddle-rom > ROM")
+        std.sys.Stdio.eprintln("usage: ectoplasm --diff-mgba LIB ROM FRAMES:KEYS... | ectoplasm [--probe] [ROM [ticks]] | ectoplasm --replay ROM FRAMES:KEYS... > frame.ppm  |  ectoplasm --play [ROM]  |  ectoplasm --speed ROM  |  ectoplasm --pack ROM  |  ectoplasm --unpack ROM ORIGINAL  |  ectoplasm --controls  |  ectoplasm --state-image STATE > frame.ppm  |  ectoplasm --demo-rom or --paddle-rom > ROM")
         return 2
     }
     let budget: u64 = if args.len() == 2 { std.num.parse_u64(args[1]) ?? 0 } else { 4000000 }
-    let cart = if args.len() == 0 { demo() } else { std.sys.Fs.read(args[0])? }
+    let cart = if args.len() == 0 { demo() } else { read_whole(args[0])? }
     if budget == 0 || cart.len() < 4 || cart.len() > 0x2000000 {
         std.sys.Stdio.eprintln("Expected a 4-byte to 32 MiB ROM and a positive tick count.")
         return 2

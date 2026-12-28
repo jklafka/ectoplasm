@@ -37,6 +37,8 @@ enum { sameSize, largeTop, oneScreen };
     UIView *picture, *lower; // The second screen of a Nintendo 3DS.
     ControlPad *pad;
     UILabel *notice, *speed;
+    UIAlertController *work; // While a game is made smaller.
+    UIProgressView *done;
     UIButton *games;
     PausingButton *menu;
     UIButton *swap; // Shows the other one of two screens.
@@ -445,6 +447,34 @@ enum { sameSize, largeTop, oneScreen };
 - (void)showPaused:(BOOL)paused {
     [hold setImage:[UIImage systemImageNamed:paused ? @"play.fill" : @"pause.fill"] forState:UIControlStateNormal];
     hold.accessibilityLabel = paused ? @"Resume" : @"Pause";
+}
+
+- (void)showProgress:(NSString *)game part:(float)part {
+    if (part >= 1) {
+        if (!work) return;
+        [work dismissViewControllerAnimated:YES completion:nil];
+        work = nil;
+        [self alertIsOpen:NO];
+        return;
+    }
+    if (!work) {
+        if (self.presentedViewController) return; // The library is still going away.
+        work = [UIAlertController alertControllerWithTitle:@"Making this game take less space"
+            message:[game stringByAppendingString:@"\n\n"] preferredStyle:UIAlertControllerStyleAlert];
+        [work addAction:[UIAlertAction actionWithTitle:@"Not Now" style:UIAlertActionStyleCancel handler:^(UIAlertAction *_) {
+            host_stop_work();
+        }]];
+        done = [UIProgressView new];
+        done.translatesAutoresizingMaskIntoConstraints = NO;
+        [work.view addSubview:done];
+        [NSLayoutConstraint activateConstraints:@[
+            [done.leadingAnchor constraintEqualToAnchor:work.view.leadingAnchor constant:24],
+            [done.trailingAnchor constraintEqualToAnchor:work.view.trailingAnchor constant:-24],
+            [done.bottomAnchor constraintEqualToAnchor:work.view.bottomAnchor constant:-72]]];
+        [self alertIsOpen:YES];
+        [self presentViewController:work animated:YES completion:nil];
+    }
+    done.progress = part;
 }
 
 - (void)showNotice:(NSString *)text { notice.text = text; }

@@ -24,3 +24,20 @@ pub fn speed_run(path: [u8]) -> u8 {
         }
     }
 }
+
+/// Whether two files hold the same cartridge, packed or not. The start of a large
+/// one holds checksums of the rest.
+@export("gba_player_same")
+pub fn same_cartridge(a: [u8], b: [u8]) -> u8 {
+    let one = std.text.from_utf8_slice(a) ?? ""
+    let two = std.text.from_utf8_slice(b) ?? ""
+    provide { std.os.Libc } {
+        provide { std.sys.SystemFs } {
+            try {
+                if cart_size(one)? != cart_size(two)? { return 0 }
+                let part = if is_ctr(read_part(one, 0, UNIT).view_of()) { 32768 } else { cart_size(one)? }
+                if read_part(one, 0, part) == read_part(two, 0, part) { 1 } else { 0 }
+            } catch { std.sys.IoError { .. } => 0 }
+        }
+    }
+}

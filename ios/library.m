@@ -33,11 +33,11 @@ static BOOL isCartridge(NSString *name) {
     return [@[@"gba", @"gb", @"gbc", @"nes", @"sfc", @"smc", @"3ds", @"cci", @"cxi"] containsObject:name.pathExtension.lowercaseString];
 }
 
-// The first bytes of a cartridge hold checksums of the rest.
-static BOOL sameStart(NSString *path, NSData *data) {
-    NSData *own = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedAlways error:nil];
-    NSRange start = NSMakeRange(0, MIN(data.length, 32768));
-    return own.length == data.length && [[own subdataWithRange:start] isEqual:[data subdataWithRange:start]];
+// Own copies take less space, so their bytes differ from the original's.
+extern uint8_t gba_player_same(const uint8_t *a, size_t a_length, const uint8_t *b, size_t b_length);
+static BOOL sameGame(NSString *own, NSString *other) {
+    const char *a = own.fileSystemRepresentation, *b = other.fileSystemRepresentation;
+    return gba_player_same((const uint8_t *)a, strlen(a), (const uint8_t *)b, strlen(b));
 }
 
 + (NSString *)import:(NSURL *)file problem:(NSString **)problem {
@@ -68,7 +68,7 @@ static BOOL sameStart(NSString *path, NSData *data) {
         NSString *own = i == 1 ? name : [NSString stringWithFormat:@"%@ %d.%@", name.stringByDeletingPathExtension, i, name.pathExtension];
         path = [self.folder stringByAppendingPathComponent:own];
         if (![files fileExistsAtPath:path]) break;
-        if (large ? sameStart(path, data) : [[NSData dataWithContentsOfFile:path] isEqual:data]) {
+        if (sameGame(path, file.path)) {
             if (scoped) [file stopAccessingSecurityScopedResource];
             return path;
         }
@@ -118,7 +118,7 @@ static BOOL sameStart(NSString *path, NSData *data) {
     if ([NSUserDefaults.standardUserDefaults boolForKey:@"HomeMusicOff"]) return;
     NSString *path = [Library.folder stringByAppendingPathComponent:@"home.wav"];
     NSURL *url = [NSFileManager.defaultManager fileExistsAtPath:path] ? [NSURL fileURLWithPath:path]
-        : [NSBundle.mainBundle URLForResource:@"home" withExtension:@"wav"];
+        : [NSBundle.mainBundle URLForResource:@"home" withExtension:@"caf"];
     if (!url) return;
     music = [[AVAudioPlayer alloc] initWithContentsOfURL:url error:nil];
     music.numberOfLoops = -1;

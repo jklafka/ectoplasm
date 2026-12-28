@@ -11,6 +11,8 @@ priv extern service Window {
     fn sound_left() -> u64 = "gba_window_sound_left"
     fn copy_file(from: [u8], to: [u8]) -> u64 = "gba_window_copy"
     fn chosen(mut path: [u8]) -> u64 = "gba_window_chosen"
+    /// Show how many thousandths of the work on a game are done. Zero stops it.
+    fn progress(name: [u8], part: u64) -> u64 = "gba_window_progress"
     fn tell(text: [u8]) = "gba_window_tell"
     fn importing() -> u64 = "gba_window_importing"
     fn library(name: [u8]) -> u64 = "gba_window_library"
@@ -270,6 +272,7 @@ priv fn play_all(first: Option<str>, games: str, config: str, history: u64) -> u
         std.sys.Stdio.eprintln(problem)
         return 2
     }
+    shrink_game(games, path)
     let sync = new_sync(games, device_name())
     load_peers(mut sync)
     defer close_sync(mut sync)
@@ -305,6 +308,7 @@ priv fn play_all(first: Option<str>, games: str, config: str, history: u64) -> u
         if reason.is_empty() {
             picking = importing
             path = if is_ctr(data.view_of()) { own_ctr_copy(games, next) } else { own_copy(games, next, data) }
+            shrink_game(games, path)
             if importing {
                 focus = file_name(path)
                 if games.is_empty() || path != "$games/$focus" || focus.starts_with(".") {

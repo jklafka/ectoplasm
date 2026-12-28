@@ -6,6 +6,7 @@
 #include "../native/bar.h"
 #import <QuartzCore/QuartzCore.h>
 #include <pthread.h>
+#include <stdatomic.h>
 
 // From the Blood library.
 extern uint8_t gba_player_run(const uint8_t *path, size_t length, const uint8_t *games, size_t games_length,
@@ -273,6 +274,26 @@ uint64_t gba_window_copy(const uint8_t *from, size_t fromLength, const uint8_t *
         return [NSFileManager.defaultManager copyItemAtPath:text(from, fromLength) toPath:text(to, toLength) error:nil];
     }
 }
+static atomic_bool unwanted;
+void host_stop_work(void) { unwanted = true; }
+
+uint64_t gba_window_progress(const uint8_t *name, size_t length, uint64_t part) {
+    @autoreleasepool {
+        static double since;
+        if (!part) {
+            since = CACurrentMediaTime();
+            unwanted = false;
+        }
+        // Small games are done before anyone could read about it.
+        if (CACurrentMediaTime() - since > 0.4 || part >= 1000) {
+            NSString *game = text(name, length);
+            float share = unwanted ? 1 : part / 1000.0f;
+            onScreen(^{ [screen showProgress:game part:share]; });
+        }
+        return !unwanted;
+    }
+}
+
 uint64_t gba_window_has_time(void) { return CACurrentMediaTime() < deadline + 0.012; }
 
 // Copy the chosen cartridge's path and forget it. Zero means it is too long.
