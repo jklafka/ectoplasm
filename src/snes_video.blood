@@ -468,10 +468,29 @@ priv fn draw_matrix(mut v: SnesVideo, line: u64) {
     }
 }
 
+/// Width and height of the small and large sprite, for each size choice.
+priv const SNES_OBJECT_SIZES: [u64; 16] = [0x0808, 0x1010, 0x0808, 0x2020, 0x0808, 0x4040, 0x1010, 0x2020,
+    0x1010, 0x4040, 0x2020, 0x4040, 0x1020, 0x2040, 0x1020, 0x2020]
+
+/// Sprites of which some part is on the screen.
+priv fn snes_sprites(v: SnesVideo) -> u64 {
+    if ((v.r[0x2c] | v.r[0x2d]) & 16) == 0 { return 0 }
+    let bottom: u64 = if (v.r[0x33] & 4) != 0 { 239 } else { 224 }
+    let count: u64 = 0
+    for i in 0..128 {
+        let more = (v.oam[512 + i / 4].to_u64() >> ((i & 3) * 2)) & 3
+        let size = SNES_OBJECT_SIZES[(v.r[1] >> 5) * 2 + (more >> 1)]
+        let x = v.oam[i * 4].to_u64() | ((more & 1) << 8)
+        let y = v.oam[i * 4 + 1].to_u64()
+        if y >= bottom && y + (size & 255) <= 256 { continue }
+        if x >= 256 && x + (size >> 8) <= 512 { continue }
+        count += 1
+    }
+    count
+}
+
 /// At most 32 sprites and 34 tiles fit on one line. Earlier sprites win.
 priv fn draw_sprites(mut v: SnesVideo, y: u64) {
-    let sizes: [u64; 16] = [0x0808, 0x1010, 0x0808, 0x2020, 0x0808, 0x4040, 0x1010, 0x2020,
-        0x1010, 0x4040, 0x2020, 0x4040, 0x1020, 0x2040, 0x1020, 0x2020]
     let choice = v.r[1]
     let tiles = (choice & 7) << 14
     let gap = (((choice >> 3) & 3) + 1) << 13
@@ -481,7 +500,7 @@ priv fn draw_sprites(mut v: SnesVideo, y: u64) {
     for n in 0..128 {
         let i = (start + n) & 127
         let more = (v.oam[512 + i / 4].to_u64() >> ((i & 3) * 2)) & 3
-        let size = sizes[(choice >> 5) * 2 + (more >> 1)]
+        let size = SNES_OBJECT_SIZES[(choice >> 5) * 2 + (more >> 1)]
         let height = size & 255
         let row = (y + 256 - v.oam[i * 4 + 1].to_u64()) & 255
         if row >= (if (v.r[0x33] & 2) != 0 { height / 2 } else { height }) { continue }
@@ -500,7 +519,7 @@ priv fn draw_sprites(mut v: SnesVideo, y: u64) {
     for n in 0..count {
         let i = found[count - 1 - n]
         let more = (v.oam[512 + i / 4].to_u64() >> ((i & 3) * 2)) & 3
-        let size = sizes[(choice >> 5) * 2 + (more >> 1)]
+        let size = SNES_OBJECT_SIZES[(choice >> 5) * 2 + (more >> 1)]
         let height = size & 255
         let columns = size >> 11
         let x = v.oam[i * 4].to_u64() | ((more & 1) << 8)

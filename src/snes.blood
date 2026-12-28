@@ -63,6 +63,7 @@ priv struct SnesBus {
 priv struct Snes {
     priv cpu: Cpu816
     priv bus: SnesBus
+    priv load: Load
 }
 
 priv const PAGE_NONE: u64 = 0
@@ -246,7 +247,7 @@ priv fn snes_boot(cart: Vec<u8>) -> Snes {
     for i in 0..128 { bus.dma[i] = 255 }
     let cpu = new_cpu816()
     reset816(mut cpu, mut bus)
-    Snes { cpu: cpu, bus: bus }
+    Snes { cpu: cpu, bus: bus, load: new_load() }
 }
 
 /// Reads and writes without the time they take.
@@ -711,7 +712,13 @@ priv fn snes_frame(mut s: Snes, pad: u64) -> bool {
             s.cpu.nmi = true
         }
         s.cpu.irq = s.bus.irq_flag || s.bus.fx.irq || sa1_calls(s.bus.sa1)
+        if load_due(s.load, s.bus.clock, 1364) { snes_load_sample(mut s) }
     }
     sound_sync(mut s.bus)
     !s.cpu.stopped
+}
+
+priv fn snes_load_sample(mut s: Snes) {
+    let c = s.cpu
+    load_sample(mut s.load, s.bus.clock, c.waiting || c.stopped, c.pc, c.pb | (c.s << 8) | (c.x << 24), c.y)
 }

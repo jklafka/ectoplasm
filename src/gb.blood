@@ -64,6 +64,7 @@ priv struct GbBus {
 priv struct Gb {
     priv cpu: GbCpu
     priv bus: GbBus
+    priv load: Load
 }
 
 priv const GB_FRAME: u64 = 70224
@@ -127,7 +128,7 @@ priv fn gb_boot(cart: Vec<u8>) -> Gb {
     for i in 0..12 { bus.io[setup[i * 2]] = setup[i * 2 + 1].to_u8() }
     let r: [u64; 8] = if color { [0, 0, 0xff, 0x56, 0, 0x0d, 0x80, 0x11] } else { [0, 0x13, 0, 0xd8, 1, 0x4d, 0xb0, 1] }
     gb_stat(mut bus)
-    Gb { cpu: GbCpu { r: r, sp: 0xfffe, pc: 0x100, enabled: false, enabling: false, halted: false, repeat: false, stopping: false, jammed: false }, bus: bus }
+    Gb { cpu: GbCpu { r: r, sp: 0xfffe, pc: 0x100, enabled: false, enabling: false, halted: false, repeat: false, stopping: false, jammed: false }, bus: bus, load: new_load() }
 }
 
 /// One access. The timer follows the processor's speed, the rest does not.
@@ -446,6 +447,7 @@ priv fn gb_frame(mut g: Gb, pad: u64) -> bool {
         let pending = gb_reg(g.bus, 0x0f) & gb_reg(g.bus, 0xff) & 31
         let answered = gb_step(mut g.cpu, mut g.bus, pending)
         if answered != 0 { g.bus.io[0x0f] = (gb_reg(g.bus, 0x0f) & (255 ^ answered)).to_u8() }
+        if load_due(g.load, g.bus.clock, 456) { gb_load_sample(mut g) }
         if g.cpu.stopping {
             // STOP changes speed when the Color was asked to prepare for it.
             g.cpu.stopping = false
@@ -459,6 +461,25 @@ priv fn gb_frame(mut g: Gb, pad: u64) -> bool {
     }
     gb_sound_catch(mut g.bus)
     !g.cpu.jammed
+}
+
+priv fn gb_load_sample(mut g: Gb) {
+    let c = g.cpu
+    let pairs = gb_pair(c, 0) | (gb_pair(c, 1) << 16) | (gb_pair(c, 2) << 32)
+    load_sample(mut g.load, g.bus.clock, c.halted, c.pc, c.sp, pairs)
+}
+
+priv fn gb_sprites(b: GbBus) -> u64 {
+    let control = gb_reg(b, 0x40)
+    if control < 128 || (control & 2) == 0 { return 0 }
+    let height: u64 = if (control & 4) != 0 { 16 } else { 8 }
+    let count: u64 = 0
+    for i in 0..40 {
+        let y = b.oam[i * 4].to_u64()
+        let x = b.oam[i * 4 + 1].to_u64()
+        if y < 160 && y + height > 16 && x > 0 && x < 168 { count += 1 }
+    }
+    count
 }
 
 priv fn visit_gb(mut g: Gb, mut c: Codec) {
@@ -549,6 +570,8 @@ impl Console for Gb {
     fn is_plausible(c: Gb) -> bool { gb_plausible(c) }
     fn state_version() -> u64 { 0x301 }
     fn clock(c: Gb) -> u64 { c.bus.clock }
+    fn idle_clocks(c: Gb) -> u64 { c.load.idle }
+    fn sprites(c: Gb) -> u64 { gb_sprites(c.bus) }
     fn frame_clocks(c: Gb) -> u64 { GB_FRAME }
     fn clock_rate(c: Gb) -> u64 { 4194304 }
     fn width() -> u64 { 160 }
