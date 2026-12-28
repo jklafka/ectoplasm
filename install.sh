@@ -17,12 +17,24 @@ curl -fsSL --retry 3 -o "$work/Ectoplasm.zip" \
 ditto -xk "$work/Ectoplasm.zip" "$work/new"
 codesign --verify --strict "$work/new/Ectoplasm.app"
 
-# Replace the old copy only once the new one is complete. An open one keeps
-# running from the files it has.
+# Replace the old copy only once the new one is complete. An open app needs its
+# old copy until it quits, as macOS shows no file dialogs for an app without
+# files. -a includes the app that started this script.
+open=$(pgrep -af "^$folder/Ectoplasm.app/Contents/MacOS/" || true)
 [ ! -e "$folder/Ectoplasm.app" ] || mv "$folder/Ectoplasm.app" "$work/old.app"
 if ! mv "$work/new/Ectoplasm.app" "$folder/Ectoplasm.app"; then
     [ ! -e "$work/old.app" ] || mv "$work/old.app" "$folder/Ectoplasm.app"
     exit 1
 fi
 echo "Installed $folder/Ectoplasm.app"
+if [ -n "$open" ]; then
+    trap - EXIT
+    (
+        trap '' HUP
+        for app in $open; do
+            while kill -0 "$app" 2>/dev/null; do sleep 5; done
+        done
+        rm -rf "$work"
+    ) < /dev/null > /dev/null 2>&1 &
+fi
 [ -n "$ECTOPLASM_QUIET" ] || open "$folder/Ectoplasm.app"
