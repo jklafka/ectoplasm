@@ -320,6 +320,12 @@ priv fn visit_pica(mut g: Pica, mut c: Codec) {
 }
 
 priv fn visit_ctr(mut m: Ctr, mut c: Codec) {
+    visit_most(mut m, mut c)
+    visit_words(mut m.cpu.memory.words, mut c)
+}
+
+/// All but the words of memory and what states did not have at first.
+priv fn visit_most(mut m: Ctr, mut c: Codec) {
     visit_arm(mut m.cpu, mut c)
     let things = entries(mut c, m.things.len(), 104)
     if c.loading {
@@ -348,7 +354,6 @@ priv fn visit_ctr(mut m: Ctr, mut c: Codec) {
     visit_pica(mut m.gpu, mut c)
     word(mut c, mut m.cpu.memory.spare)
     visit_table(mut m.cpu.memory.table, mut c)
-    visit_words(mut m.cpu.memory.words, mut c)
 }
 
 /// Numbers that a game cannot reach would stop the emulator later.

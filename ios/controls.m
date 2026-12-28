@@ -113,7 +113,6 @@ static void place(PadButton *b, CGFloat x, CGFloat y, CGFloat width, CGFloat hei
     CGFloat row = bottom - 22;
     CGFloat step = wide ? 70 : area.size.width / 4;
     place(buttons[8], left + step / 2, row, 60, 36);
-    buttons[8].hidden = self.circle; // Nintendo 3DS games cannot go back.
     place(buttons[6], left + step * 1.5, row, 64, 36);
     place(buttons[7], right - step * 1.5, row, 64, 36);
     place(buttons[9], right - step / 2, row, 60, 36);

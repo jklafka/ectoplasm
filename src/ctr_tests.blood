@@ -950,3 +950,35 @@ test "the short ways through the 3DS processor match the long ones" {
         }
     } }
 }
+
+test "3DS games go back to exactly where they were" {
+    provide { Chip, std.tasks.PoolTasks, std.sys.MemFs } {
+        // Count in one page and write the count all over it, for ever.
+        let c = ctr_program([0xe3a00602, 0xe2811001, 0xe201200f, 0xe7801102, 0xeafffffb])
+        let mark = ctr_mark(c.program)
+        let r = new_ctr_rewind(1 << 20)
+        let states: Vec<Vec<u8>> = []
+        for i in 0..5 * CTR_STEP + 7 {
+            assert ctr_frame(mut c)
+            remember_ctr(mut r, mut c)
+            if i % CTR_STEP == 0 { states.push(save_ctr_state(mut c, mark)) }
+        }
+        assert states.len() == 6 && states[4] != states[5]
+        // First to the newest snapshot, then to the ones before it.
+        while states.try_pop() is .Some(state) {
+            assert step_back_ctr(mut r, mut c)
+            assert save_ctr_state(mut c, mark) == state
+        }
+        assert !step_back_ctr(mut r, mut c)
+        // It goes on from there, and keeps no more than it may.
+        r.limit = 100
+        for _ in 0..4 * CTR_STEP {
+            assert ctr_frame(mut c)
+            remember_ctr(mut r, mut c)
+        }
+        assert r.steps.len() == 1 && step_back_ctr(mut r, mut c)
+        let none = new_ctr_rewind(0)
+        remember_ctr(mut none, mut c)
+        assert !step_back_ctr(mut none, mut c)
+    }
+}
