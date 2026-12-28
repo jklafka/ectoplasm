@@ -325,8 +325,8 @@ enum { sameSize, largeTop, oneScreen };
     NSString *problem = nil;
     NSString *path = [Library import:file problem:&problem];
     UINavigationController *sheet = (id)self.presentedViewController;
-    if (path && [sheet isKindOfClass:UINavigationController.class] && [sheet.topViewController isKindOfClass:Library.class]) {
-        [(Library *)sheet.topViewController reveal:path.lastPathComponent];
+    if ([sheet isKindOfClass:UINavigationController.class] && [sheet.topViewController isKindOfClass:Library.class]) {
+        [(Library *)sheet.topViewController showImport:path problem:problem];
     } else if (path) [self showGamesAt:path.lastPathComponent home:NO];
     else [self tell:@"This file cannot be used." message:problem];
 }

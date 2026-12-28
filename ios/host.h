@@ -56,6 +56,6 @@ void host_screen(id<HostScreen> screen);
 + (NSString *)import:(NSURL *)file problem:(NSString **)problem;
 @property BOOL initial;
 @property (copy) NSString *imported;
-- (void)reveal:(NSString *)name;
+- (void)showImport:(NSString *)path problem:(NSString *)problem;
 @property (copy) void (^choose)(NSString *path, BOOL resume);
 @end

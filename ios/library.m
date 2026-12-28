@@ -249,13 +249,7 @@ static BOOL sameStart(NSString *path, NSData *data) {
 - (void)documentPicker:(UIDocumentPickerViewController *)picker didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     NSString *problem = nil;
     NSString *path = [Library import:urls.firstObject problem:&problem];
-    if (!path) { [self finish:nil problem:problem]; return; }
-    [self reveal:path.lastPathComponent];
-}
-
-- (void)reveal:(NSString *)name {
-    self.imported = name;
-    [self reloadGames];
+    [self showImport:path problem:problem];
 }
 
 - (void)launch:(NSString *)path resume:(BOOL)resume {
@@ -264,7 +258,7 @@ static BOOL sameStart(NSString *path, NSData *data) {
     [self.presentingViewController dismissViewControllerAnimated:YES completion:nil];
 }
 
-- (void)finish:(NSString *)path problem:(NSString *)problem {
+- (void)showImport:(NSString *)path problem:(NSString *)problem {
     if (!path) {
         UIAlertController *error = [UIAlertController alertControllerWithTitle:@"This file cannot be used."
             message:problem preferredStyle:UIAlertControllerStyleAlert];
@@ -272,8 +266,13 @@ static BOOL sameStart(NSString *path, NSData *data) {
         [self presentViewController:error animated:YES completion:nil];
         return;
     }
+    self.imported = path.lastPathComponent;
+    [self reloadGames];
+}
+
+- (void)selectGame:(NSString *)path {
     NSString *state = [path stringByAppendingString:@".blood.state0"];
-    if (!path.length || ![NSFileManager.defaultManager attributesOfItemAtPath:state error:nil].fileSize) {
+    if (![NSFileManager.defaultManager attributesOfItemAtPath:state error:nil].fileSize) {
         [self launch:path resume:YES];
         return;
     }
@@ -309,6 +308,6 @@ static BOOL sameStart(NSString *path, NSData *data) {
 - (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)at {
     [table deselectRowAtIndexPath:at animated:YES];
     NSString *name = sections[at.section][at.row];
-    [self finish:[Library.folder stringByAppendingPathComponent:name] problem:nil];
+    [self selectGame:[Library.folder stringByAppendingPathComponent:name]];
 }
 @end

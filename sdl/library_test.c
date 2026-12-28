@@ -35,18 +35,27 @@ int main(int argc, char **argv) {
     assert(!music && !track);
     assert(SDL_RemovePath(song));
     SDL_free(song);
-    const char *files[] = {"z.gba", NULL};
+    char *state = NULL, *cart = NULL;
+    assert(SDL_asprintf(&state, "%s/z.gba.blood.state0", games) > 0);
+    assert(!SDL_GetPathInfo(state, NULL) && SDL_SaveFile(state, "x", 1));
+    assert(SDL_asprintf(&cart, "%s/z.gba", games) > 0);
+    const char *files[] = {cart, NULL};
     dialogDone(NULL, files, 0);
     assert(confirmGame() && gba_window_importing());
     uint8_t path[4096] = {0};
-    assert(gba_window_chosen(path, sizeof path) == 5);
+    assert(gba_window_chosen(path, sizeof path) == SDL_strlen(cart));
+    const uint8_t name[] = "z.gba";
     key(SDLK_ESCAPE); // Back from the imported console, then close Home.
     key(SDLK_ESCAPE);
-    assert(gba_window_library(path, 5) == 0);
-    key(SDLK_RETURN);
-    assert(gba_window_library(path, 5) == 1 && !gba_window_importing());
+    assert(gba_window_library(name, 5) == 0);
+    key(SDLK_RETURN); // Choose the highlighted cartridge.
+    key(SDLK_RETURN); // Only now should the resume prompt appear.
+    assert(gba_window_library(name, 5) == 1 && !gba_window_importing());
     assert(gba_window_chosen(path, sizeof path) > 5);
-    assert(SDL_strstr((char *)path, "/z.gba"));
+    assert(SDL_strcmp((char *)path, cart) == 0);
+    assert(SDL_RemovePath(state));
+    SDL_free(state);
+    SDL_free(cart);
     assert(menuHit(12, 188, 3, 4) == 3);
     assert(menuHit(12, 205, 3, 4) == -1);
     assert(menuHit(470, 347, 0, 4) == -1);
