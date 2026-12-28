@@ -15,6 +15,7 @@
     NSArray<NSString *> *titles;
     AVAudioPlayer *music;
     UIImageView *banner;
+    UILabel *version;
     NSTimer *breeze;
     CGContextRef canvas;
     Valley *landscape;
@@ -91,6 +92,16 @@ static BOOL sameGame(NSString *own, NSString *other) {
     banner.contentMode = UIViewContentModeScaleAspectFit;
     banner.accessibilityLabel = @"Ectoplasm";
     banner.isAccessibilityElement = YES;
+    version = [UILabel new];
+    version.text = [@"v" stringByAppendingString:[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]];
+    version.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightMedium];
+    version.textAlignment = NSTextAlignmentCenter;
+    version.textColor = UIColor.whiteColor;
+    version.backgroundColor = [UIColor colorWithRed:0.2 green:0.16 blue:0.35 alpha:0.85];
+    version.layer.cornerRadius = 9;
+    version.clipsToBounds = YES;
+    banner.accessibilityLabel = [@"Ectoplasm " stringByAppendingString:version.text];
+    [banner addSubview:version];
     self.tableView.tableHeaderView = banner;
     [self.tableView registerClass:UITableViewCell.class forCellReuseIdentifier:@"game"];
     if (!self.initial) self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose
@@ -167,6 +178,8 @@ static BOOL sameGame(NSString *own, NSString *other) {
         banner.frame = CGRectMake(0, 0, width, height);
         self.tableView.tableHeaderView = banner;
     }
+    CGFloat across = ceil(version.intrinsicContentSize.width) + 16;
+    version.frame = CGRectMake(width - across - 8 - self.view.safeAreaInsets.right, height - 26, across, 18);
 }
 
 - (UIMenu *)settings {

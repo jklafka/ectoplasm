@@ -345,6 +345,8 @@ it only from the top list of the library shown at startup, before any game, and 
 window is in front. Copies in a scratch folder and a local release server showed the restart, no
 restart with a game open, and a restart that waited until the window came to the front. The
 four hour timer itself was not waited for.
+The library shows its own version. While a newer one downloads the library and the title of a running game say so.
+A slow local server showed every step on a Mac. A test covers a finished and a failed download.
 
 Not tried: a real Linux desktop, Wayland, a real gamepad, audible sound, the
 open dialog, and the mGBA comparison on Linux.
