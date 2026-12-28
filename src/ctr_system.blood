@@ -61,6 +61,7 @@ priv struct System {
     /// A message to the program: what it is, a handle and the words with it.
     priv parcel: Vec<u32>
     priv typing: Typing
+    priv video: Video
     priv woken: bool
     priv files: Vec<SaveFile>
     priv formatted: bool
@@ -87,7 +88,7 @@ priv struct System {
 
 priv fn new_system() -> System {
     System { notified: NEVER, resumed: NEVER, lock: NEVER, graphics: NEVER, ready: NEVER, sensors: [NEVER; 5], sound: NEVER, sound_ready: NEVER,
-        graphics_page: 0, button_page: 0, capture: NEVER, infrared: NEVER, parcel: [], typing: new_typing(), woken: false, files: [], formatted: false, changed: false, changed_at: 0, format: [0; 4], archives: [],
+        graphics_page: 0, button_page: 0, capture: NEVER, infrared: NEVER, parcel: [], typing: new_typing(), video: new_video(), woken: false, files: [], formatted: false, changed: false, changed_at: 0, format: [0; 4], archives: [],
         shown: [Shown { at: 0, stride: 720, format: 1 }; 2], keys: 0, stick: 0, touch: 0, updates: 0, motion: 0, later: [], sound_on: false, sound_at: FOREVER, pipe: [], speech: new_speech(), sound_from: 0 }
 }
 
@@ -191,6 +192,8 @@ priv fn serve_request(mut c: Ctr, at: u64) needs { Chip, std.tasks.Tasks, std.sy
         serve_sound(mut c, command)
     } else if name == "ir:USER" {
         serve_infrared(mut c, command)
+    } else if name == "y2r:u" {
+        serve_video(mut c, command)
     } else if name == "err:f" {
         let why = request_word(mut c, 2)
         stop(mut c, "The program reports error ${hex(why.to_u64())}")
