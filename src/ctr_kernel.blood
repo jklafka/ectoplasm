@@ -392,10 +392,7 @@ priv fn ctr_frame(mut c: Ctr) -> bool needs { Chip, std.tasks.Tasks, std.sys.Fs 
             c.idle += soon - c.ticks
             c.ticks = soon
         }
-        while c.ticks < soon && c.cpu.call == 0 && !c.cpu.unknown {
-            arm_step(mut c.cpu)
-            c.ticks += 1
-        }
+        if c.ticks < soon && c.cpu.call == 0 && !c.cpu.unknown { c.ticks += arm_go(mut c.cpu, soon - c.ticks) }
         if c.cpu.unknown {
             let at = c.cpu.next - (if c.cpu.thumb { 2 } else { 4 })
             stop(mut c, "Unknown instruction ${hex(read32(mut c.cpu.memory, at).to_u64())} at ${hex(at.to_u64())}")

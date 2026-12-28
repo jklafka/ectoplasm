@@ -11,7 +11,7 @@ priv fn ctr_program(code: Vec<u32>) -> Ctr {
 
 priv fn ctr_steps(code: Vec<u32>, count: u64) -> Ctr {
     let c = ctr_program(code)
-    for _ in 0..count { arm_step(mut c.cpu) }
+    let _ = arm_go(mut c.cpu, count)
     c
 }
 
@@ -27,7 +27,7 @@ test "the 3DS processor reads words at any address" {
     let c = ctr_program([0xe3a00602, 0xe5901001, 0xe1d020b3])
     write32(mut c.cpu.memory, 0x200000, 0x44332211)
     write32(mut c.cpu.memory, 0x200004, 0x88776655)
-    for _ in 0..3 { arm_step(mut c.cpu) }
+    let _ = arm_go(mut c.cpu, 3)
     assert c.cpu.r[1] == 0x55443322 && c.cpu.r[2] == 0x5544
     write32(mut c.cpu.memory, 0x200002, 0xaabbccdd)
     assert read32(mut c.cpu.memory, 0x200000) == 0xccdd2211 && read32(mut c.cpu.memory, 0x200004) == 0x8877aabb
@@ -40,7 +40,7 @@ test "3DS sums round towards zero as programs ask at the start" {
     c.cpu.s[0] = 0x3f800001
     c.cpu.s[1] = 0x33ffffff
     c.cpu.s[5] = 0x00000001
-    for _ in 0..3 { arm_step(mut c.cpu) }
+    let _ = arm_go(mut c.cpu, 3)
     // To the nearest this would be 0x3f800002.
     assert c.cpu.s[2] == 0x3f800001 && c.cpu.s[3] == 0x3f800002
     // A tiny number counts as zero.
@@ -578,9 +578,11 @@ test "3DS states of earlier versions still load" {
     visit_later(mut c.system, mut added, true)
     let some = Codec { data: [], pos: 0, loading: false, ok: true }
     visit_later(mut c.system, mut some, false)
-    for version in 0..2 {
+    let movie = Codec { data: [], pos: 0, loading: false, ok: true }
+    visit_video(mut c.system.video, mut movie)
+    for version in 0..3 {
         // The same without what came later, and its own checksum.
-        let missing = if version == 0 { added.data.len() } else { added.data.len() - some.data.len() }
+        let missing = movie.data.len() + (match version { 0 => added.data.len(), 1 => added.data.len() - some.data.len(), _ => 0 })
         let old = whole.view_of()[0..whole.len() - 8 - missing].to_vec()
         old[8] = version.to_u8()
         let sum = std.hash.xxh64(old.view_of(), 0)
@@ -883,5 +885,68 @@ test "the 3DS turns pictures of a movie into dots" {
         let seen = Vec.filled(128, false)
         for i in 0..128u32 { seen[video_spot(i % 16, i / 16, 16, turn, tiles).to_u64()] = true }
         for one in seen { assert one }
+    } }
+}
+
+@overflow(wrap)
+priv fn tumble(value: u32) -> u32 {
+    let x = value ^ (value << 13)
+    let y = x ^ (x >> 17)
+    y ^ (y << 5)
+}
+
+test "the short ways through the 3DS processor match the long ones" {
+    let c = ctr_program([0xe1a00000])
+    let a = c.cpu
+    let dice: u32 = 0x2545f491
+    for round in 0..30000 {
+        let set: [u32; 16] = [0; 16]
+        for i in 0..14 {
+            dice = tumble(dice)
+            // Half of them point into memory.
+            set[i] = if (dice >> 28) < 8 { 0x200400 + (dice & 0x3ff) } else { dice }
+        }
+        let ins = (set[12] & 0x0fffffff) | 0xe0000000
+        if round % 4 == 0 { ins = (ins & 0xf00fffff) | 0x06500f10 }
+        let group = (ins >> 25) & 7
+        // Not yet: jumps out of the program, and what only one way knows.
+        if group > 4 || ((ins >> 12) & 15) == 15 || ((ins >> 16) & 15) == 15 || (group == 4 && (ins & 0xf000) != 0) { continue }
+        let status = dice & 0xf80f0000
+        let results: [[u32; 20]; 2] = [[0; 20]; 2]
+        for way in 0..2 {
+            for i in 0..256u32 { write32(mut a.memory, 0x200400 + i * 4, i * 0x01000193) }
+            write32(mut a.memory, 0x100000, ins)
+            for i in 0..14 { a.r[i] = set[i] }
+            set_status(mut a, status)
+            a.next = 0x100000
+            a.r[14] = 0x200500
+            a.unknown = false
+            a.thumb = false
+            if way == 0 {
+                a.r[15] = 0x100008
+                a.next = 0x100004
+                arm_run(mut a, ins)
+            } else {
+                let _ = arm_go(mut a, 1)
+            }
+            for i in 0..15 { results[way][i] = a.r[i] }
+            results[way][15] = a.next
+            results[way][16] = arm_status(a)
+            results[way][17] = if a.unknown { 1 } else { 0 }
+            for i in 0..256u32 { results[way][18] = results[way][18].rotate_left(5) ^ read32(mut a.memory, 0x200400 + i * 4) }
+        }
+        for i in 0..19 { assert "${hex(ins.to_u64())} $i ${hex(results[0][i].to_u64())}" == "${hex(ins.to_u64())} $i ${hex(results[1][i].to_u64())}" }
+    }
+    for kind in [5u32, 6, 7] { for minus in [false, true] {
+        if kind == 7 && minus { continue }
+        for i in 0..2000u32 {
+            let x = tumble(i + 1)
+            let y = tumble(x) ^ 0x00ff8001
+            a.ge = 0
+            let long = arm_parallel(mut a, kind, if minus { 7 } else { 4 }, x, y)
+            let marks = a.ge
+            a.ge = 0
+            assert four_bytes(mut a, kind, minus, x, y) == long && a.ge == marks
+        }
     } }
 }

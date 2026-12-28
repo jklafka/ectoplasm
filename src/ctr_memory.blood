@@ -73,11 +73,14 @@ priv fn read32(mut m: Memory, addr: u32) -> u32 {
 }
 
 /// This processor allows words and halves at any address.
+@cold
 @overflow(wrap)
 priv fn read_across(mut m: Memory, addr: u32) -> u32 {
     let shift = (addr & 3) * 8
-    let low = read32(mut m, addr & 0xfffffffc)
-    let high = read32(mut m, (addr & 0xfffffffc) + 4)
+    let first = place(mut m, addr & 0xfffffffc)
+    let low = m.words[first]
+    let second = place(mut m, (addr & 0xfffffffc) + 4)
+    let high = m.words[second]
     (low >> shift) | (high << (32 - shift))
 }
 
@@ -124,6 +127,7 @@ priv fn write16(mut m: Memory, addr: u32, value: u32) {
     m.words[at] = (m.words[at] & ~(0xffffu32 << shift)) | ((value & 0xffff) << shift)
 }
 
+@cold
 @overflow(wrap)
 priv fn write_bytes(mut m: Memory, addr: u32, value: u32, count: u32) {
     for i in 0..count { write8(mut m, addr + i, value >> (i * 8)) }
