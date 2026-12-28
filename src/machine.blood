@@ -30,6 +30,8 @@ priv struct Machine {
     priv waits: Vec<u64>
     /// The short loop being watched, see `pass_time`.
     priv spin: LoopWatch
+    /// Clocks spent halted or in skipped waiting loops. Not part of a state.
+    priv idle: u64
     /// When the CPU notices a requested interrupt.
     priv irq_due: u64
     priv drawing: Vec<u16>
@@ -94,7 +96,7 @@ priv fn boot(move cart: Vec<u8>) -> Machine {
     let waits = Vec.with_capacity<u64>(64)
     for _ in 0..64 { waits.push(1) }
     let m = Machine {
-        waits: waits, spin: LoopWatch { at: NEVER, passes: 0, start: 0, ahead: 0, status: 0, r: r.clone() },
+        waits: waits, idle: 0, spin: LoopWatch { at: NEVER, passes: 0, start: 0, ahead: 0, status: 0, r: r.clone(), counted: 0 },
         sound: new_sound(), row: Vec.with_capacity<u64>(480),
         r: r, ram: ram, cart: cart, save_data: save_data, dirty: false,
         flash_step: 0, eeprom_block: 0, flash_bank: 0, flash_id: false,
@@ -664,6 +666,9 @@ priv fn run(mut m: Machine, budget: u64) -> bool {
         if m.busy != 0 {
             delta = std.num.min(delta, m.busy)
             m.busy -= delta
+        } else if m.halted {
+            m.idle += delta
+            m.spin.counted = m.ticks + delta
         }
         m.ticks += delta
         if m.ticks == m.timer_due { clock_events(mut m) }

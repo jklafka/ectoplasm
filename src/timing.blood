@@ -130,6 +130,8 @@ priv struct LoopWatch {
     priv ahead: u64
     priv status: u64
     priv r: Vec<u64>
+    /// Up to when waiting has been added to the idle clocks.
+    priv counted: u64
 }
 
 /// Games wait for the next picture in short loops that change nothing. All
@@ -153,7 +155,18 @@ priv fn pass_time(mut m: Machine, pc: u64, end: u64) {
     if m.spin.ahead != m.ahead || m.spin.status != cpsr(m) { return }
     for i in 0..16 { if m.spin.r[i] != m.r[i] { return } }
     let length = m.ticks - m.spin.start
+    count_idle(mut m, length, end)
     m.ticks += (end - 1 - m.ticks) / length * length
+}
+
+/// From the first pass compared until `end` there is only waiting. So there
+/// was since the last time, if no more than the passes to notice came between.
+priv fn count_idle(mut m: Machine, length: u64, end: u64) {
+    let start = m.spin.start
+    let last = m.spin.counted
+    let from = if last <= start && start - last <= 6 * length { last } else { start }
+    m.idle += end - from
+    m.spin.counted = end
 }
 
 /// Run whole instructions that end before the next event. What is left of

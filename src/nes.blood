@@ -47,6 +47,7 @@ priv struct Nes {
     priv nmi_ready: bool
     priv irq_ready: bool
     priv jammed: bool
+    priv load: Load
 
     priv ctrl: u64
     priv mask: u64
@@ -148,7 +149,7 @@ priv fn nes_boot(cart: Vec<u8>) -> Nes {
         extra: is_extra(mapper), ticking: false, more: NO_REGISTERS, chr_back: [0, 0, 0, 0, 0, 0, 0, 0], ram_slots: 0, low_kind: 0, low_at: 0,
         a: 0, x: 0, y: 0, s: 0xfd, p: 0x24, pc: 0, cycles: 0, stall: 0, open_bus: 0,
         nmi: false, nmi_ready: false, irq_ready: false, jammed: false,
-        ctrl: 0, mask: 0, status: 0, v: 0, t: 0, fine_x: 0, second: false, read_buffer: 0, ppu_bus: 0, bus_time: [0, 0, 0, 0, 0, 0, 0, 0],
+        load: new_load(), ctrl: 0, mask: 0, status: 0, v: 0, t: 0, fine_x: 0, second: false, read_buffer: 0, ppu_bus: 0, bus_time: [0, 0, 0, 0, 0, 0, 0, 0],
         oam_addr: 0, line: 0, dot: 0, next_dot: 1, odd: false, frame_done: false, skip_blank: false,
         vram: zeros(if is_extra(mapper) { 8192 } else { 4096 }), palette: zeros(32), oam: zeros(256), tiles: zeros(272), sprites: zeros(256),
         screen: blank(61440), drawing: blank(61440),
@@ -288,8 +289,20 @@ priv fn nes_frame(mut n: Nes, pad: u64) -> bool {
     if n.strobe { n.shift = n.buttons }
     n.frame_done = false
     // A frame can end early only by reaching vertical blank.
-    while !n.frame_done && !n.jammed { nes_step(mut n) }
+    while !n.frame_done && !n.jammed {
+        nes_step(mut n)
+        if load_due(n.load, n.cycles, 114) {
+            load_sample(mut n.load, n.cycles, false, n.pc, n.x | (n.y << 8) | (n.s << 16), 0)
+        }
+    }
     !n.jammed
+}
+
+priv fn nes_sprites(n: Nes) -> u64 {
+    if (n.mask & 16) == 0 { return 0 }
+    let count: u64 = 0
+    for i in 0..64 { if n.oam[i * 4] < 0xef { count += 1 } }
+    count
 }
 
 priv fn visit_nes(mut n: Nes, mut c: Codec) {
@@ -377,6 +390,8 @@ impl Console for Nes {
     fn is_plausible(c: Nes) -> bool { nes_plausible(c) }
     fn state_version() -> u64 { 0x103 }
     fn clock(c: Nes) -> u64 { c.cycles }
+    fn idle_clocks(c: Nes) -> u64 { c.load.idle }
+    fn sprites(c: Nes) -> u64 { nes_sprites(c) }
     fn frame_clocks(c: Nes) -> u64 { if c.pal { 33248 } else { NES_FRAME } }
     fn clock_rate(c: Nes) -> u64 { if c.pal { 1662607 } else { 1789773 } }
     fn width() -> u64 { 256 }
