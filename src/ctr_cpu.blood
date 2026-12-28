@@ -28,12 +28,14 @@ priv struct Arm {
     priv call: u32
     /// The first instruction that is not known.
     priv unknown: bool
+    /// What run_number says about every instruction.
+    priv numbers: [u8; 4096]
     priv memory: Memory
 }
 
 priv fn new_arm() -> Arm {
     Arm { r: [0; 16], next: 0, n: false, z: false, c: false, v: false, q: false, thumb: false, ge: 0, s: [0; 32],
-        fpscr: 0x03c00000, tls: 0, claimed: 1, shifted: false, call: 0, unknown: false, memory: new_memory() }
+        fpscr: 0x03c00000, tls: 0, claimed: 1, shifted: false, call: 0, unknown: false, numbers: run_numbers(), memory: new_memory() }
 }
 
 @inline
@@ -57,21 +59,6 @@ priv fn set_status(mut a: Arm, value: u32) {
     a.v = bit(value, 28)
     a.q = bit(value, 27)
     a.ge = (value >> 16) & 15
-}
-
-@inline
-priv fn holds(a: Arm, cond: u32) -> bool {
-    let yes = match cond >> 1 {
-        0 => a.z,
-        1 => a.c,
-        2 => a.n,
-        3 => a.v,
-        4 => a.c && !a.z,
-        5 => a.n == a.v,
-        6 => a.n == a.v && !a.z,
-        _ => return true,
-    }
-    yes != ((cond & 1) != 0)
 }
 
 /// Go to an address whose lowest bit chooses Thumb.
@@ -179,10 +166,12 @@ priv fn logic(mut a: Arm, out: u32, flags: bool) -> u32 {
     out
 }
 
+/// The operation that bits 21 to 24 choose.
+priv fn compute_any(mut a: Arm, ins: u32, x: u32, y: u32) { compute(mut a, ins, x, y, field(ins, 21), bit(ins, 20)) }
+
 @inline
-priv fn compute(mut a: Arm, ins: u32, x: u32, y: u32) {
-    let flags = bit(ins, 20)
-    let out = match field(ins, 21) {
+priv fn compute(mut a: Arm, ins: u32, x: u32, y: u32, op: u64, flags: bool) {
+    let out = match op {
         0 => logic(mut a, x & y, flags),
         1 => logic(mut a, x ^ y, flags),
         2 => sum(mut a, x, ~y, true, flags),
@@ -225,22 +214,190 @@ priv fn compute(mut a: Arm, ins: u32, x: u32, y: u32) {
     if to == 15 { a.next = out & 0xfffffffc } else { a.r[to] = out }
 }
 
-/// Run one instruction.
+/// Which flags let each condition pass: one bit for each value of the four together.
+priv const CONDITIONS: [u32; 16] = [0xf0f0, 0x0f0f, 0xcccc, 0x3333, 0xff00, 0x00ff, 0xaaaa, 0x5555, 0x0c0c, 0xf3f3, 0xaa55, 0x55aa, 0x0a05, 0xf5fa, 0xffff, 0]
+
+@inline
 @overflow(wrap)
-priv fn arm_step(mut a: Arm) {
-    let at = a.next
-    if a.thumb {
-        let ins = read16(mut a.memory, at)
-        a.r[15] = at + 4
-        a.next = at + 2
-        thumb_run(mut a, ins)
-        return
+priv fn holds(a: Arm, cond: u32) -> bool {
+    let flags = (if a.n { 8u32 } else { 0 }) | (if a.z { 4u32 } else { 0 }) | (if a.c { 2u32 } else { 0 }) | (if a.v { 1u32 } else { 0 })
+    ((CONDITIONS[(cond & 15).to_u64()] >> flags) & 1) != 0
+}
+
+// The most frequent instructions, as arm_go numbers them. 1 to 32 compute, with
+// the operation and whether it sets the flags in the number. 0 is any other.
+priv const RUN_LOAD: u8 = 33
+priv const RUN_LOAD_BYTE: u8 = 34
+priv const RUN_STORE: u8 = 35
+priv const RUN_STORE_BYTE: u8 = 36
+/// Loads and stores with the offset in a register.
+priv const RUN_WORD: u8 = 37
+priv const RUN_MEDIA: u8 = 38
+priv const RUN_BLOCK: u8 = 39
+priv const RUN_BRANCH: u8 = 40
+priv const RUN_HALVES: u8 = 41
+priv const RUN_MULTIPLY: u8 = 42
+priv const RUN_MISC: u8 = 43
+priv const RUN_FLOAT_MEMORY: u8 = 44
+priv const RUN_UNIT: u8 = 45
+
+/// The number of an instruction from its bits 20 to 27 and 4 to 7.
+priv fn run_number(top: u32, low: u32) -> u8 {
+    let group = top >> 5
+    if group < 2 {
+        if group == 0 && (low & 9) == 9 { return if (low & 6) == 0 { RUN_MULTIPLY } else { RUN_HALVES } }
+        if (top & 0x19) == 0x10 { return if group == 0 { RUN_MISC } else { 0 } }
+        return if group == 0 && (low & 1) != 0 { 0 } else { ((top & 31) + 1).to_u8() }
     }
-    let ins = read32(mut a.memory, at)
-    a.r[15] = at + 8
-    a.next = at + 4
-    let cond = ins >> 28
-    if cond == 14 || (cond != 15 && holds(a, cond)) { arm_run(mut a, ins) } else if cond == 15 { arm_always(mut a, ins) }
+    if group == 3 { return if (low & 1) != 0 { RUN_MEDIA } else { RUN_WORD } }
+    if group == 2 {
+        if (top & 1) != 0 { return if (top & 4) != 0 { RUN_LOAD_BYTE } else { RUN_LOAD } }
+        return if (top & 4) != 0 { RUN_STORE_BYTE } else { RUN_STORE }
+    }
+    match group { 4 => RUN_BLOCK, 5 => RUN_BRANCH, 6 => RUN_FLOAT_MEMORY, _ => RUN_UNIT }
+}
+
+priv fn run_numbers() -> [u8; 4096] {
+    let out: [u8; 4096] = [0; 4096]
+    for i in 0..4096u32 { out[i.to_u64()] = run_number(i >> 4, i & 15) }
+    out
+}
+
+/// The second operand of an operation: a number, or a register shifted by a number.
+@inline
+@overflow(wrap)
+priv fn second_operand(mut a: Arm, ins: u32) -> u32 {
+    if bit(ins, 25) {
+        let turn = ((ins >> 8) & 15) * 2
+        let y = (ins & 255).rotate_right(turn)
+        a.shifted = if turn == 0 { a.c } else { bit(y, 31) }
+        return y
+    }
+    let value = a.r[field(ins, 0)]
+    if (ins & 0xff0) == 0 {
+        a.shifted = a.c
+        return value
+    }
+    shift_by(mut a, value, (ins >> 5) & 3, (ins >> 7) & 31)
+}
+
+/// Run instructions, at most this many, until one needs the system. Gives how many.
+@overflow(wrap)
+priv fn arm_go(mut a: Arm, most: u64) -> u64 {
+    let left = most
+    // The page that instructions come from. Only the system can move it.
+    let page: u32 = 0xffffffff
+    let base: u64 = 0
+    while left != 0 {
+        left -= 1
+        let at = a.next
+        if (at >> 12) != page {
+            page = at >> 12
+            base = a.memory.table[page.to_u64()].to_u64() * 1024
+            if base == 0 { miss(mut a.memory, at) }
+        }
+        let word = a.memory.words[base | ((at >> 2) & 1023).to_u64()]
+        if a.thumb {
+            a.r[15] = at + 4
+            a.next = at + 2
+            thumb_run(mut a, (word >> ((at & 2) * 8)) & 0xffff)
+        } else {
+            a.r[15] = at + 8
+            a.next = at + 4
+            let cond = word >> 28
+            if cond != 14 {
+                if cond == 15 { arm_always(mut a, word) }
+                if !holds(a, cond) {
+                    if a.unknown { break }
+                    continue
+                }
+            }
+            let ins = word
+            let what = a.numbers[(((ins >> 16) & 0xff0) | ((ins >> 4) & 15)).to_u64()]
+            if what != 0 && what <= 32 {
+                let y = second_operand(mut a, ins)
+                let x = a.r[field(ins, 16)]
+                match what {
+                    1 => compute(mut a, ins, x, y, 0, false),
+                    2 => compute(mut a, ins, x, y, 0, true),
+                    3 => compute(mut a, ins, x, y, 1, false),
+                    4 => compute(mut a, ins, x, y, 1, true),
+                    5 => compute(mut a, ins, x, y, 2, false),
+                    6 => compute(mut a, ins, x, y, 2, true),
+                    7 => compute(mut a, ins, x, y, 3, false),
+                    8 => compute(mut a, ins, x, y, 3, true),
+                    9 => compute(mut a, ins, x, y, 4, false),
+                    10 => compute(mut a, ins, x, y, 4, true),
+                    11 => compute(mut a, ins, x, y, 5, false),
+                    12 => compute(mut a, ins, x, y, 5, true),
+                    13 => compute(mut a, ins, x, y, 6, false),
+                    14 => compute(mut a, ins, x, y, 6, true),
+                    15 => compute(mut a, ins, x, y, 7, false),
+                    16 => compute(mut a, ins, x, y, 7, true),
+                    18 => compute(mut a, ins, x, y, 8, true),
+                    20 => compute(mut a, ins, x, y, 9, true),
+                    22 => compute(mut a, ins, x, y, 10, true),
+                    24 => compute(mut a, ins, x, y, 11, true),
+                    25 => compute(mut a, ins, x, y, 12, false),
+                    26 => compute(mut a, ins, x, y, 12, true),
+                    27 => compute(mut a, ins, x, y, 13, false),
+                    28 => compute(mut a, ins, x, y, 13, true),
+                    29 => compute(mut a, ins, x, y, 14, false),
+                    30 => compute(mut a, ins, x, y, 14, true),
+                    31 => compute(mut a, ins, x, y, 15, false),
+                    _ => compute(mut a, ins, x, y, 15, true),
+                }
+                continue
+            }
+            match what {
+                RUN_LOAD => {
+                    let addr = address(mut a, ins, ins & 0xfff)
+                    let value = read32(mut a.memory, addr)
+                    put_loaded(mut a, field(ins, 12), value)
+                    continue
+                },
+                RUN_LOAD_BYTE => {
+                    let addr = address(mut a, ins, ins & 0xfff)
+                    let value = read8(mut a.memory, addr)
+                    put_loaded(mut a, field(ins, 12), value)
+                    continue
+                },
+                RUN_STORE => {
+                    // The register is taken before the base is written back.
+                    let value = a.r[field(ins, 12)]
+                    let addr = address(mut a, ins, ins & 0xfff)
+                    write32(mut a.memory, addr, value)
+                    continue
+                },
+                RUN_STORE_BYTE => {
+                    let value = a.r[field(ins, 12)]
+                    let addr = address(mut a, ins, ins & 0xfff)
+                    write8(mut a.memory, addr, value)
+                    continue
+                },
+                RUN_BRANCH => {
+                    if bit(ins, 24) { a.r[14] = at + 4 }
+                    a.next = at + 8 + ((ins << 8).cast_signed() >> 6).cast_unsigned()
+                    continue
+                },
+                RUN_WORD => {
+                    let value = a.r[field(ins, 0)]
+                    let offset = shift_by(mut a, value, (ins >> 5) & 3, (ins >> 7) & 31)
+                    arm_word(mut a, ins, offset)
+                },
+                RUN_MEDIA => arm_media(mut a, ins),
+                RUN_BLOCK => arm_block(mut a, ins),
+                RUN_HALVES => arm_halves(mut a, ins),
+                RUN_MULTIPLY => arm_multiply(mut a, ins),
+                RUN_MISC => arm_misc(mut a, ins),
+                RUN_FLOAT_MEMORY => if (ins & 0xe00) == 0xa00 { float_memory(mut a, ins) } else { a.unknown = true },
+                RUN_UNIT => arm_unit(mut a, ins),
+                _ => arm_run(mut a, ins),
+            }
+        }
+        if a.call != 0 || a.unknown { break }
+    }
+    most - left
 }
 
 @inline
@@ -261,12 +418,12 @@ priv fn arm_run(mut a: Arm, ins: u32) {
                     let amount = a.r[field(ins, 8)]
                     let x = a.r[field(ins, 16)] + (if field(ins, 16) == 15 { 4 } else { 0 })
                     let y = shift_by_register(mut a, value, kind, amount)
-                    compute(mut a, ins, x, y)
+                    compute_any(mut a, ins, x, y)
                 } else {
                     let value = a.r[from]
                     let y = shift_by(mut a, value, kind, (ins >> 7) & 31)
                     let x = a.r[field(ins, 16)]
-                    compute(mut a, ins, x, y)
+                    compute_any(mut a, ins, x, y)
                 }
             }
         },
@@ -282,7 +439,7 @@ priv fn arm_run(mut a: Arm, ins: u32) {
             let y = (ins & 255).rotate_right(turn)
             a.shifted = if turn == 0 { a.c } else { bit(y, 31) }
             let x = a.r[field(ins, 16)]
-            compute(mut a, ins, x, y)
+            compute_any(mut a, ins, x, y)
         },
         2 => arm_word(mut a, ins, ins & 0xfff),
         3 => {
@@ -302,15 +459,20 @@ priv fn arm_run(mut a: Arm, ins: u32) {
         6 => {
             if (ins & 0xe00) == 0xa00 { float_memory(mut a, ins) } else { a.unknown = true }
         },
-        _ => {
-            if bit(ins, 24) {
-                a.call = (ins & 0xffffff) + 1
-            } else if (ins & 0xe00) == 0xa00 {
-                if bit(ins, 4) { float_move(mut a, ins) } else if bit(ins, 8) { double_run(mut a, ins) } else { float_run(mut a, ins) }
-            } else {
-                arm_system(mut a, ins)
-            }
-        },
+        _ => arm_unit(mut a, ins),
+    }
+}
+
+/// Calls of the system, floating point and the system's registers.
+@inline
+@overflow(wrap)
+priv fn arm_unit(mut a: Arm, ins: u32) {
+    if bit(ins, 24) {
+        a.call = (ins & 0xffffff) + 1
+    } else if (ins & 0xe00) == 0xa00 {
+        if bit(ins, 4) { float_move(mut a, ins) } else if bit(ins, 8) { double_run(mut a, ins) } else { float_run(mut a, ins) }
+    } else {
+        arm_system(mut a, ins)
     }
 }
 
@@ -590,6 +752,24 @@ priv fn arm_block(mut a: Arm, ins: u32) {
     if bit(ins, 24) == up { addr += 4 }
     let loading = bit(ins, 20)
     if loading && bit(ins, 21) { a.r[n] = end }
+    // Registers next to each other in a page need one look at the table.
+    if (addr & 3) == 0 && (addr & 4095) + size <= 4096 && size != 0 {
+        let to = place(mut a.memory, addr)
+        let left = list
+        while left != 0 {
+            let i = left.trailing_zeros().to_u64()
+            left = left & (left - 1)
+            if loading {
+                let value = a.memory.words[to]
+                put_loaded(mut a, i, value)
+            } else if to != 0 {
+                a.memory.words[to] = a.r[i]
+            }
+            if to != 0 { to += 1 }
+        }
+        if !loading && bit(ins, 21) { a.r[n] = end }
+        return
+    }
     for i in 0..16 {
         if ((list >> i.to_u32()) & 1) == 0 { continue }
         if loading {
@@ -658,6 +838,30 @@ priv fn arm_parallel(mut a: Arm, kind: u32, op: u32, x: u32, y: u32) -> u32 {
     out
 }
 
+/// The same for four unsigned bytes, two at a time with room between them.
+@inline
+@overflow(wrap)
+priv fn four_bytes(mut a: Arm, kind: u32, minus: bool, x: u32, y: u32) -> u32 {
+    let out: u32 = 0
+    let marks: u32 = 0
+    for odd in 0..2u32 {
+        let p = (x >> (odd * 8)) & 0x00ff00ff
+        let q = (y >> (odd * 8)) & 0x00ff00ff
+        // Bit 8 says that a sum is too large, or that a difference is not below zero.
+        let value = if minus { (p | 0x01000100) - q } else { p + q }
+        let over = (value >> 8) & 0x00010001
+        let part = match kind {
+            5 => value,
+            6 => if minus { value & (over * 255) } else { value | (over * 255) },
+            _ => value >> 1,
+        }
+        out = out | ((part & 0x00ff00ff) << (odd * 8))
+        marks = marks | (((over & 1) | (over >> 14)) << odd)
+    }
+    if kind == 5 { a.ge = marks }
+    out
+}
+
 @overflow(wrap)
 priv fn arm_media(mut a: Arm, ins: u32) {
     let m = a.r[field(ins, 0)]
@@ -671,7 +875,7 @@ priv fn arm_media(mut a: Arm, ins: u32) {
             a.unknown = true
             return
         }
-        a.r[d] = arm_parallel(mut a, op, kind, x, m)
+        a.r[d] = if op >= 5 && (kind == 4 || (kind == 7 && op != 7)) { four_bytes(mut a, op, kind == 7, x, m) } else { arm_parallel(mut a, op, kind, x, m) }
         return
     }
     if op < 16 {

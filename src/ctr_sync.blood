@@ -1,0 +1,222 @@
+namespace ectoplasm
+
+// Nintendo 3DS games on their way to a paired device. A moment travels like
+// those in sync.blood, but squeezed. The game is up to gigabytes large, so the
+// player is asked first. It then goes in parts while both devices play, and
+// goes on where it stopped when a connection breaks.
+
+// More kinds of messages. Older versions ignore them.
+priv const BIG_MOMENT: u8 = 9
+priv const BIG_NEED: u8 = 10
+priv const BIG_PART: u8 = 11
+
+priv const PART_SIZE: u64 = 1 << 20
+priv const SQUEEZE_SIZE: u64 = 1 << 20
+
+/// A game that is copied here from another device.
+priv struct Fetch {
+    priv rom: Vec<u8>
+    priv name: str
+    /// The file on the other device, and how much of it is here.
+    priv size: u64
+    priv have: u64
+    priv told: u64
+}
+
+/// A game that goes to the other device, or an empty path.
+priv struct Feed {
+    priv rom: Vec<u8>
+    priv path: str
+    priv size: u64
+    priv at: u64
+}
+
+priv fn no_feed() -> Feed { Feed { rom: [], path: "", size: 0, at: 0 } }
+
+/// What a 3DS cartridge is known by. Its start holds checksums of the rest.
+priv fn ctr_identity(path: str) -> Vec<u8> needs { std.sys.Fs } {
+    let head = read_part(path, 0, 32768)
+    put_word(mut head, cart_size(path) catch { std.sys.IoError { .. } => return [] })
+    std.crypto.sha256(head.view_of()).to_vec()
+}
+
+/// A state in less space: its size, then pieces, each after its own size.
+priv fn squeeze_state(data: Vec<u8>) -> Vec<u8> needs { std.tasks.Tasks } {
+    let out: Vec<u8> = []
+    put_word(mut out, data.len())
+    let numbers: Vec<u64> = []
+    for i in 0..(data.len() + SQUEEZE_SIZE - 1) / SQUEEZE_SIZE { numbers.push(i) }
+    let pieces = std.tasks.par_map_dynamic(numbers.view_of(), 1, |i| {
+        let part = data.view_of()[i * SQUEEZE_SIZE..std.num.min((i + 1) * SQUEEZE_SIZE, data.len())]
+        let small = deflate(part)
+        if small.is_empty() { part.to_vec() } else { small }
+    })
+    for piece in pieces {
+        put_word(mut out, piece.len())
+        out.append_copy(piece)
+    }
+    out
+}
+
+/// None if the bytes are damaged.
+priv fn unsqueeze_state(data: Vec<u8>) -> Option<Vec<u8>> {
+    if data.len() < 8 || get_word(data, 0) > 1 << 28 { return .None }
+    let size = get_word(data, 0)
+    let out: Vec<u8> = Vec.with_capacity(size)
+    let at: u64 = 8
+    while out.len() < size {
+        if data.len() < at + 8 || get_word(data, at) > data.len() - at - 8 { return .None }
+        let end = at + 8 + get_word(data, at)
+        let part = data.view_of()[at + 8..end]
+        let want = std.num.min(SQUEEZE_SIZE, size - out.len())
+        if part.len() == want {
+            out.append_copy(part.to_vec())
+        } else {
+            let .Some(piece) = inflate(part, want) else { return .None }
+            out.append_copy(piece)
+        }
+        at = end
+    }
+    if at == data.len() { .Some(out) } else { .None }
+}
+
+priv fn megabytes(size: u64) -> str {
+    if size < 1000000000 { return "${(size + 500000) / 1000000} MB" }
+    let tenths = (size + 50000000) / 100000000
+    "${tenths / 10}.${tenths % 10} GB"
+}
+
+/// Tell the devices that lack it about this game as it is now.
+priv fn share_ctr(mut y: Sync, mut m: Ctr) needs { std.tasks.Tasks, std.sys.Fs } {
+    if m.frames == 0 || !m.stopped.is_empty() || !wants_moment(y) { return }
+    let size = (std.sys.Fs.stat(y.path) catch { std.sys.IoError { .. } => return }).len
+    let battery = if m.system.formatted || !m.system.files.is_empty() { pack_saves(m.system) } else { [] }
+    let moment = Moment { rom: y.rom.clone(), name: file_name(y.path), from: y.name.clone(), marks: y.marks.clone(),
+        battery: battery, state: squeeze_state(save_ctr_state(mut m, ctr_mark(m.program))), cart: [], size: size }
+    tell_moment(mut y, moment_message(moment))
+}
+
+/// 0 for a file that is not there.
+priv fn file_length(path: str) -> u64 needs { std.sys.Fs } { (std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return 0 }).len }
+
+priv fn part_path(y: Sync, rom: Vec<u8>) -> str { "${aside(y, rom)}.part" }
+
+/// Begin to copy a game from the devices that offer it, or go on.
+priv fn fetch_game(mut y: Sync, m: Moment) needs { std.sys.Fs } {
+    let have = file_length(part_path(y, m.rom))
+    if have >= m.size { have = 0 }
+    y.fetch = .Some(Fetch { rom: m.rom.clone(), name: game_title(m.name), size: m.size, have: have, told: 100 })
+    let now = y.now
+    let ask = need_message(m.rom, have, m.size)
+    for i in 0..y.links.len() {
+        if y.links[i].proven && !y.links[i].pairing { tell(now, mut y.links[i], ask) }
+    }
+}
+
+priv fn need_message(rom: Vec<u8>, have: u64, size: u64) -> Vec<u8> {
+    let out: Vec<u8> = [BIG_NEED]
+    out.append_copy(rom)
+    put_word(mut out, have)
+    put_word(mut out, size)
+    out
+}
+
+/// The other device asks for a game, from a place in the file on.
+priv fn start_feed(y: Sync, mut link: Link, rest: Vec<u8>) needs { std.sys.Fs } {
+    if rest.len() != 48 { return }
+    let rom = rest.slice(0, 32)
+    let path = find_game(y, rom, "")
+    if path.is_empty() { return }
+    let size = (std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return }).len
+    // Packed or changed since, the parts that are there do not fit.
+    let at = if get_word(rest, 40) == size && get_word(rest, 32) < size { get_word(rest, 32) } else { 0 }
+    link.feed = Feed { rom: rom, path: path, size: size, at: at }
+}
+
+/// Send the next part once the last ones are on their way.
+priv fn feed_link(now: u64, mut link: Link) needs { std.sys.Fs } {
+    if link.feed.path.is_empty() || link.channel.outbox.len() > 2 * PART_SIZE { return }
+    let stat = std.sys.Fs.stat(link.feed.path) catch { std.sys.IoError { .. } => {
+        link.feed = no_feed()
+        return
+    } }
+    if stat.len != link.feed.size {
+        link.feed.size = stat.len
+        link.feed.at = 0
+    }
+    let data = read_plain(link.feed.path, link.feed.at, std.num.min(PART_SIZE, link.feed.size - link.feed.at))
+    if data.is_empty() {
+        link.feed = no_feed()
+        return
+    }
+    let out: Vec<u8> = Vec.with_capacity(data.len() + 49)
+    out.push(BIG_PART)
+    out.append_copy(link.feed.rom)
+    put_word(mut out, link.feed.at)
+    put_word(mut out, link.feed.size)
+    out.append_copy(data)
+    tell(now, mut link, out)
+    link.feed.at += data.len()
+    if link.feed.at >= link.feed.size { link.feed = no_feed() }
+}
+
+/// Keep a part. After the last one the game goes to the folder.
+priv fn take_part(mut y: Sync, link: Link, rest: Vec<u8>) needs { std.sys.Fs } {
+    if rest.len() <= 48 { return }
+    let .Some(f) = y.fetch.clone() else { return }
+    let at = get_word(rest, 32)
+    let size = get_word(rest, 40)
+    if rest.slice(0, 32) != f.rom || (at != 0 && (at != f.have || size != f.size)) || rest.len() - 48 > size - std.num.min(at, size) { return }
+    let path = part_path(y, f.rom)
+    let done = at + rest.len() - 48
+    try {
+        if at == 0 {
+            std.sys.Fs.make_dir_all("${y.folder}/.incoming")?
+            std.sys.Fs.write(path, [])?
+        }
+        let file = std.sys.Fs.open(path, .ReadWrite)?
+        defer std.sys.Fs.close_quiet(move file)
+        write_everything(file, at, rest.view_of()[48..rest.len()])?
+    } catch { std.sys.IoError { .. } => {
+        discard(path)
+        y.fetch = .None
+        y.notice = "There is no room for ${f.name}"
+        return
+    } }
+    let percent = done * 100 / size
+    let told = f.told
+    if percent / 5 != told / 5 {
+        y.notice = "Copying ${f.name} from ${link.name}: $percent%"
+        told = percent
+    }
+    y.fetch = .Some(Fetch { rom: f.rom.clone(), name: f.name.clone(), size: size, have: done, told: told })
+    if done < size { return }
+    y.fetch = .None
+    y.look = true
+    let to = free_path(y, "${f.name}.${ctr_kind(path)}")
+    if to.is_empty() || ctr_identity(path) != f.rom {
+        discard(path)
+        y.notice = "${f.name} did not arrive whole"
+        return
+    }
+    std.sys.Fs.rename(path, to) catch { std.sys.IoError { .. } => {
+        y.notice = "Could not add ${f.name}"
+        return
+    } }
+    y.notice = "${f.name} is here"
+}
+
+/// The ending that fits what is in a cartridge file.
+priv fn ctr_kind(path: str) -> str needs { std.sys.Fs } { if has_tag(read_part(path, 0, 512).view_of(), 256, "NCCH") { "cxi" } else { "3ds" } }
+
+/// Where a new game of this name can go in the folder. Empty if that cannot be told.
+priv fn free_path(y: Sync, name: str) -> str needs { std.sys.Fs } {
+    let n: u64 = 1
+    while std.sys.Fs.exists("${y.folder}/${numbered(name, n)}") catch { std.sys.IoError { .. } => return "" } { n += 1 }
+    "${y.folder}/${numbered(name, n)}"
+}
+
+priv fn has_text(list: Vec<str>, text: str) -> bool {
+    for one in list { if one == text { return true } }
+    false
+}

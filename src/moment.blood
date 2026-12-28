@@ -73,6 +73,8 @@ priv struct Moment {
     priv battery: Vec<u8>
     priv state: Vec<u8>
     priv cart: Vec<u8>
+    /// How large the game's file is, if it is too large to come along. The state is squeezed then.
+    priv size: u64
 }
 
 priv fn put_block(mut out: std.bytes.Bytes, bytes: [u8]) {
@@ -104,6 +106,22 @@ priv fn block_text(bytes: Vec<u8>) -> str { std.text.from_utf8_slice(bytes.view_
 
 /// Read a moment that starts at `at`, checking everything but the state, which
 /// load_state checks itself.
+/// A message that holds a moment, of either kind.
+priv fn read_moment(data: Vec<u8>) -> Option<Moment> {
+    if data.is_empty() { return .None }
+    if data[0] != BIG_MOMENT { return unpack_moment(data, 1) }
+    if data.len() < 9 { return .None }
+    let .Some(m) = unpack_moment(data, 9) else { return .None }
+    m.size = get_word(data, 1)
+    if m.size == 0 || !m.cart.is_empty() { .None } else { .Some(m) }
+}
+
+/// The name of a game's file without its ending.
+priv fn game_title(name: str) -> str {
+    let parts = name.split(".")
+    if parts.len() < 2 { name.clone() } else { name[0..name.len() - parts[parts.len() - 1].len() - 1].clone() }
+}
+
 priv fn unpack_moment(data: Vec<u8>, start: u64) -> Option<Moment> {
     let at = start
     let .Some(rom) = take_block(data, mut at) else { return .None }
@@ -119,7 +137,7 @@ priv fn unpack_moment(data: Vec<u8>, start: u64) -> Option<Moment> {
     let found = parse_marks(block_text(marks))
     if found.is_empty() { return .None }
     .Some(Moment { rom: rom, name: title, from: plain_name(block_text(from)), marks: found, battery: battery,
-        state: state, cart: cart })
+        state: state, cart: cart, size: 0 })
 }
 
 /// A file name from another device must stay inside the games folder and must
@@ -162,7 +180,7 @@ test "marks tell newer progress from separate progress" {
 test "a moment survives the trip and a bad one is refused" {
     let cart = paddle()
     let m = Moment { rom: std.crypto.sha256(cart.view_of()).to_vec(), name: "a.gba", from: "Phone", marks: [Mark { device: 1, time: 2 }],
-        battery: [1], state: [2, 3], cart: cart.clone() }
+        battery: [1], state: [2, 3], cart: cart.clone(), size: 0 }
     let out = std.bytes.Bytes.new()
     pack_moment(mut out, m)
     let data = out.into_vec()

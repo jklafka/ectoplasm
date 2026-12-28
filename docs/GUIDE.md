@@ -215,6 +215,10 @@ keeps that device's own save and state with `.bak` added. **Not Now** goes on wi
 what is there. If you played on both apart, the question says so. A game
 that the other device lacks comes along.
 
+3DS games are too large for that. The other device first asks whether to copy the game, with its size.
+Keep Ectoplasm open on both until it is there. A copy that breaks off goes on where it stopped the next time you
+play that game there. 3DS progress is sent while the game is paused, or when you leave it.
+
 A device can only send while it is open. To take a game along, open Ectoplasm on
 the phone before you leave. After playing on the way, open it once at home. The
 phone cannot do this in the background.
@@ -374,7 +378,7 @@ that draw 239 lines show the middle 224.
 ./target/ectoplasm --play "$HOME/Downloads/game.3ds"
 ```
 
-This is new and has only been tried with *Ocarina of Time 3D*, *Majora's Mask 3D* and the start of *Fire Emblem Fates* on a Mac with Apple silicon. Other games may well stop. Tilting the console does nothing. The cartridge must be decrypted,
+This is new and has only been tried with *Ocarina of Time 3D*, *Majora's Mask 3D* and the prologue of *Fire Emblem Fates* on a Mac with Apple silicon. Other games may well stop. Tilting the console does nothing. The cartridge must be decrypted,
 as a `.3ds`, `.cci` or `.cxi` file. The iPhone app plays them too, [with touch controls](#3ds-games-on-an-iphone).
 
 When a game asks for a name, a keyboard covers the lower screen. Click or touch its keys, or type on
@@ -394,7 +398,8 @@ The window shows both screens. Click or drag on the lower one to touch it.
 Save inside the game, as on the console. The player keeps everything a game
 has saved in one file next to the cartridge, such as `game.3ds.blood.sav`.
 [Save states](#save-states) work as for other games, and one takes about 40 MB.
-Rewind and sharing with other devices do not work for these games yet.
+[Rewind](#fast-forward-and-rewind) goes back in steps of half a second. [Paired devices](#paired-devices)
+share these games too.
 The bar at the bottom stays away, because games have touch buttons there.
 
 ### 3DS games on an iPhone
@@ -522,7 +527,8 @@ play continues from wherever you let go. Battery saves are not written while
 rewinding. When play resumes, the save file goes back to match that moment.
 
 History uses up to 64 MB of memory, about two minutes in Skyland. Busier games
-get less. Set `ECTOPLASM_REWIND_MB` to change the limit, or to 0 to turn
+get less. 3DS games go back in steps of half a second. *Ocarina of Time 3D* keeps about 25 seconds, and rewind
+takes about 55 MB more there. Set `ECTOPLASM_REWIND_MB` to change the limit, or to 0 to turn
 rewind off.
 
 ## Reproduce a game session

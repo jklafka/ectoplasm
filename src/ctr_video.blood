@@ -1,0 +1,269 @@
+namespace ectoplasm
+
+// The part of the Nintendo 3DS that turns pictures of a movie, kept as brightness
+// and two colors, into dots of red, green and blue.
+
+/// Where samples or dots lie in memory: this many bytes in all, in stretches of
+/// `unit` bytes with `gap` bytes after each.
+@derive(Copy)
+priv struct Lines {
+    priv at: u32
+    priv size: u32
+    priv unit: u32
+    priv gap: u32
+}
+
+priv struct Video {
+    /// 0 two rows of dots share no color, 1 they do, 2 and 3 the same with
+    /// samples of 16 bits, 4 everything together.
+    priv input: u32
+    /// 0 RGBA8, 1 RGB8, 2 RGB5A1, 3 RGB565.
+    priv output: u32
+    /// Quarter turns clockwise.
+    priv turn: u32
+    /// Whether the dots go into tiles of 8 by 8.
+    priv tiles: u32
+    priv across: u32
+    priv down: u32
+    priv alpha: u32
+    /// Tell the program about the end of each picture.
+    priv tells: u32
+    /// Four factors, with 8 bits after the point, for brightness, red from V,
+    /// green from V, green from U and blue from U. Then what is added to each color, with 5.
+    priv factors: [u32; 8]
+    /// Brightness, U, V, all three together, and the dots that come out.
+    priv lines: [Lines; 5]
+    /// Set at the end of a picture, or NEVER before the program asks for it.
+    priv ready: u64
+}
+
+/// Television pictures of the usual and of the high-definition kind, first with
+/// the full range of brightness, then with the range that broadcasts use.
+priv const VIDEO_FACTORS: [[u32; 8]; 4] = [
+    [0x100, 0x166, 0xb6, 0x58, 0x1c5, 0xe991, 0x10ee, 0xe3a5],
+    [0x100, 0x193, 0x77, 0x2f, 0x1db, 0xe6cd, 0x0a7c, 0xe2af],
+    [0x12a, 0x198, 0xd0, 0x64, 0x204, 0xe422, 0x10f2, 0xdd65],
+    [0x12a, 0x1ca, 0x88, 0x36, 0x21c, 0xe0fc, 0x099c, 0xdbdf],
+]
+
+priv fn new_video() -> Video {
+    Video { input: 0, output: 0, turn: 0, tiles: 0, across: 0, down: 0, alpha: 255, tells: 0, factors: VIDEO_FACTORS[0],
+        lines: [Lines { at: 0, size: 0, unit: 0, gap: 0 }; 5], ready: NEVER }
+}
+
+priv fn video_ready(mut c: Ctr) -> u64 {
+    if c.system.video.ready == NEVER { c.system.video.ready = event(mut c) }
+    c.system.video.ready
+}
+
+priv fn serve_video(mut c: Ctr, command: u32) {
+    let first = request_word(mut c, 1)
+    match command {
+        1 => c.system.video.input = first & 7,
+        3 => c.system.video.output = first & 3,
+        5 => c.system.video.turn = first & 3,
+        7 => c.system.video.tiles = first & 1,
+        13 => c.system.video.tells = first & 1,
+        0x1a => c.system.video.across = first & 0xffff,
+        0x1c => c.system.video.down = first & 0xffff,
+        0x22 => c.system.video.alpha = first & 0xffff,
+        0x1e => for i in 0..8 { c.system.video.factors[i] = (request_word(mut c, 1 + i.to_u32() / 2) >> ((i.to_u32() & 1) * 16)) & 0xffff },
+        0x20 => c.system.video.factors = VIDEO_FACTORS[(first & 3).to_u64()],
+        0x10 | 0x11 | 0x12 | 0x13 | 0x18 => {
+            let lines = Lines { at: first, size: request_word(mut c, 2), unit: request_word(mut c, 3), gap: request_word(mut c, 4) }
+            c.system.video.lines[if command == 0x18 { 4 } else { (command - 0x10).to_u64() }] = lines
+        },
+        0x29 => {
+            let size = request_word(mut c, 2)
+            let more = request_word(mut c, 3)
+            c.system.video.input = first & 7
+            c.system.video.output = (first >> 8) & 3
+            c.system.video.turn = (first >> 16) & 3
+            c.system.video.tiles = (first >> 24) & 1
+            c.system.video.across = size & 0xffff
+            c.system.video.down = size >> 16
+            c.system.video.factors = VIDEO_FACTORS[(more & 3).to_u64()]
+            c.system.video.alpha = more >> 16
+        },
+        0x26 => {
+            let at = video_ready(mut c)
+            c.things[at].set = false
+            convert_video(mut c)
+            // How long the console needs is a guess: 10 clocks for each dot.
+            c.things[at].due = c.ticks + 1000 + c.system.video.across.to_u64() * c.system.video.down.to_u64() * 10
+        },
+        0x27 => {
+            let at = video_ready(mut c)
+            c.things[at].due = FOREVER
+        },
+        _ => {},
+    }
+    let v = c.system.video
+    let answer = match command {
+        2 => v.input,
+        4 => v.output,
+        6 => v.turn,
+        8 => v.tiles,
+        14 => v.tells,
+        0x1b => v.across,
+        0x1d => v.down,
+        0x23 => v.alpha,
+        0x14 | 0x15 | 0x16 | 0x17 | 0x19 => if video_works(c) { 0 } else { 1 },
+        0x28 => if video_works(c) { 1 } else { 0 },
+        15 => {
+            let at = video_ready(mut c)
+            let handle = new_handle(mut c, at)
+            reply(mut c, command, OK, 0, [0, handle])
+            return
+        },
+        0x21 => {
+            let f = VIDEO_FACTORS[(first & 3).to_u64()]
+            reply(mut c, command, OK, 4, [f[0] | (f[1] << 16), f[2] | (f[3] << 16), f[4] | (f[5] << 16), f[6] | (f[7] << 16)])
+            return
+        },
+        _ => {
+            done(mut c, command, OK)
+            return
+        },
+    }
+    reply(mut c, command, OK, 1, [answer])
+}
+
+priv fn video_works(c: Ctr) -> bool {
+    let at = c.system.video.ready
+    at != NEVER && c.things[at].due != FOREVER
+}
+
+/// The first `most` bytes of what lies there, one stretch after another.
+@overflow(wrap)
+priv fn video_samples(mut m: Memory, from: Lines, most: u64) -> Vec<u8> {
+    let want = std.num.min(from.size.to_u64(), most)
+    let out: Vec<u8> = Vec.with_capacity(want + 4)
+    let unit = if from.unit == 0 { from.size } else { from.unit }
+    let at = from.at
+    while out.len() < want {
+        let part = std.num.min(unit.to_u64(), want - out.len()).to_u32()
+        let i: u32 = 0
+        while i < part {
+            if ((at + i) & 3) == 0 && i + 4 <= part {
+                let word = read32(mut m, at + i)
+                for k in 0..4u32 { out.push(((word >> (k * 8)) & 255).to_u8()) }
+                i += 4
+            } else {
+                out.push(read8(mut m, at + i).to_u8())
+                i += 1
+            }
+        }
+        at += part + from.gap
+    }
+    // Missing samples are gray.
+    if out.len() < most { out.resize_u8(most, 128) }
+    out
+}
+
+@inline
+priv fn video_color(sum: i64, add: i64) -> u32 { std.num.clamp(((sum >> 3) + add + 0x18) >> 5, 0, 255).to_u32() }
+
+/// Turn the whole picture into dots at once.
+@overflow(wrap)
+priv fn convert_video(mut c: Ctr) {
+    let v = c.system.video
+    let across = (v.across & 0xfff8).to_u64()
+    let down = v.down.to_u64()
+    if across == 0 || down == 0 || across > 1024 || down > 1024 { return }
+    let wide: u64 = if v.input == 2 || v.input == 3 { 2 } else { 1 }
+    let shared: u64 = if v.input == 1 || v.input == 3 { 2 } else { 1 }
+    let rows = (down + shared - 1) / shared
+    let bright: Vec<u8> = []
+    let blue: Vec<u8> = []
+    let red: Vec<u8> = []
+    if v.input >= 4 {
+        bright = video_samples(mut c.cpu.memory, v.lines[3], across * down * 2)
+    } else {
+        bright = video_samples(mut c.cpu.memory, v.lines[0], across * down * wide)
+        blue = video_samples(mut c.cpu.memory, v.lines[1], across / 2 * rows * wide)
+        red = video_samples(mut c.cpu.memory, v.lines[2], across / 2 * rows * wide)
+    }
+    let f: [i64; 8] = [0; 8]
+    for i in 0..8 { f[i] = (v.factors[i] ^ 0x8000).to_i64() - 0x8000 }
+    let size: u64 = match v.output { 0 => 4, 1 => 3, _ => 2 }
+    // Dots leave in strips of eight rows, whole tiles after each other or row by row.
+    let strips = (down + 7) / 8
+    let out = Vec.filled(strips * 8 * across * size, 0u8)
+    for y in 0..down {
+        for x in 0..across {
+            let at = y * across + x
+            let light: i64 = 0
+            let u: i64 = 0
+            let w: i64 = 0
+            if v.input >= 4 {
+                light = bright[at * 2].to_i64()
+                let pair = (at - (x & 1)) * 2
+                u = bright[pair + 1].to_i64()
+                w = bright[pair + 3].to_i64()
+            } else {
+                light = bright[at * wide].to_i64()
+                let pair = ((y / shared) * (across / 2) + x / 2) * wide
+                u = blue[pair].to_i64()
+                w = red[pair].to_i64()
+            }
+            let base = f[0] * light
+            let r = video_color(base + f[1] * w, f[5])
+            let g = video_color(base - f[2] * w - f[3] * u, f[6])
+            let b = video_color(base + f[4] * u, f[7])
+            let dot = match v.output {
+                0 => (r << 24) | (g << 16) | (b << 8) | (v.alpha & 255),
+                1 => (r << 16) | (g << 8) | b,
+                2 => ((r >> 3) << 11) | ((g >> 3) << 6) | ((b >> 3) << 1) | ((v.alpha >> 7) & 1),
+                _ => ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3),
+            }
+            let to = video_spot(x.to_u32(), y.to_u32(), across.to_u32(), v.turn, v.tiles != 0).to_u64() * size
+            for k in 0..size { out[to + k] = ((dot >> (k.to_u32() * 8)) & 255).to_u8() }
+        }
+    }
+    let into = v.lines[4]
+    let count = std.num.min(out.len(), into.size.to_u64())
+    let unit = if into.unit == 0 { count } else { into.unit.to_u64() }
+    let from: u64 = 0
+    let to = into.at
+    while from < count {
+        let part = std.num.min(unit, count - from)
+        put_bytes(mut c, to, out.view_of()[from..from + part])
+        from += part
+        to += part.to_u32() + into.gap
+    }
+}
+
+/// The place of a dot among those that leave. Every strip of eight rows is turned by itself.
+@inline
+@overflow(wrap)
+priv fn video_spot(x: u32, y: u32, across: u32, turn: u32, tiles: bool) -> u32 {
+    let strip = (y >> 3) * across * 8
+    let tile = if turn >= 2 { across / 8 - 1 - (x >> 3) } else { x >> 3 }
+    let a = x & 7
+    let b = y & 7
+    let to: (u32, u32) = match turn { 0 => (a, b), 1 => (7 - b, a), 2 => (7 - a, 7 - b), _ => (b, 7 - a) }
+    if tiles { return strip + tile * 64 + tiled(to.0, to.1, 8) }
+    // A strip on its side is eight dots wide.
+    if (turn & 1) != 0 { return strip + tile * 64 + to.1 * 8 + to.0 }
+    strip + to.1 * across + tile * 8 + to.0
+}
+
+priv fn visit_video(mut v: Video, mut c: Codec) {
+    small(mut c, mut v.input)
+    small(mut c, mut v.output)
+    small(mut c, mut v.turn)
+    small(mut c, mut v.tiles)
+    small(mut c, mut v.across)
+    small(mut c, mut v.down)
+    small(mut c, mut v.alpha)
+    small(mut c, mut v.tells)
+    small_list(mut c, mut v.factors)
+    for i in 0..5 {
+        small(mut c, mut v.lines[i].at)
+        small(mut c, mut v.lines[i].size)
+        small(mut c, mut v.lines[i].unit)
+        small(mut c, mut v.lines[i].gap)
+    }
+    word(mut c, mut v.ready)
+}

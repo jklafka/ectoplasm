@@ -11,7 +11,7 @@ priv fn ctr_program(code: Vec<u32>) -> Ctr {
 
 priv fn ctr_steps(code: Vec<u32>, count: u64) -> Ctr {
     let c = ctr_program(code)
-    for _ in 0..count { arm_step(mut c.cpu) }
+    let _ = arm_go(mut c.cpu, count)
     c
 }
 
@@ -27,7 +27,7 @@ test "the 3DS processor reads words at any address" {
     let c = ctr_program([0xe3a00602, 0xe5901001, 0xe1d020b3])
     write32(mut c.cpu.memory, 0x200000, 0x44332211)
     write32(mut c.cpu.memory, 0x200004, 0x88776655)
-    for _ in 0..3 { arm_step(mut c.cpu) }
+    let _ = arm_go(mut c.cpu, 3)
     assert c.cpu.r[1] == 0x55443322 && c.cpu.r[2] == 0x5544
     write32(mut c.cpu.memory, 0x200002, 0xaabbccdd)
     assert read32(mut c.cpu.memory, 0x200000) == 0xccdd2211 && read32(mut c.cpu.memory, 0x200004) == 0x8877aabb
@@ -40,7 +40,7 @@ test "3DS sums round towards zero as programs ask at the start" {
     c.cpu.s[0] = 0x3f800001
     c.cpu.s[1] = 0x33ffffff
     c.cpu.s[5] = 0x00000001
-    for _ in 0..3 { arm_step(mut c.cpu) }
+    let _ = arm_go(mut c.cpu, 3)
     // To the nearest this would be 0x3f800002.
     assert c.cpu.s[2] == 0x3f800001 && c.cpu.s[3] == 0x3f800002
     // A tiny number counts as zero.
@@ -578,9 +578,11 @@ test "3DS states of earlier versions still load" {
     visit_later(mut c.system, mut added, true)
     let some = Codec { data: [], pos: 0, loading: false, ok: true }
     visit_later(mut c.system, mut some, false)
-    for version in 0..2 {
+    let movie = Codec { data: [], pos: 0, loading: false, ok: true }
+    visit_video(mut c.system.video, mut movie)
+    for version in 0..3 {
         // The same without what came later, and its own checksum.
-        let missing = if version == 0 { added.data.len() } else { added.data.len() - some.data.len() }
+        let missing = movie.data.len() + (match version { 0 => added.data.len(), 1 => added.data.len() - some.data.len(), _ => 0 })
         let old = whole.view_of()[0..whole.len() - 8 - missing].to_vec()
         old[8] = version.to_u8()
         let sum = std.hash.xxh64(old.view_of(), 0)
@@ -836,4 +838,147 @@ test "3DS light falls on the side of a surface that faces it" {
     regs[0x1c3] = 0x18000000
     assert lit_dot(lamp_of(regs, 2), [], [0.0, 0.0, 0.0, 1.0], eye, 0xff8080ff)[0] >> 24 == 0x33
     assert (lit_dot(lamp_of(regs, 2), [], [0.0, 0.0, 0.0, 1.0], eye, 0xff8080ff)[0] >> 16) & 255 < 3
+}
+
+test "the 3DS turns pictures of a movie into dots" {
+    let c = ctr_program([0xeafffffe])
+    // 16 by 8 dots: black, white, and a red right half, with a gap after each row.
+    for y in 0..8u32 {
+        for x in 0..16u32 { write8(mut c.cpu.memory, 0x200000 + y * 20 + x, if x >= 8 { 81 } else if y < 4 { 16 } else { 235 }) }
+    }
+    for y in 0..4u32 {
+        for x in 0..8u32 {
+            write8(mut c.cpu.memory, 0x200100 + y * 8 + x, if x >= 4 { 90 } else { 128 })
+            write8(mut c.cpu.memory, 0x200200 + y * 8 + x, if x >= 4 { 240 } else { 128 })
+        }
+    }
+    let ask: [[u32; 5]; 11] = [[1, 1, 0, 0, 0], [3, 1, 0, 0, 0], [5, 0, 0, 0, 0], [7, 0, 0, 0, 0], [0x1a, 16, 0, 0, 0], [0x1c, 8, 0, 0, 0], [0x20, 2, 0, 0, 0],
+        [0x10, 0x200000, 128, 16, 4], [0x11, 0x200100, 32, 8, 0], [0x12, 0x200200, 32, 8, 0], [0x18, 0x200400, 384, 48, 16]]
+    for one in ask {
+        leave_request(mut c, one)
+        serve_video(mut c, one[0])
+    }
+    leave_request(mut c, [0x000f0000])
+    serve_video(mut c, 15)
+    let ready = thing_of_kind(c, request_word(mut c, 3), .Event)
+    assert ready != NEVER && !video_works(c)
+    serve_video(mut c, 0x26)
+    assert video_works(c) && !c.things[ready].set
+    // Blue comes first in memory. Rows are 64 bytes apart.
+    assert get_bytes(mut c, 0x200400, 3) == [0, 0, 0] && get_bytes(mut c, 0x200400 + 5 * 64, 3) == [255, 255, 255]
+    let red = get_bytes(mut c, 0x200400 + 6 * 64 + 45, 3)
+    assert red[0] < 3 && red[1] < 3 && red[2] > 252
+    assert get_bytes(mut c, 0x200400 + 48, 2) == [0, 0]
+    // The same in tiles of 16-bit dots: the second tile is red.
+    for one in [[3u32, 3, 0, 0, 0], [7, 1, 0, 0, 0], [0x18, 0x200800, 256, 256, 0]] {
+        leave_request(mut c, one)
+        serve_video(mut c, one[0])
+    }
+    serve_video(mut c, 0x26)
+    assert read16(mut c.cpu.memory, 0x200800) == 0 && read16(mut c.cpu.memory, 0x200800 + 40 * 2) == 0xffff && read16(mut c.cpu.memory, 0x200800 + 64 * 2) == 0xf800
+    let mark = ctr_mark(c.program)
+    let file = save_ctr_state(mut c, mark)
+    c.system.video.down = 0
+    assert load_ctr_state(mut c, mark, move file) == "" && c.system.video.down == 8 && c.system.video.ready == ready
+    // Quarter turns keep every dot.
+    for turn in 0..4u32 { for tiles in [false, true] {
+        let seen = Vec.filled(128, false)
+        for i in 0..128u32 { seen[video_spot(i % 16, i / 16, 16, turn, tiles).to_u64()] = true }
+        for one in seen { assert one }
+    } }
+}
+
+@overflow(wrap)
+priv fn tumble(value: u32) -> u32 {
+    let x = value ^ (value << 13)
+    let y = x ^ (x >> 17)
+    y ^ (y << 5)
+}
+
+test "the short ways through the 3DS processor match the long ones" {
+    let c = ctr_program([0xe1a00000])
+    let a = c.cpu
+    let dice: u32 = 0x2545f491
+    for round in 0..30000 {
+        let set: [u32; 16] = [0; 16]
+        for i in 0..14 {
+            dice = tumble(dice)
+            // Half of them point into memory.
+            set[i] = if (dice >> 28) < 8 { 0x200400 + (dice & 0x3ff) } else { dice }
+        }
+        let ins = (set[12] & 0x0fffffff) | 0xe0000000
+        if round % 4 == 0 { ins = (ins & 0xf00fffff) | 0x06500f10 }
+        let group = (ins >> 25) & 7
+        // Not yet: jumps out of the program, and what only one way knows.
+        if group > 4 || ((ins >> 12) & 15) == 15 || ((ins >> 16) & 15) == 15 || (group == 4 && (ins & 0xf000) != 0) { continue }
+        let status = dice & 0xf80f0000
+        let results: [[u32; 20]; 2] = [[0; 20]; 2]
+        for way in 0..2 {
+            for i in 0..256u32 { write32(mut a.memory, 0x200400 + i * 4, i * 0x01000193) }
+            write32(mut a.memory, 0x100000, ins)
+            for i in 0..14 { a.r[i] = set[i] }
+            set_status(mut a, status)
+            a.next = 0x100000
+            a.r[14] = 0x200500
+            a.unknown = false
+            a.thumb = false
+            if way == 0 {
+                a.r[15] = 0x100008
+                a.next = 0x100004
+                arm_run(mut a, ins)
+            } else {
+                let _ = arm_go(mut a, 1)
+            }
+            for i in 0..15 { results[way][i] = a.r[i] }
+            results[way][15] = a.next
+            results[way][16] = arm_status(a)
+            results[way][17] = if a.unknown { 1 } else { 0 }
+            for i in 0..256u32 { results[way][18] = results[way][18].rotate_left(5) ^ read32(mut a.memory, 0x200400 + i * 4) }
+        }
+        for i in 0..19 { assert "${hex(ins.to_u64())} $i ${hex(results[0][i].to_u64())}" == "${hex(ins.to_u64())} $i ${hex(results[1][i].to_u64())}" }
+    }
+    for kind in [5u32, 6, 7] { for minus in [false, true] {
+        if kind == 7 && minus { continue }
+        for i in 0..2000u32 {
+            let x = tumble(i + 1)
+            let y = tumble(x) ^ 0x00ff8001
+            a.ge = 0
+            let long = arm_parallel(mut a, kind, if minus { 7 } else { 4 }, x, y)
+            let marks = a.ge
+            a.ge = 0
+            assert four_bytes(mut a, kind, minus, x, y) == long && a.ge == marks
+        }
+    } }
+}
+
+test "3DS games go back to exactly where they were" {
+    provide { Chip, std.tasks.PoolTasks, std.sys.MemFs } {
+        // Count in one page and write the count all over it, for ever.
+        let c = ctr_program([0xe3a00602, 0xe2811001, 0xe201200f, 0xe7801102, 0xeafffffb])
+        let mark = ctr_mark(c.program)
+        let r = new_ctr_rewind(1 << 20)
+        let states: Vec<Vec<u8>> = []
+        for i in 0..5 * CTR_STEP + 7 {
+            assert ctr_frame(mut c)
+            remember_ctr(mut r, mut c)
+            if i % CTR_STEP == 0 { states.push(save_ctr_state(mut c, mark)) }
+        }
+        assert states.len() == 6 && states[4] != states[5]
+        // First to the newest snapshot, then to the ones before it.
+        while states.try_pop() is .Some(state) {
+            assert step_back_ctr(mut r, mut c)
+            assert save_ctr_state(mut c, mark) == state
+        }
+        assert !step_back_ctr(mut r, mut c)
+        // It goes on from there, and keeps no more than it may.
+        r.limit = 100
+        for _ in 0..4 * CTR_STEP {
+            assert ctr_frame(mut c)
+            remember_ctr(mut r, mut c)
+        }
+        assert r.steps.len() == 1 && step_back_ctr(mut r, mut c)
+        let none = new_ctr_rewind(0)
+        remember_ctr(mut none, mut c)
+        assert !step_back_ctr(mut none, mut c)
+    }
 }
