@@ -340,6 +340,12 @@ screen. The window appears, a held key moves the paddle and Escape quits. On a
 Mac the same SDL3 code was driven with made-up events, including two gamepads.
 Fed 0.2% too fast, a real sound device settled at 15 to 44 ms of waiting sound.
 
+The installed Mac app looks for a new version at launch and every four hours. It restarts into
+it only from the top list of the library shown at startup, before any game, and only when its
+window is in front. Copies in a scratch folder and a local release server showed the restart, no
+restart with a game open, and a restart that waited until the window came to the front. The
+four hour timer itself was not waited for.
+
 Not tried: a real Linux desktop, Wayland, a real gamepad, audible sound, the
 open dialog, and the mGBA comparison on Linux.
 
@@ -494,9 +500,7 @@ project under the MIT license, so their code is not copied.
    that a game makes and not time. A limit should mean pictures a second and be remembered for each game.
 3. **Performance bar.** An optional line at the top with the load of the emulated console, and optionally
    that of the computer or phone. Today the iPhone can only show the emulated speed.
-4. **Mac updates that take effect sooner.** The app looks for a new version only when it opens and runs it the next
-   time. A copy that is seldom opened is therefore always one start behind.
-5. **Touch controls that can be moved** on the iPhone. An idea for later.
+4. **Touch controls that can be moved** on the iPhone. An idea for later.
 
 ## Next milestones
 

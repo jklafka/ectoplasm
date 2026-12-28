@@ -43,6 +43,9 @@ static bool twoScreens; // One above the other, and the lower one feels touches.
 static bool television = true;
 static bool closing;
 static bool fresh; // The game has just been opened.
+static bool starting; // In the library shown at startup, before any game.
+static bool resting;  // At its top list.
+static SDL_AtomicInt asking; // Open file dialogs.
 static void *chosen; // A cartridge picked in a menu or the dialog, or dropped on the window.
 static Uint64 answers; // Status bits about other devices.
 static char *games;  // The folder with the player's own copies of cartridges.
@@ -326,6 +329,7 @@ static unsigned keyCode(SDL_Scancode where) {
 static void SDLCALL dialogDone(void *ctx, const char *const *files, int filter) {
     (void)ctx;
     (void)filter;
+    SDL_AddAtomicInt(&asking, -1);
     if (!files) SDL_Log("No file dialog: %s", SDL_GetError());
     else if (files[0]) choose(files[0]);
 }
@@ -337,6 +341,7 @@ static void openDialog(void) {
     // There is no menu with the games, so show their folder.
     if (games && SDL_GetPathInfo(games, NULL)) folder = games;
 #endif
+    SDL_AddAtomicInt(&asking, 1);
     SDL_ShowOpenFileDialog(dialogDone, NULL, window, kinds, 2, folder, false);
 }
 
