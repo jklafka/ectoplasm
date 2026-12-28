@@ -90,6 +90,14 @@ jobs:
           pattern: '*-package'
           merge-multiple: true
           path: target
+      # Windows was built before the number was known.
+      - name: Put the version in the Windows package
+        run: |
+          mkdir -p target/Ectoplasm
+          echo "$ECTOPLASM_VERSION" > target/Ectoplasm/version.txt
+          cd target
+          zip Ectoplasm-windows-x64.zip Ectoplasm/version.txt
+          unzip -tq Ectoplasm-windows-x64.zip
       - name: Publish
         run: |
           gh release create "v$ECTOPLASM_VERSION" target/Ectoplasm.zip target/Ectoplasm.ipa \
