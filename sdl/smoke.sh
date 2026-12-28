@@ -13,6 +13,10 @@ target/valley-test
 HOME=$(mktemp -d)
 export HOME
 unset XDG_DATA_HOME XDG_CONFIG_HOME
+clang sdl/library_test.c native/bar.c -lSDL3 -lm -o target/library-test
+mkdir "$HOME/picker"
+touch "$HOME/picker/a.gba" "$HOME/picker/z.gba"
+SDL_VIDEO_DRIVER=dummy SDL_AUDIO_DRIVER=dummy timeout 15 target/library-test "$HOME/picker"
 export DISPLAY=:97 SDL_VIDEO_DRIVER=x11 SDL_AUDIO_DRIVER=dummy
 Xvfb $DISPLAY -screen 0 1280x800x24 >"$out/xvfb.txt" 2>&1 &
 screen=$!
@@ -20,6 +24,9 @@ game=
 trap 'kill $game $screen 2>/dev/null || true' EXIT
 fail() { echo "FAILED: $1"; cat "$out/player.txt"; exit 1; }
 sleep 2
+games="$HOME/.local/share/ectoplasm/games"
+mkdir -p "$games"
+"${PLAYER:-./target/ectoplasm}" --paddle-rom > "$games/paddle.gba"
 "${PLAYER:-./target/ectoplasm}" --play >"$out/player.txt" 2>&1 &
 game=$!
 sleep 3
@@ -33,7 +40,7 @@ sleep 1
 shot() { import -window root "$out/$1.png"; }
 same() { [ "$(compare -metric AE "$out/$1.png" "$out/$2.png" null: 2>&1 | cut -d' ' -f1)" = 0 ]; }
 shot library
-xdotool key Return # Built-in paddle game
+xdotool key --delay 150 Down Down Return Return # Game Boy Advance, then the demo cartridge.
 sleep 2
 window=$(xdotool search --onlyvisible --class ectoplasm | head -1)
 xdotool windowfocus --sync "$window"
@@ -69,9 +76,6 @@ sleep 2
 kill -0 $game 2>/dev/null && fail "Escape did not quit"
 wait $game || fail "the player ended with an error"
 # Pick the cartridge by system, then continue it from Recently Played.
-games="$HOME/.local/share/ectoplasm/games"
-mkdir -p "$games"
-"${PLAYER:-./target/ectoplasm}" --paddle-rom > "$games/paddle.gba"
 again() {
     "${PLAYER:-./target/ectoplasm}" --play >"$out/player.txt" 2>&1 &
     game=$!
@@ -86,7 +90,7 @@ leave() {
     xdotool key Escape
     wait $game || fail "the player ended with an error"
 }
-again Down Down Return Return
+again Down Down Return Return Down Return # Power on after the earlier automatic save.
 sleep 2
 xdotool keydown d
 sleep 1

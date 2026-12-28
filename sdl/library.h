@@ -2,6 +2,49 @@
 #include "../native/controller.h"
 #include "../native/valley.h"
 
+// The library owns a separate stream, closed before the player starts.
+static SDL_AudioStream *music;
+static Uint8 *track;
+static Uint32 trackSize, position;
+
+static void SDLCALL loopMusic(void *context, SDL_AudioStream *output, int needed, int total) {
+    (void)context;
+    (void)total;
+    while (needed > 0) {
+        int bytes = SDL_min(needed, (int)(trackSize - position));
+        if (!SDL_PutAudioStreamData(output, track + position, bytes)) break;
+        position = (position + bytes) % trackSize;
+        needed -= bytes;
+    }
+}
+
+static void startMusic(void) {
+    char *path = NULL;
+    SDL_AudioSpec spec;
+    SDL_PathInfo info;
+    if (!games || SDL_asprintf(&path, "%s/home.wav", games) < 0) return;
+    bool loaded = SDL_GetPathInfo(path, &info) && info.type == SDL_PATHTYPE_FILE &&
+        info.size <= 16 * 1024 * 1024 && SDL_LoadWAV(path, &spec, &track, &trackSize);
+    SDL_free(path);
+    if (!loaded || !trackSize || !SDL_InitSubSystem(SDL_INIT_AUDIO)) return;
+    position = 0;
+    music = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, loopMusic, NULL);
+    if (music) {
+        SDL_SetAudioStreamGain(music, 0.25f * bar_gain());
+        SDL_ResumeAudioStreamDevice(music);
+    } else SDL_QuitSubSystem(SDL_INIT_AUDIO);
+}
+
+static void stopMusic(void) {
+    if (music) {
+        SDL_DestroyAudioStream(music);
+        music = NULL;
+        SDL_QuitSubSystem(SDL_INIT_AUDIO);
+    }
+    SDL_free(track);
+    track = NULL;
+}
+
 static int activeSystem = Advance;
 static Layout layout;
 
@@ -115,8 +158,26 @@ static void endMenu(void) {
 
 // Negative results leave the current list.
 enum { goBack = -1, pickedFile = -2, openSettings = -3 };
+enum { visible = 9, top = 188, height = 17, footerTop = 342, buttonWidth = 92 };
+static const struct { const char *label; SDL_Keycode key; } buttons[] = {
+    {"Up", SDLK_UP}, {"Down", SDLK_DOWN}, {"Enter: Go", SDLK_RETURN}, {"O: Import", SDLK_O}, {"Esc: Back", SDLK_ESCAPE}
+};
+
+// Rows and footer buttons share the renderer's 480 by 366 coordinates.
+static int menuHit(float x, float y, int first, int count) {
+    if (x < 12 || x >= 468) return -1;
+    if (y >= footerTop && y < footerTop + 19) {
+        int offset = (int)(x - 12);
+        return offset % buttonWidth < buttonWidth - 4 ? count + offset / buttonWidth : -1;
+    }
+    if (y < top || y >= top + visible * height) return -1;
+    int offset = (int)(y - top);
+    int row = first + offset / height;
+    return offset % height < height - 2 && row < count ? row : -1;
+}
+
 static int pickRow(const char *title, const char *const *rows, int count, int selected) {
-    enum { visible = 9, top = 188, height = 17 };
+    int hover = -1;
     int first = 0;
     while (!closing && !SDL_GetAtomicPointer(&chosen)) {
         first = SDL_clamp(first, selected - visible + 1, selected);
@@ -130,13 +191,18 @@ static int pickRow(const char *title, const char *const *rows, int count, int se
         SDL_RenderDebugTextFormat(renderer, 382, 170, "%d / %d", selected + 1, count);
         for (int i = first; i < count && i < first + visible; ++i) {
             int y = top + (i - first) * height;
-            ink(i == selected ? 0x62459a : 0x241e40);
+            ink(i == selected ? 0x62459a : i == hover ? 0x45346d : 0x241e40);
             SDL_RenderFillRect(renderer, &(SDL_FRect){12, y, 456, height - 2});
             ink(i == selected ? 0xffffff : 0xddd5f6);
             SDL_RenderDebugTextFormat(renderer, 20, y + 4, "%s %.51s", i == selected ? ">" : " ", rows[i]);
         }
-        ink(0xc3b5e0);
-        SDL_RenderDebugText(renderer, 18, 347, "Up / Down    Enter: Select    O: Import     Esc: Back");
+        for (int i = 0; i < (int)SDL_arraysize(buttons); ++i) {
+            int x = 12 + i * buttonWidth;
+            ink(hover == count + i ? 0x62459a : 0x342958);
+            SDL_RenderFillRect(renderer, &(SDL_FRect){x, footerTop, buttonWidth - 4, 19});
+            ink(0xddd5f6);
+            SDL_RenderDebugText(renderer, x + 44 - 4 * SDL_strlen(buttons[i].label), footerTop + 5, buttons[i].label);
+        }
         SDL_RenderPresent(renderer);
         SDL_Event e;
         if (!SDL_WaitEventTimeout(&e, animation ? valleyFrameMS : 200)) continue;
@@ -153,16 +219,29 @@ static int pickRow(const char *title, const char *const *rows, int count, int se
                 case SDL_GAMEPAD_BUTTON_EAST: key = SDLK_ESCAPE; break;
             }
         } else if (e.type == SDL_EVENT_MOUSE_WHEEL) key = e.wheel.y > 0 ? SDLK_UP : SDLK_DOWN;
-        else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
-            SDL_ConvertEventToRenderCoordinates(renderer, &e);
-            if (e.button.y >= 340 && e.button.x > 350) return goBack;
-            if (e.button.y >= 340 && e.button.x > 245) { openDialog(); continue; }
-            int row = first + (int)((e.button.y - top) / height);
-            if (e.button.y >= top && row < first + visible && row < count && e.button.x >= 12 && e.button.x < 468)
-                return row;
+        else if (e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+            bool click = e.type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+            if (click && e.button.button != SDL_BUTTON_LEFT) continue;
+            if (!SDL_ConvertEventToRenderCoordinates(renderer, &e)) continue;
+            hover = click ? menuHit(e.button.x, e.button.y, first, count)
+                          : menuHit(e.motion.x, e.motion.y, first, count);
+            if (click && hover >= 0) {
+                if (hover < count) return hover;
+                key = buttons[hover - count].key;
+            }
+        } else if (e.type == SDL_EVENT_WINDOW_MOUSE_LEAVE) {
+            hover = -1;
         } else handle(&e);
 #ifdef __APPLE__
         int command = menu_take();
+        if (music && command == menuVolume) {
+            SDL_SetAudioStreamGain(music, 0.25f * bar_gain());
+            saveSettings();
+        }
+        if (music && command == menuMute) {
+            if (SDL_AudioStreamDevicePaused(music)) SDL_ResumeAudioStreamDevice(music);
+            else SDL_PauseAudioStreamDevice(music);
+        }
         if (command == menuOpen) key = SDLK_O;
         if (command == menuSettings) return openSettings;
 #endif
@@ -212,7 +291,7 @@ static void controllers(void) {
     }
 }
 
-static void browse(bool settings) {
+static void browse(bool settings, const char *focusGame) {
     beginMenu();
     if (settings) controllers();
     else {
@@ -233,18 +312,20 @@ static void browse(bool settings) {
             list[count++] = (Game){path, system, system == Nintendo3DS ? written(path, "sav") : lastPlayed(path)};
         }
         SDL_free(names);
-        enum { builtIn = SystemCount + 1, importFile, settingsRow };
-        const char *home[] = {"Recently Played", [builtIn] = "Built-in paddle game",
+        enum { importFile = SystemCount + 1, settingsRow };
+        const char *home[] = {"Recently Played",
                               [importFile] = "Import cartridge...", [settingsRow] = "Settings"};
         for (int i = 0; i < SystemCount; ++i) home[i + 1] = systemNames[i];
-        int section = count ? 0 : builtIn;
+        int section = count ? 0 : importFile;
         while (!closing && !SDL_GetAtomicPointer(&chosen)) {
-            int choice = pickRow("Library", home, SDL_arraysize(home), section);
+            int choice = focusGame ? cartridgeSystem(focusGame) + 1 :
+                pickRow("Library", home, SDL_arraysize(home), section);
+            const char *focus = focusGame;
+            focusGame = NULL;
             if (choice == openSettings) { controllers(); continue; }
             if (choice < 0) break;
             section = choice;
-            if (section == builtIn) choose("");
-            else if (section == importFile) openDialog();
+            if (section == importFile) openDialog();
             else if (section == settingsRow) controllers();
             else {
                 if (count) SDL_qsort(list, count, sizeof *list, section ? alphabetical : newest);
@@ -257,7 +338,10 @@ static void browse(bool settings) {
                     const char *empty[] = {"No games yet. Back to library"};
                     pickRow(home[section], empty, 1, 0);
                 } else {
-                    int row = pickRow(home[section], rows, matches, 0);
+                    int selected = 0;
+                    for (int i = 0; focus && i < matches; ++i)
+                        if (!SDL_strcmp(rows[i], focus)) selected = i;
+                    int row = pickRow(home[section], rows, matches, selected);
                     if (row >= 0) {
                         char *path = NULL;
                         if (SDL_asprintf(&path, "%s/%s", games, rows[row]) > 0) choose(path);
@@ -276,33 +360,48 @@ static void browse(bool settings) {
 // Ask before handing the selection to Blood, so Back leaves the current game intact.
 static bool startOver;
 static bool confirmGame(void) {
-    char *path = SDL_SetAtomicPointer(&chosen, NULL);
-    if (!path) return false;
+    Selection *item = SDL_SetAtomicPointer(&chosen, NULL);
+    if (!item) return false;
+    if (item->importing && cartridgeSystem(item->path) < 0) {
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Import", "Choose a supported cartridge file.", window);
+        SDL_free(item);
+        return false;
+    }
+    const char *path = item->path;
     startOver = false;
-    if (lastPlayed(path)) {
+    if (!item->importing && lastPlayed(path)) {
         const char *options[] = {"Continue where you left off", "Power On (keep battery save)", "Cancel"};
         beginMenu();
         const char *name = SDL_strrchr(path, '/');
         int answer = pickRow(name ? name + 1 : path, options, 3, 0);
         endMenu();
         if (answer < 0 || answer == 2) {
-            SDL_free(path);
+            SDL_free(item);
             return false;
         }
         startOver = answer == 1;
     }
-    SDL_free(SDL_SetAtomicPointer(&chosen, path));
+    confirmed = item;
     return true;
 }
 
-uint64_t gba_window_library(void) {
+uint64_t gba_window_importing(void) {
+    return confirmed && confirmed->importing;
+}
+
+uint64_t gba_window_library(const uint8_t *name, size_t length) {
     if (!gba_window_open(240, 183, 1, 60, 0)) return 2;
     SDL_SetWindowTitle(window, "Ectoplasm Library");
+    startMusic();
+    char *focus = length ? SDL_strndup((const char *)name, length) : NULL;
     do {
-        browse(false);
+        browse(false, focus);
+        SDL_free(focus);
+        focus = NULL;
         if (!SDL_GetAtomicPointer(&chosen)) break;
     } while (!closing && !confirmGame());
-    bool picked = !closing && SDL_GetAtomicPointer(&chosen);
+    stopMusic();
+    bool picked = !closing && confirmed;
     gba_window_close();
     return picked;
 }

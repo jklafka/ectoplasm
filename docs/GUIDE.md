@@ -57,8 +57,8 @@ blood build ectoplasm.main -o target/ectoplasm
 ./target/ectoplasm --play
 ```
 
-The app and `--play` open the library. Choose **Built-in paddle game** and
-press **J** or **Return** to serve. Move the paddle with **A** and **D**.
+The app and `--play` open the library. Choose **Import cartridge** to add a game.
+To try the paddle demo, use the `--paddle-rom` commands below, then press **J** or **Return** to serve. Move the paddle with **A** and **D**.
 Keep the ball in play by catching it on the paddle. After a miss the ball
 returns to the paddle. Press J to serve again. The game uses only these
 controls. The emulator maps the full keypad for other cartridges.
@@ -75,6 +75,8 @@ also use H for X and L for Y. These are the defaults. See [Controls](#controls) 
 
 Move the pointer over the window to bring up a see-through bar at the bottom.
 It pauses, saves and loads the current state slot, mutes, and sets the volume.
+Click the house beside Load to save and exit to Home. You can also use **Games > Exit to Home**
+on Mac or **Ctrl-Home** on Linux and Windows, including in 3DS games.
 On a Mac the **Control** and **States** menus have the same commands.
 It disappears two seconds after the pointer stops. The player remembers the volume.
 Once a light gun is in use, only the bottom edge of the window brings it up.
@@ -82,7 +84,7 @@ Once a light gun is in use, only the bottom edge of the window brings it up.
 **M** toggles sound, **P** pauses or resumes, **N** advances a single paused frame, **R** resets
 and **Escape** closes the window. Switching away pauses execution and releases
 all buttons. Resize the window for integer scaling, or press Control-Command-F for full screen.
-**Command-O** opens another cartridge after saving the current game's state,
+**Command-O** imports another cartridge after saving the current game's state,
 and the **Games** menu goes back to one you have opened before.
 **View > Television Pixel Shape** shows NES and Super Nintendo games slightly
 wider, as a television did. It is on at first.
@@ -114,11 +116,11 @@ commands above. Without the SDL3 development files the build still makes replays
 `--play` stops with a message.
 
 There is no menu bar. These shortcuts take its place, and dropping a cartridge
-file on the window opens it.
+file on the window imports it.
 
 | Keys | Action |
 |---|---|
-| Control-O | Open another cartridge |
+| Control-O | Import a cartridge |
 | Control-F | Full screen |
 | Control-T | Television pixel shape |
 | Control-P | [Pair with another device](#paired-devices) |
@@ -143,7 +145,7 @@ With a free Apple ID the app opens for seven days. Run it from Xcode again to
 renew it. Your games and saves stay unless you delete the app.
 
 **Games** lists your cartridges and imports more. They are in the Ectoplasm folder
-in the Files app, next to their saves, so back up that folder. **Menu** has save
+in the Files app, next to their saves, so back up that folder. **Menu > Exit to Home** saves and returns to Games. **Menu** has save
 states, fast forward, sound and reset. The button next to it pauses the game and resumes it. Hold ◀◀ to rewind and ▶▶ to fast forward.
 Choose the gear in **Games** to change gamepad controls. The controls file, a hardware keyboard
 and the light gun are not supported on the phone.
@@ -153,7 +155,9 @@ that save instead. Games play sound in the phone's silent mode too. Use the volu
 
 ## Your games
 
-A cartridge that you open in the window is copied to
+Importing a cartridge or dropping one on the window highlights it in its console list.
+Select it to start playing. On iPhone, Import also selects the new copy without starting it.
+The desktop player copies a cartridge to
 `~/Library/Application Support/Ectoplasm/Games` on macOS or
 `~/.local/share/ectoplasm/games` on Linux, with the saves next to it. From then on
 the player uses the copy, so you can delete or move the original. New saves go next to
@@ -161,9 +165,13 @@ the copy. **Games > Show Games in Finder** opens the folder. Back it up to keep 
 progress, and delete a game there to take it off the list. A cartridge given on
 the command line plays from where it is and is not copied.
 
+For optional background music, put a short PCM WAV file named `home.wav` (up to 16 MiB)
+in the Games folder, or in Ectoplasm in Files on iPhone. It loops quietly on the home
+screen and stops before play. Remove or rename the file to turn it off.
+
 Choose a system to see its games, or **Recently Played** for games with automatic
 states, newest first. Game Boy and Game Boy Color share a list. Use the arrows
-and Return, click a row, or use the D-pad and the bottom face button. Escape
+and Return, click a row or a button along the bottom, or use the D-pad and the bottom face button. Escape
 or the right face button goes back. **O** opens a file. During play, return to
 the library with **Games > Library** on Mac or **Ctrl-G** on Linux.
 

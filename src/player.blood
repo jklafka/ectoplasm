@@ -13,7 +13,8 @@ priv extern service Window {
     fn copy_file(from: [u8], to: [u8]) -> u64 = "gba_window_copy"
     fn chosen(mut path: [u8]) -> u64 = "gba_window_chosen"
     fn tell(text: [u8]) = "gba_window_tell"
-    fn library() -> u64 = "gba_window_library"
+    fn importing() -> u64 = "gba_window_importing"
+    fn library(name: [u8]) -> u64 = "gba_window_library"
     fn games(folder: [u8]) = "gba_window_games"
     fn state(bits: u64) = "gba_window_state"
     fn game(path: [u8]) = "gba_window_game"
@@ -247,6 +248,7 @@ priv fn cart_problem(cart: Vec<u8>) -> str {
 /// Cartridges chosen on the way are copied to the folder `games`, if it has a name.
 priv fn play_all(first: Option<str>, games: str, config: str, history: u64) -> u8 needs { std.tasks.Tasks, Window, Nearby, std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
     let picking = first is .None
+    let focus = ""
     let path = first.clone() ?? ""
     let cart = if path.is_empty() { paddle() } else { read_cart(path)? }
     let problem = path_problem(path, cart)
@@ -260,7 +262,8 @@ priv fn play_all(first: Option<str>, games: str, config: str, history: u64) -> u
     while true {
         // The initial picker and later imports share validation and copying.
         let code = if picking {
-            let choice = Window.library()
+            let choice = Window.library(std.bytes.of_str(focus).view_of())
+            focus = ""
             if choice != 1 { return if choice == 0 { 0 } else { 1 } }
             OPEN_ANOTHER
         } else if is_ctr(cart.view_of()) {
@@ -275,19 +278,26 @@ priv fn play_all(first: Option<str>, games: str, config: str, history: u64) -> u
             player<Machine>(cart, path, config, history, mut sync)?
         }
         if code != OPEN_ANOTHER && code != OPEN_NEXT { return code }
+        let importing = code == OPEN_ANOTHER && Window.importing() != 0
         let next = if code == OPEN_NEXT { sync.next.clone() } else { chosen_path() }
         if code == OPEN_NEXT { Nearby.switched(std.bytes.of_str(next).view_of()) }
         if next.is_empty() {
-            picking = false
-            path = ""
-            cart = paddle()
+            // Exit to Home follows the normal switch path so saves finish first.
+            picking = true
             continue
         }
         let data = read_cart(next) catch { std.sys.IoError { .. } => [] }
         let reason = if data.is_empty() { "The file could not be read." } else { path_problem(next, data) }
         if reason.is_empty() {
-            picking = false
+            picking = importing
             path = if is_ctr(data.view_of()) { own_ctr_copy(games, next) } else { own_copy(games, next, data) }
+            if importing {
+                focus = file_name(path)
+                if games.is_empty() || path != "$games/$focus" || focus.starts_with(".") {
+                    Window.tell(std.bytes.of_str("Could not add this file to the library.").view_of())
+                    focus = ""
+                }
+            }
             cart = data
         } else {
             Window.tell(std.bytes.of_str(reason).view_of())
