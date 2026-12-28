@@ -21,7 +21,7 @@ Expand-VerifiedArchive "https://github.com/libsdl-org/SDL/releases/download/rele
 Move-Item "target/sdk/SDL3-$sdl" target/sdl3
 $player = 'target/Ectoplasm'
 New-Item -ItemType Directory $player | Out-Null
-Copy-Item target/sdl3/lib/x64/SDL3.dll,assets/valley.bmp,LICENSE $player
+Copy-Item target/sdl3/lib/x64/SDL3.dll,assets/valley.bmp,assets/home.wav,LICENSE $player
 Copy-Item target/sdl3/LICENSE.txt "$player/SDL-LICENSE.txt"
 # Ship the redistributable runtime beside the executable for clean Windows installs.
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"

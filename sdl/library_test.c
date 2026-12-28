@@ -20,7 +20,14 @@ int main(int argc, char **argv) {
     assert(argc == 2);
     assert(SDL_Init(SDL_INIT_VIDEO));
     games = argv[1]; // Disposable directory containing a.gba and z.gba.
-    // A short silent PCM sample exercises the loop without a music asset.
+    musicEnabled = false;
+    startMusic();
+    assert(!music && !track);
+    musicEnabled = true;
+    startMusic();
+    assert(music && trackSize == 24 * 48000 * 2 * sizeof(Sint16));
+    stopMusic();
+    // A local WAV takes precedence over the bundled music.
     const Uint8 wav[44 + 800] = {
         'R','I','F','F',68,3,0,0,'W','A','V','E','f','m','t',' ',16,0,0,0,
         1,0,1,0,64,31,0,0,128,62,0,0,2,0,16,0,'d','a','t','a',32,3,0,0

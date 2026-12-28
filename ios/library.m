@@ -95,8 +95,12 @@ static BOOL sameStart(NSString *path, NSData *data) {
     [self.tableView registerClass:UITableViewCell.class forCellReuseIdentifier:@"game"];
     if (!self.initial) self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose
         target:self action:@selector(close)];
-    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"Import"
+    UIBarButtonItem *pick = [[UIBarButtonItem alloc] initWithTitle:@"Import"
         style:UIBarButtonItemStylePlain target:self action:@selector(pick)];
+    UIBarButtonItem *settings = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"gearshape"]
+        menu:[self settings]];
+    settings.accessibilityLabel = @"Settings";
+    self.navigationItem.rightBarButtonItems = @[pick, settings];
 }
 
 - (void)drawBanner {
@@ -108,15 +112,23 @@ static BOOL sameStart(NSString *path, NSData *data) {
     CGImageRelease(image);
 }
 
+- (void)updateMusic {
+    [music stop];
+    music = nil;
+    if ([NSUserDefaults.standardUserDefaults boolForKey:@"HomeMusicOff"]) return;
+    NSString *path = [Library.folder stringByAppendingPathComponent:@"home.wav"];
+    NSURL *url = [NSFileManager.defaultManager fileExistsAtPath:path] ? [NSURL fileURLWithPath:path]
+        : [NSBundle.mainBundle URLForResource:@"home" withExtension:@"wav"];
+    if (!url) return;
+    music = [[AVAudioPlayer alloc] initWithContentsOfURL:url error:nil];
+    music.numberOfLoops = -1;
+    music.volume = 0.25;
+    [music play];
+}
+
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
-    NSString *path = [Library.folder stringByAppendingPathComponent:@"home.wav"];
-    if ([NSFileManager.defaultManager fileExistsAtPath:path]) {
-        music = [[AVAudioPlayer alloc] initWithContentsOfURL:[NSURL fileURLWithPath:path] error:nil];
-        music.numberOfLoops = -1;
-        music.volume = 0.25;
-        [music play];
-    }
+    [self updateMusic];
     UIImage *still = [UIImage imageNamed:@"valley.bmp"];
     banner.image = still;
     if (UIAccessibilityIsReduceMotionEnabled() || CGImageGetWidth(still.CGImage) != valleyWidth ||
@@ -155,6 +167,22 @@ static BOOL sameStart(NSString *path, NSData *data) {
         banner.frame = CGRectMake(0, 0, width, height);
         self.tableView.tableHeaderView = banner;
     }
+}
+
+- (UIMenu *)settings {
+    __weak Library *weak = self;
+    UIDeferredMenuElement *music = [UIDeferredMenuElement elementWithUncachedProvider:^(void (^show)(NSArray<UIMenuElement *> *)) {
+        NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+        BOOL off = [defaults boolForKey:@"HomeMusicOff"];
+        UIAction *toggle = [UIAction actionWithTitle:@"Home Music" image:[UIImage systemImageNamed:@"music.note"]
+            identifier:nil handler:^(UIAction *_) {
+                [defaults setBool:!off forKey:@"HomeMusicOff"];
+                [weak updateMusic];
+            }];
+        toggle.state = off ? UIMenuElementStateOff : UIMenuElementStateOn;
+        show(@[toggle]);
+    }];
+    return [UIMenu menuWithTitle:@"Settings" children:@[music]];
 }
 
 - (void)viewWillAppear:(BOOL)animated {

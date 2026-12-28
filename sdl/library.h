@@ -3,6 +3,7 @@
 #include "../native/valley.h"
 
 // The library owns a separate stream, closed before the player starts.
+static bool atHome;
 static SDL_AudioStream *music;
 static Uint8 *track;
 static Uint32 trackSize, position;
@@ -18,12 +19,32 @@ static void SDLCALL loopMusic(void *context, SDL_AudioStream *output, int needed
     }
 }
 
+// Packaged assets live beside the executable (in Resources on macOS).
+// A source build can also find them from the checkout or its target folder.
+static char *assetPath(const char *name) {
+    const char *base = SDL_GetBasePath();
+    const char *folders[] = {base, "assets/", base};
+    const char *prefix[] = {"", "", "../assets/"};
+    for (int i = 0; i < 3; ++i) {
+        char *path = NULL;
+        if (folders[i] && SDL_asprintf(&path, "%s%s%s", folders[i], prefix[i], name) > 0 &&
+            SDL_GetPathInfo(path, NULL)) return path;
+        SDL_free(path);
+    }
+    return NULL;
+}
+
 static void startMusic(void) {
+    if (!musicEnabled) return;
     char *path = NULL;
     SDL_AudioSpec spec;
     SDL_PathInfo info;
-    if (!games || SDL_asprintf(&path, "%s/home.wav", games) < 0) return;
-    bool loaded = SDL_GetPathInfo(path, &info) && info.type == SDL_PATHTYPE_FILE &&
+    if (games) SDL_asprintf(&path, "%s/home.wav", games);
+    if (!path || !SDL_GetPathInfo(path, NULL)) {
+        SDL_free(path);
+        path = assetPath("home.wav");
+    }
+    bool loaded = path && SDL_GetPathInfo(path, &info) && info.type == SDL_PATHTYPE_FILE &&
         info.size <= 16 * 1024 * 1024 && SDL_LoadWAV(path, &spec, &track, &trackSize);
     SDL_free(path);
     if (!loaded || !trackSize || !SDL_InitSubSystem(SDL_INIT_AUDIO)) return;
@@ -112,16 +133,9 @@ static void drawBanner(void) {
 
 static void beginMenu(void) {
     SDL_SetRenderLogicalPresentation(renderer, 480, 366, SDL_LOGICAL_PRESENTATION_LETTERBOX);
-    char *path = NULL;
-    SDL_asprintf(&path, "%svalley.bmp", SDL_GetBasePath());
-    SDL_Surface *image = SDL_LoadBMP(path);
+    char *path = assetPath("valley.bmp");
+    SDL_Surface *image = path ? SDL_LoadBMP(path) : NULL;
     SDL_free(path);
-    if (!image) image = SDL_LoadBMP("assets/valley.bmp");
-    if (!image) {
-        SDL_asprintf(&path, "%s../assets/valley.bmp", SDL_GetBasePath());
-        image = SDL_LoadBMP(path);
-        SDL_free(path);
-    }
     if (image) {
         bool animate = image->w == valleyWidth && image->h == valleyHeight;
 #ifdef __APPLE__
@@ -320,15 +334,16 @@ static void browse(bool settings, const char *focusGame) {
             list[count++] = (Game){path, system, system == Nintendo3DS ? written(path, "sav") : lastPlayed(path)};
         }
         SDL_free(names);
-        enum { importFile = SystemCount + 1, settingsRow };
-        const char *home[] = {"Recently Played",
+        enum { importFile = SystemCount + 1, settingsRow, musicRow };
+        const char *home[musicRow + 1] = {"Recently Played",
                               [importFile] = "Import cartridge...", [settingsRow] = "Settings"};
         for (int i = 0; i < SystemCount; ++i) home[i + 1] = systemNames[i];
         int section = count ? 0 : importFile;
         while (!closing && !SDL_GetAtomicPointer(&chosen)) {
             resting = starting && !focusGame;
+            home[musicRow] = musicEnabled ? "Home music: On" : "Home music: Off";
             int choice = focusGame ? cartridgeSystem(focusGame) + 1 :
-                pickRow("Library", home, SDL_arraysize(home), section);
+                pickRow("Library", home, musicRow + atHome, section);
             resting = false;
             const char *focus = focusGame;
             focusGame = NULL;
@@ -337,6 +352,12 @@ static void browse(bool settings, const char *focusGame) {
             section = choice;
             if (section == importFile) openDialog();
             else if (section == settingsRow) controllers();
+            else if (section == musicRow) {
+                musicEnabled = !musicEnabled;
+                if (musicEnabled) startMusic();
+                else stopMusic();
+                saveSettings();
+            }
             else {
                 if (count) SDL_qsort(list, count, sizeof *list, section ? alphabetical : newest);
                 int matches = 0;
@@ -403,6 +424,7 @@ uint64_t gba_window_library(const uint8_t *name, size_t length) {
     if (!gba_window_open(240, 183, 1, 60, 0)) return 2;
     SDL_SetWindowTitle(window, "Ectoplasm Library");
     starting = true;
+    atHome = true;
     startMusic();
     char *focus = length ? SDL_strndup((const char *)name, length) : NULL;
     do {
@@ -413,6 +435,7 @@ uint64_t gba_window_library(const uint8_t *name, size_t length) {
     } while (!closing && !confirmGame());
     starting = false;
     stopMusic();
+    atHome = false;
     bool picked = !closing && confirmed;
     gba_window_close();
     return picked;
