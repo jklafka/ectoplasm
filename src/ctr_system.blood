@@ -7,6 +7,9 @@ priv const NOT_FORMATTED: u32 = 0xc8a04554
 /// The game's own partition and its save data.
 priv const OWN_ARCHIVE: u32 = 3
 priv const SAVE_ARCHIVE: u32 = 4
+/// Extra data on the memory card. An open one is kept as its number with the top bit.
+priv const EXTRA_ARCHIVE: u32 = 6
+priv const EXTRA: u32 = 0x80000000
 /// The sound processor takes and gives 160 samples at a time.
 priv const SOUND_STEP: u64 = 1310720
 /// What the accelerometer reports for the pull of the Earth, downwards.
@@ -168,7 +171,9 @@ priv fn serve_request(mut c: Ctr, at: u64) needs { Chip, std.tasks.Tasks, std.sy
         for i in 0..count { line.push(" ${hex(request_word(mut c, i + 1).to_u64())}") }
         note(mut c, line)
     }
-    if c.things[at].kind == .File {
+    if c.things[at].kind == .File && name.starts_with("folder ") {
+        serve_folder(mut c, at, command)
+    } else if c.things[at].kind == .File {
         serve_file(mut c, at, command)
     } else if name == "srv:" {
         serve_manager(mut c, command)
@@ -418,6 +423,72 @@ priv fn save_file(c: Ctr, path: str) -> u64 {
     NEVER
 }
 
+/// Where the files of an archive are: extra data comes before the path.
+priv fn root_of(archive: u32) -> str { if (archive & EXTRA) != 0 { extra_root(archive) } else { "" } }
+
+priv fn extra_root(number: u32) -> str { "extra ${hex((number & 0x7fffffff).to_u64())}" }
+
+/// The path in the request, below its archive.
+priv fn asked_path(mut c: Ctr, archive_at: u32, kind_at: u32, path_at: u32) -> str {
+    let root = root_of(archive_of(c, request_word(mut c, archive_at)))
+    let path = read_path(mut c, request_word(mut c, kind_at), request_word(mut c, kind_at + 1), request_word(mut c, path_at))
+    "$root$path"
+}
+
+/// Open files keep their places, so that what is deleted stays as a gap.
+priv fn delete_below(mut c: Ctr, start: str) {
+    for i in 0..c.system.files.len() {
+        if c.system.files[i].path.starts_with(start) { c.system.files[i] = SaveFile { path: "", data: [] } }
+    }
+    mark_changed(mut c)
+}
+
+/// How a folder is written, which is with a slash at its end.
+priv fn folder_path(path: str) -> str { if path.ends_with("/") { path.clone() } else { "$path/" } }
+
+/// What is right inside a folder of the save. Folders keep the slash. A file
+/// also tells of the folders it is in.
+priv fn in_folder(c: Ctr, folder: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for file in c.system.files {
+        if !file.path.starts_with(folder) || file.path.len() == folder.len() { continue }
+        let name = ""
+        for i in folder.len()..file.path.len() {
+            name.push_byte(file.path.byte(i) & 127)
+            if file.path.byte(i) == 47 { break }
+        }
+        if !out.contains(name) { out.push(name) }
+    }
+    out
+}
+
+/// Tell what comes next in an open folder.
+priv fn serve_folder(mut c: Ctr, at: u64, command: u32) {
+    if command != 0x801 {
+        reply(mut c, command, OK, 1, [0])
+        return
+    }
+    let folder = c.things[at].name.replace("folder ", "")
+    let names = in_folder(c, folder)
+    let to = request_word(mut c, 3)
+    let given: u32 = 0
+    while given < request_word(mut c, 1) && c.things[at].at < names.len() {
+        let name = names[c.things[at].at].clone()
+        let inner = name.ends_with("/")
+        let entry = Vec.filled(0x228, 0u8)
+        for i in 0..std.num.min(if inner { name.len() - 1 } else { name.len() }, 261) { entry[i * 2] = name.byte(i) }
+        entry[0x21a] = 1
+        entry[0x21c] = if inner { 1 } else { 0 }
+        let file = save_file(c, "$folder$name")
+        let size = if inner || file == NEVER { 0 } else { c.system.files[file].data.len() }
+        for i in 0..8 { entry[0x220 + i] = ((size >> (i * 8)) & 255).to_u8() }
+        put_bytes(mut c, to + given * 0x228, entry.view_of())
+        given += 1
+        c.things[at].at += 1
+    }
+    reply(mut c, command, OK, 1, [given])
+}
+
 /// Open a file of the program itself, or one of its save. Returns a handle or 0.
 priv fn open_path(mut c: Ctr, archive: u32, path: str, flags: u32) -> u32 {
     let thing = blank_thing(.File)
@@ -448,7 +519,7 @@ priv fn serve_files(mut c: Ctr, command: u32) {
     match command {
         0x802 => {
             let archive = archive_of(c, request_word(mut c, 2))
-            let path = read_path(mut c, request_word(mut c, 4), request_word(mut c, 5), request_word(mut c, 9))
+            let path = asked_path(mut c, 2, 4, 9)
             let handle = open_path(mut c, archive, path, request_word(mut c, 6))
             note(mut c, "opens $path in archive $archive: ${handle != 0}")
             if handle == 0 { reply(mut c, command, NOT_FOUND, 0, [0x10, 0]) } else { reply(mut c, command, OK, 0, [0x10, handle]) }
@@ -461,14 +532,55 @@ priv fn serve_files(mut c: Ctr, command: u32) {
             if handle == 0 { reply(mut c, command, NOT_FOUND, 0, [0x10, 0]) } else { reply(mut c, command, OK, 0, [0x10, handle]) }
         },
         0x804 => {
-            let path = read_path(mut c, request_word(mut c, 4), request_word(mut c, 5), request_word(mut c, 7))
+            let path = asked_path(mut c, 2, 4, 7)
             let at = save_file(c, path)
             if at != NEVER { c.system.files[at] = SaveFile { path: "", data: [] } }
             mark_changed(mut c)
             done(mut c, command, if at == NEVER { NOT_FOUND } else { OK })
         },
+        0x806 | 0x807 => {
+            let folder = folder_path(asked_path(mut c, 2, 4, 7))
+            let inside = !in_folder(c, folder).is_empty()
+            let known = inside || save_file(c, folder) != NEVER
+            // The first of the two takes only an empty folder.
+            let goes = known && (command == 0x807 || !inside)
+            if goes { delete_below(mut c, folder) }
+            done(mut c, command, if goes { OK } else { NOT_FOUND })
+        },
+        0x809 => {
+            let folder = folder_path(asked_path(mut c, 2, 4, 8))
+            note(mut c, "creates folder $folder")
+            if save_file(c, folder) == NEVER {
+                c.system.files.push(SaveFile { path: folder, data: [] })
+                mark_changed(mut c)
+            }
+            done(mut c, command, OK)
+        },
+        0x80b => {
+            let folder = folder_path(asked_path(mut c, 1, 3, 6))
+            let there = archive_of(c, request_word(mut c, 1)) != OWN_ARCHIVE
+                && (folder == "/" || save_file(c, folder) != NEVER || !in_folder(c, folder).is_empty())
+            note(mut c, "opens folder $folder: $there")
+            if there {
+                let thing = blank_thing(.File)
+                thing.name = "folder $folder"
+                let handle = hand_out(mut c, move thing)
+                reply(mut c, command, OK, 0, [0x10, handle])
+            } else { reply(mut c, command, NOT_FOUND, 0, [0x10, 0]) }
+        },
+        0x805 => {
+            let from = asked_path(mut c, 2, 4, 11)
+            let to = asked_path(mut c, 6, 8, 13)
+            let at = save_file(c, from)
+            let free = save_file(c, to) == NEVER
+            if at != NEVER && free {
+                c.system.files[at].path = to
+                mark_changed(mut c)
+            }
+            done(mut c, command, if at != NEVER && free { OK } else { NOT_FOUND })
+        },
         0x808 => {
-            let path = read_path(mut c, request_word(mut c, 4), request_word(mut c, 5), request_word(mut c, 10))
+            let path = asked_path(mut c, 2, 4, 10)
             let size = std.num.min(request_word(mut c, 7), 0x1000000u32).to_u64()
             note(mut c, "creates $path of $size bytes")
             if save_file(c, path) == NEVER { c.system.files.push(SaveFile { path: path, data: Vec.filled(size, 0u8) }) }
@@ -479,6 +591,14 @@ priv fn serve_files(mut c: Ctr, command: u32) {
             let id = request_word(mut c, 1)
             if id == SAVE_ARCHIVE && !c.system.formatted {
                 reply(mut c, command, NOT_FORMATTED, 2, [0, 0])
+            } else if id == EXTRA_ARCHIVE {
+                // Which memory it is on, then its number.
+                let place = request_word(mut c, 5)
+                let number = read32(mut c.cpu.memory, place + 4) | EXTRA
+                let there = save_file(c, "${extra_root(number)}/") != NEVER
+                note(mut c, "opens ${extra_root(number)}: $there")
+                if there { c.system.archives.push(number) }
+                reply(mut c, command, if there { OK } else { NOT_FOUND }, 2, [if there { c.system.archives.len().to_u32() } else { 0 }, 0])
             } else if id != SAVE_ARCHIVE && id != OWN_ARCHIVE {
                 reply(mut c, command, NOT_FOUND, 2, [0, 0])
             } else {
@@ -488,8 +608,7 @@ priv fn serve_files(mut c: Ctr, command: u32) {
         },
         0x80f | 0x84c => {
             c.system.formatted = true
-            c.system.files.clear()
-            mark_changed(mut c)
+            delete_below(mut c, "/")
             if command == 0x84c {
                 // Size, folders, files, and whether the console keeps two copies.
                 c.system.format = [request_word(mut c, 4) * 512, request_word(mut c, 5), request_word(mut c, 6), request_word(mut c, 9) & 255]
@@ -497,11 +616,29 @@ priv fn serve_files(mut c: Ctr, command: u32) {
             done(mut c, command, OK)
         },
         0x812 => reply(mut c, command, OK, 2, [0x80000, 0]),
-        0x817 | 0x818 => reply(mut c, command, OK, 1, [0]),
+        // The memory card is there and can be written to.
+        0x817 | 0x818 => reply(mut c, command, OK, 1, [1]),
         0x821 => reply(mut c, command, OK, 1, [1]),
         0x845 => {
             let f = c.system.format
             if c.system.formatted { reply(mut c, command, OK, 4, [f[0], f[1], f[2], f[3]]) } else { reply(mut c, command, NOT_FORMATTED, 4, [0, 0, 0, 0]) }
+        },
+        // Room on a memory: bytes in a sector and a cluster, clusters in all and free.
+        0x849 => reply(mut c, command, OK, 4, [512, 0x8000, 0x10000, 0x8000]),
+        0x851 => {
+            let root = extra_root(request_word(mut c, 2))
+            note(mut c, "creates $root")
+            if save_file(c, "$root/") == NEVER {
+                c.system.files.push(SaveFile { path: "$root/", data: [] })
+                mark_changed(mut c)
+            }
+            done(mut c, command, OK)
+        },
+        0x852 => {
+            let root = extra_root(request_word(mut c, 2))
+            let there = save_file(c, "$root/") != NEVER
+            if there { delete_below(mut c, "$root/") }
+            done(mut c, command, if there { OK } else { NOT_FOUND })
         },
         _ => reply(mut c, command, OK, 1, [0]),
     }
