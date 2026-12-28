@@ -104,8 +104,6 @@ static void add(NSMenu *list, NSString *command, NSString *key, NSInteger tag) {
         [self add:name.stringByDeletingPathExtension path:[games stringByAppendingPathComponent:name] to:list];
     }
     [list addItem:NSMenuItem.separatorItem];
-    [self add:@"Built-in Paddle Game" path:@"" to:list];
-    [list addItem:NSMenuItem.separatorItem];
     [list addItemWithTitle:@"Show Games in Finder" action:@selector(showFolder:) keyEquivalent:@""].target = self;
 }
 @end
@@ -144,7 +142,7 @@ void menu_open(bool (*shape)(void), const char *folder, void (*play)(const char 
     menu = [PlayerMenu new];
     games = @(folder ?: "");
     playGame = play;
-    add(addMenu(@"File", 1), @"Open…", @"o", menuOpen);
+    add(addMenu(@"File", 1), @"Import Cartridge…", @"o", menuOpen);
     add(NSApp.mainMenu.itemArray.firstObject.submenu, @"Settings…", @",", menuSettings);
     addMenu(@"Games", 2).delegate = menu;
     control = addMenu(@"Control", 3);

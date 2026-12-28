@@ -211,8 +211,8 @@ static BOOL sameStart(NSString *path, NSData *data) {
         }] atIndex:0];
         [labels insertObject:@"Recently Played" atIndex:0];
     }
-    sections = [groups arrayByAddingObject:@[@""]];
-    titles = [labels arrayByAddingObject:@"Built-in"];
+    sections = groups;
+    titles = labels;
     [self.tableView reloadData];
     if (!self.imported) return;
     for (NSUInteger section = dates.count ? 1 : 0; section < groups.count; ++section) {
@@ -288,8 +288,8 @@ static BOOL sameStart(NSString *path, NSData *data) {
     UITableViewCell *cell = [table dequeueReusableCellWithIdentifier:@"game" forIndexPath:at];
     UIListContentConfiguration *content = cell.defaultContentConfiguration;
     NSString *name = sections[at.section][at.row];
-    content.text = name.length ? name.stringByDeletingPathExtension : @"Built-in paddle game";
-    if (name.length) content.secondaryText = name.pathExtension.uppercaseString;
+    content.text = name.stringByDeletingPathExtension;
+    content.secondaryText = name.pathExtension.uppercaseString;
     cell.contentConfiguration = content;
     return cell;
 }
@@ -297,6 +297,6 @@ static BOOL sameStart(NSString *path, NSData *data) {
 - (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)at {
     [table deselectRowAtIndexPath:at animated:YES];
     NSString *name = sections[at.section][at.row];
-    [self finish:name.length ? [Library.folder stringByAppendingPathComponent:name] : @"" problem:nil];
+    [self finish:[Library.folder stringByAppendingPathComponent:name] problem:nil];
 }
 @end

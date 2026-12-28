@@ -233,11 +233,11 @@ static void browse(bool settings, const char *focusGame) {
             list[count++] = (Game){path, system, system == Nintendo3DS ? written(path, "sav") : lastPlayed(path)};
         }
         SDL_free(names);
-        enum { builtIn = SystemCount + 1, importFile, settingsRow };
-        const char *home[] = {"Recently Played", [builtIn] = "Built-in paddle game",
+        enum { importFile = SystemCount + 1, settingsRow };
+        const char *home[] = {"Recently Played",
                               [importFile] = "Import cartridge...", [settingsRow] = "Settings"};
         for (int i = 0; i < SystemCount; ++i) home[i + 1] = systemNames[i];
-        int section = count ? 0 : builtIn;
+        int section = count ? 0 : importFile;
         while (!closing && !SDL_GetAtomicPointer(&chosen)) {
             int choice = focusGame ? cartridgeSystem(focusGame) + 1 :
                 pickRow("Library", home, SDL_arraysize(home), section);
@@ -246,8 +246,7 @@ static void browse(bool settings, const char *focusGame) {
             if (choice == openSettings) { controllers(); continue; }
             if (choice < 0) break;
             section = choice;
-            if (section == builtIn) choose("");
-            else if (section == importFile) openDialog();
+            if (section == importFile) openDialog();
             else if (section == settingsRow) controllers();
             else {
                 if (count) SDL_qsort(list, count, sizeof *list, section ? alphabetical : newest);

@@ -57,8 +57,8 @@ blood build ectoplasm.main -o target/ectoplasm
 ./target/ectoplasm --play
 ```
 
-The app and `--play` open the library. Choose **Built-in paddle game** and
-press **J** or **Return** to serve. Move the paddle with **A** and **D**.
+The app and `--play` open the library. Choose **Import cartridge** to add a game.
+To try the paddle demo, use the `--paddle-rom` commands below, then press **J** or **Return** to serve. Move the paddle with **A** and **D**.
 Keep the ball in play by catching it on the paddle. After a miss the ball
 returns to the paddle. Press J to serve again. The game uses only these
 controls. The emulator maps the full keypad for other cartridges.
