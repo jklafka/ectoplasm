@@ -194,6 +194,14 @@ static int pickRow(const char *title, const char *const *rows, int count, int se
     int hover = -1;
     int first = 0;
     while (!closing && !SDL_GetAtomicPointer(&chosen)) {
+#ifdef __APPLE__
+        // Restart into a new version, but only in front, and not in the middle of a click or a dialog.
+        if (resting && (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) && !SDL_GetAtomicInt(&asking) &&
+            !SDL_GetMouseState(NULL, NULL) && update_restart()) {
+            closing = true;
+            break;
+        }
+#endif
         first = SDL_clamp(first, selected - visible + 1, selected);
         ink(0x15122b);
         SDL_RenderClear(renderer);
@@ -332,9 +340,11 @@ static void browse(bool settings, const char *focusGame) {
         for (int i = 0; i < SystemCount; ++i) home[i + 1] = systemNames[i];
         int section = count ? 0 : importFile;
         while (!closing && !SDL_GetAtomicPointer(&chosen)) {
+            resting = starting && !focusGame;
             home[musicRow] = musicEnabled ? "Home music: On" : "Home music: Off";
             int choice = focusGame ? cartridgeSystem(focusGame) + 1 :
                 pickRow("Library", home, musicRow + atHome, section);
+            resting = false;
             const char *focus = focusGame;
             focusGame = NULL;
             if (choice == openSettings) { controllers(); continue; }
@@ -413,6 +423,7 @@ uint64_t gba_window_importing(void) {
 uint64_t gba_window_library(const uint8_t *name, size_t length) {
     if (!gba_window_open(240, 183, 1, 60, 0)) return 2;
     SDL_SetWindowTitle(window, "Ectoplasm Library");
+    starting = true;
     atHome = true;
     startMusic();
     char *focus = length ? SDL_strndup((const char *)name, length) : NULL;
@@ -422,6 +433,7 @@ uint64_t gba_window_library(const uint8_t *name, size_t length) {
         focus = NULL;
         if (!SDL_GetAtomicPointer(&chosen)) break;
     } while (!closing && !confirmGame());
+    starting = false;
     stopMusic();
     atHome = false;
     bool picked = !closing && confirmed;

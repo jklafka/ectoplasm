@@ -123,6 +123,21 @@ static int differing(NSData *a, NSData *b) {
     return message.exists || [message waitForExistenceWithTimeout:timeout];
 }
 
+// The phone remembers the switches, so look first.
+- (void)showPerformance:(BOOL)on {
+    NSDictionary *lines = @{@"Console": @"Speed", @"iPhone": @"App"};
+    for (NSString *line in lines) {
+        XCUIElement *shown = app.staticTexts[@"Performance"];
+        if ((shown.exists && [shown.label containsString:lines[line]]) == on) continue;
+        [app.buttons[@"Menu"] tap];
+        XCTAssert([app.buttons[@"Performance"] waitForExistenceWithTimeout:5]);
+        [app.buttons[@"Performance"] tap];
+        XCTAssert([app.buttons[line] waitForExistenceWithTimeout:5]);
+        [app.buttons[line] tap];
+        sleep(2);
+    }
+}
+
 - (void)testMenusAndContinuing {
     [app.buttons[@"Menu"] tap];
     [app.buttons[@"Exit to Home"] tap];
@@ -143,6 +158,20 @@ static int differing(NSData *a, NSData *b) {
     XCTAssert([self notice:@"Saved slot 1" within:5], @"The menu did not reach the player");
     NSData *left = [self look];
     XCTAssertGreaterThan(differing(start, left), 10);
+
+    [app.buttons[@"Menu"] tap];
+    XCTAssert([app.buttons[@"Frame Limit"] waitForExistenceWithTimeout:5]);
+    [app.buttons[@"Frame Limit"] tap];
+    XCTAssert([app.buttons[@"30"] waitForExistenceWithTimeout:5]);
+    [self keep:@"limits"];
+    [app.buttons[@"30"] tap];
+    XCTAssert([self notice:@"Frame limit: 30 a second" within:5], @"The limit did not reach the player");
+
+    [self showPerformance:YES];
+    XCTAssert([app.staticTexts[@"Performance"].label containsString:@"Speed"]);
+    XCTAssert([app.staticTexts[@"Performance"].label containsString:@"RAM"]);
+    [self keep:@"performance"];
+    [self showPerformance:NO]; // The numbers would change the pictures compared below.
 
     // Leave, let the system end the app, and come back to the same moment.
     [XCUIDevice.sharedDevice pressButton:XCUIDeviceButtonHome];

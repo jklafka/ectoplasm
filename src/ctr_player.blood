@@ -158,12 +158,13 @@ priv const CTR_TIME: u64 = 16713680
 priv const TOO_LATE: u64 = 5000000
 
 /// Play until the window closes or another cartridge was chosen.
-priv fn play_ctr(path: str, config: str) -> u8 needs { std.tasks.Tasks, Window, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+priv fn play_ctr(path: str, config: str) -> u8 needs { Chip, std.tasks.Tasks, Window, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
     let why = ""
     let .Some(c) = start_ctr(path, mut why) else {
         Window.tell(std.bytes.of_str(why).view_of())
         return OPEN_ANOTHER
     }
+    c.gpu.chip = new_sheets(Chip.open())
     if Window.open(CTR_WIDTH, CTR_HEIGHT, CTR_FRAME, CTR_CLOCK, TWO_SCREENS) == 0 { return 1 }
     defer Window.close()
     defer Window.stop_audio()
@@ -177,6 +178,8 @@ priv fn play_ctr(path: str, config: str) -> u8 needs { std.tasks.Tasks, Window, 
     let typed = false
     let paused = false
     let locked = false
+    let limit = load_limit(path)
+    let meter = new_meter()
     let muted = false
     let available = true
     // Sound of several fast frames, waiting to be squeezed into one.
@@ -232,6 +235,11 @@ priv fn play_ctr(path: str, config: str) -> u8 needs { std.tasks.Tasks, Window, 
         if (edge & PAUSE) != 0 { paused = !paused }
         if (edge & FAST_LOCK) != 0 { locked = !locked }
         if (edge & MUTE) != 0 { muted = !muted }
+        let told = choose_limit(mut limit, path, status, edge)
+        if !told.is_empty() {
+            notice = told
+            notice_left = 240
+        }
         if c.system.changed { slots.played = true }
         let wanted = edge & (SAVE_STATE | LOAD_STATE | UNDO_LOAD | PREVIOUS_SLOT | NEXT_SLOT)
         if (status & (3 << 18)) != 0 && ((status >> 20) & 15) <= LAST_SLOT {
@@ -276,9 +284,8 @@ priv fn play_ctr(path: str, config: str) -> u8 needs { std.tasks.Tasks, Window, 
         if !away && (!paused || (edge & STEP) != 0) {
             press_ctr(mut c.system, keyboard, buttons, if typed { 0 } else { arrow_keys(map, Window.inputs(2)) }, Window.stick())
             c.system.touch = Window.touch().to_u32()
-            // 1 draws every picture, and 2 every second one.
-            let drawing = Window.drawing()
-            c.gpu.skips.wanted = drawing == 2 || (drawing == 0 && effort.behind > TOO_LATE)
+            c.gpu.skips.limit = limit
+            c.gpu.skips.wanted = limit != LIMIT_NONE && effort.behind > TOO_LATE
             let going = ctr_frame(mut c)
             let frames: u64 = 1
             if locked || (keys & FAST_FORWARD) != 0 {
@@ -311,7 +318,7 @@ priv fn play_ctr(path: str, config: str) -> u8 needs { std.tasks.Tasks, Window, 
             Window.title(std.bytes.of_str(caption).view_of())
             shown = caption
         }
-        Window.state((if paused { 1 } else { 0 }) | (if muted { 2 } else { 0 }))
+        Window.state((if paused { 1 } else { 0 }) | (if muted { 2 } else { 0 }) | (limit << 8))
         let fresh = next_picture(mut c, mut out)
         // Fast forward uses all the time there is.
         if away || paused || locked || (keys & FAST_FORWARD) != 0 {
@@ -320,7 +327,15 @@ priv fn play_ctr(path: str, config: str) -> u8 needs { std.tasks.Tasks, Window, 
             add_work(mut effort, std.sys.Clock.now() - start, CTR_TIME)
         }
         // Showing it may wait for the display, which is no work.
-        if fresh { Window.present(out.view_of()) }
+        if fresh {
+            Window.present(out.view_of())
+            meter.shown += 1
+        }
+        let line = measure(mut meter, std.sys.Clock.now(), Work { clock: c.ticks, idle: c.idle, triangles: c.gpu.triangles }, CTR_FRAME, CTR_CLOCK)
+        if !line.is_empty() {
+            line.push("   RAM ${c.used / 256} of 64 MB")
+            Window.performance(std.bytes.of_str(line).view_of())
+        }
     }
     let _ = keep_saves(mut c, true)
     if c.stopped.is_empty() && !auto_save_ctr(mut c, slots) { std.sys.Stdio.eprintln("Could not write the automatic save state.") }

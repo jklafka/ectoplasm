@@ -23,9 +23,12 @@ folder and opens it.
 curl -fsSL https://raw.githubusercontent.com/jklafka/ectoplasm/main/install.sh | sh
 ```
 
-The installed app looks for a newer release on GitHub each time it starts, and
-downloads and installs it in the background. The new version runs the next time you open
-the app. `~/Library/Logs/Ectoplasm update.log` tells what the last look did. To
+The installed app looks for a newer release on GitHub when it starts and every four
+hours while it stays open, and downloads and installs it in the background. If the new
+version is in place while you are still at the top list of the library shown at startup,
+the app restarts into it as soon as its window is in front. Once you have opened a game
+it never restarts by itself, and the new version runs the next time you open the app.
+`~/Library/Logs/Ectoplasm update.log` tells what the last look did. To
 stop this, run:
 
 ```sh
@@ -123,6 +126,7 @@ file on the window imports it.
 | Control-O | Import a cartridge |
 | Control-F | Full screen |
 | Control-T | Television pixel shape |
+| Control-1 / Control-2 | [Performance bar](#performance-bar) for the console / the computer |
 | Control-P | [Pair with another device](#paired-devices) |
 | Control-Q or Control-W | Quit |
 
@@ -147,8 +151,8 @@ renew it. Your games and saves stay unless you delete the app.
 **Games** lists your cartridges and imports more. They are in the Ectoplasm folder
 in the Files app, next to their saves, so back up that folder. **Menu > Exit to Home** saves and returns to Games. **Menu** has save
 states, fast forward, sound and reset. The button next to it pauses the game and resumes it. Hold ◀◀ to rewind and ▶▶ to fast forward.
-Choose the gear in **Games** to change gamepad controls. The controls file, a hardware keyboard
-and the light gun are not supported on the phone.
+A gamepad uses the standard layout under [Controls](#controls). Changing it, the controls file,
+a hardware keyboard and the light gun are not supported on the phone.
 
 The app saves when you leave it. Choose **Continue** when you select the game again. If the game has written a newer battery save since then, it starts from
 that save instead. Games play sound in the phone's silent mode too. Use the volume buttons or **Menu > Sound On or Off**.
@@ -215,12 +219,12 @@ Some guest networks keep devices apart. On Linux this needs `avahi-daemon` and
 
 ## Controls
 
-Open **Settings** in the library (the gear on iPhone), or press **Command-,**
-on Mac or **Ctrl-,** on Linux during play. Choose a system, then a physical
+On a computer, open **Settings** in the library, or press **Command-,**
+on a Mac or **Ctrl-,** elsewhere during play. Choose a system, then a physical
 gamepad button and the input it should send. The two assignments swap so
 every input stays available. **Restore defaults** resets just that system.
-Both players share its layout. Touch controls and keyboard keys stay the same.
-On desktop the layout is applied before the bindings in `controls.conf`.
+Both players share its layout. Keyboard keys stay the same. The layout is
+applied before the bindings in `controls.conf`.
 
 Put your own choices in `~/Library/Application Support/Ectoplasm/controls.conf`
 on macOS or `~/.config/ectoplasm/controls.conf` on Linux,
@@ -249,7 +253,7 @@ the choices above it, so put it first.
 
 - **Actions:** `up down left right a b l r start select mute pause step reset quit
   save_state load_state undo_load previous_slot next_slot
-  fast_forward fast_forward_lock fast_forward_speed rewind x y`. The second
+  fast_forward fast_forward_lock fast_forward_speed rewind x y frame_limit`. The second
   player's are `p2.a p2.b p2.select p2.start p2.up p2.down p2.left p2.right p2.l
   p2.r p2.x p2.y`.
 - **Keys:** any unshifted character, or `up down left right return tab space
@@ -400,13 +404,9 @@ state, so you can close it and go on later.
 
 When the phone cannot keep up, the game leaves out drawing some pictures, so that it and its
 sound go on at full speed. If that is not enough, the sound gets slower without a change
-in pitch. **Menu > Drawing** changes this: **Automatic** does it only when needed, **Every Picture**
-never does, and **Save Battery** always leaves out every second picture, which should also keep the phone cooler.
-On a computer it is always automatic.
+in pitch. A [frame limit](#frame-limit) changes this.
 
-**Menu >
-Pictures per Second** shows how fast the game runs in the corner of the picture, out of 60.
-It works for every console.
+A [performance bar](#performance-bar) can show how fast the game runs.
 
 ### Speed of 3DS games
 
@@ -455,6 +455,44 @@ Each state includes its picture, except those of Nintendo 3DS games.
 ```sh
 ./target/ectoplasm --state-image 2048.gba.blood.state1 > target/state.ppm
 ```
+
+## Frame limit
+
+A game can show fewer pictures a second. It and its sound keep their normal speed. Choose
+**View > Frame Limit** on a Mac, **Menu > Frame Limit** on an iPhone, or press O for the next choice.
+The player remembers it for each game, in a small file such as `game.gba.blood.frames`.
+
+- **Automatic** leaves out pictures only when a 3DS game falls behind.
+- **60 (Every Picture)** never leaves one out. A device that is too slow then slows the game down.
+- **30** and **20** show at most that many. For 3DS games this saves work, so a phone stays cooler
+  and a heavy game runs more evenly. Many of them, such as *Ocarina of Time 3D*, make only 30
+  pictures a second by themselves, so there only 20 makes a difference.
+
+Older consoles draw so quickly that a limit saves little. Their games often blink things on every second
+picture to make them look see-through, and a limit can make those vanish.
+
+## Performance bar
+
+Two lines at the top of the picture can show how hard everything works. Each has its own switch:
+**View > Console Performance** and **Mac Performance** on a Mac, **Menu > Performance** on an iPhone, and
+Ctrl-1 and Ctrl-2 on Linux and Windows. They change once a second.
+
+| Console | Meaning |
+|---|---|
+| Speed | Pictures of the console's time that passed in a second, and how many make full speed |
+| Shown | Pictures that really came to the screen |
+| CPU | How much of the time the console's processor was busy. This is an estimate |
+| Sprites | On older consoles, moving objects that touch the screen |
+| Triangles, RAM | On the 3DS, triangles in each picture, and memory the game has taken |
+
+| Device | Meaning |
+|---|---|
+| CPU | Processor cores that Ectoplasm keeps busy |
+| RAM | Memory it uses |
+| Heat | Normal, warm, hot or critical, as the system reports it. macOS and iPhone only |
+| Battery | What is left, and after two steps down, how much an hour would use |
+
+An iPhone gives apps no temperature in degrees and no load of its graphics chip.
 
 ## Fast forward and rewind
 

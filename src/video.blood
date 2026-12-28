@@ -94,6 +94,28 @@ priv fn sprites_reached(m: Machine, control: u64, y: u64) -> u64 {
     128
 }
 
+/// Sprites of which some part is on the screen.
+priv fn sprites_shown(m: Machine) -> u64 {
+    let control = load(m, 0x04000000, 2)
+    if (control & 4096) == 0 { return 0 }
+    let count: u64 = 0
+    for n in 0..128 {
+        let addr = SPRITES + n * 8
+        let a = little_endian(m.ram, addr, 2)
+        // Hidden ones, unused shapes and those that only shape a window.
+        if (a & 0x300) == 512 || (a >> 14) == 3 || (a & 0x800) != 0 { continue }
+        let b = little_endian(m.ram, addr + 2, 2)
+        let shape = (a >> 14) * 4 + (b >> 14)
+        let scale: u64 = if (a & 512) != 0 { 2 } else { 1 }
+        if (a & 255) >= 160 && (a & 255) + OBJ_HEIGHTS[shape] * scale <= 256 { continue }
+        if (b & 511) >= 240 && (b & 511) + OBJ_WIDTHS[shape] * scale <= 512 { continue }
+        // Bitmap modes use the first half of the sprite tiles themselves.
+        if (control & 7) >= 3 && (little_endian(m.ram, addr + 4, 2) & 1023) < 512 { continue }
+        count += 1
+    }
+    count
+}
+
 /// Fill the sprite half of the row, 240 entries after the picture. Each
 /// holds color, priority << 16, translucent << 18 and used << 19.
 /// Dots go through the signed 8.8 OAM matrix. Double size changes the

@@ -8,7 +8,7 @@ namespace ectoplasm
 pub fn player_run(path: [u8], games: [u8], history: u64) -> u8 {
     let text = std.text.from_utf8_slice(path) ?? ""
     provide { std.os.Libc, Window, Nearby } {
-        provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.Random.Live, std.sys.Clock.Live, Chip, std.tasks.PoolTasks } {
             play_all(.Some(text), std.text.from_utf8_slice(games) ?? "", "", history) catch { std.sys.IoError { .. } => 3 }
         }
     }
@@ -19,7 +19,7 @@ pub fn player_run(path: [u8], games: [u8], history: u64) -> u8 {
 pub fn speed_run(path: [u8]) -> u8 {
     let text = std.text.from_utf8_slice(path) ?? ""
     provide { std.os.Libc } {
-        provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, Chip, std.tasks.PoolTasks } {
             try_speed(text) catch { std.sys.IoError { .. } => 3 }
         }
     }

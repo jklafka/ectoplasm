@@ -2,7 +2,7 @@
 // Files app shows, together with their saves.
 #import "host.h"
 #import <AVFAudio/AVFAudio.h>
-#import "gamepad.h"
+#include "../native/controller.h"
 #include "../native/valley.h"
 #import <QuartzCore/QuartzCore.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -171,29 +171,7 @@ static BOOL sameStart(NSString *path, NSData *data) {
 
 - (UIMenu *)settings {
     __weak Library *weak = self;
-    UIDeferredMenuElement *profiles = [UIDeferredMenuElement elementWithUncachedProvider:^(void (^show)(NSArray<UIMenuElement *> *)) {
-        NSMutableArray *systems = [NSMutableArray array];
-        for (int system = 0; system < SystemCount; ++system) {
-            Layout layout = gamepad_layout(system);
-            NSMutableArray *buttons = [NSMutableArray array];
-            for (int i = 0; i < 16; ++i) {
-                NSMutableArray *choices = [NSMutableArray array];
-                for (int j = 0; j < 16; ++j) {
-                    UIAction *assign = [UIAction actionWithTitle:@(buttonNames[j]) image:nil identifier:nil handler:^(UIAction *_) {
-                        Layout next = gamepad_layout(system);
-                        assignButton(&next, i, j);
-                        gamepad_save(system, next);
-                    }];
-                    if (layout.input[i] == j) assign.state = UIMenuElementStateOn;
-                    [choices addObject:assign];
-                }
-                NSString *label = [NSString stringWithFormat:@"%s → %s", buttonNames[i], buttonNames[layout.input[i]]];
-                [buttons addObject:[UIMenu menuWithTitle:label children:choices]];
-            }
-            [buttons addObject:[UIAction actionWithTitle:@"Restore Defaults" image:nil identifier:nil
-                handler:^(UIAction *_) { gamepad_save(system, standardLayout); }]];
-            [systems addObject:[UIMenu menuWithTitle:@(systemNames[system]) children:buttons]];
-        }
+    UIDeferredMenuElement *music = [UIDeferredMenuElement elementWithUncachedProvider:^(void (^show)(NSArray<UIMenuElement *> *)) {
         NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
         BOOL off = [defaults boolForKey:@"HomeMusicOff"];
         UIAction *toggle = [UIAction actionWithTitle:@"Home Music" image:[UIImage systemImageNamed:@"music.note"]
@@ -202,10 +180,9 @@ static BOOL sameStart(NSString *path, NSData *data) {
                 [weak updateMusic];
             }];
         toggle.state = off ? UIMenuElementStateOff : UIMenuElementStateOn;
-        [systems insertObject:toggle atIndex:0];
-        show(systems);
+        show(@[toggle]);
     }];
-    return [UIMenu menuWithTitle:@"Settings" children:@[profiles]];
+    return [UIMenu menuWithTitle:@"Settings" children:@[music]];
 }
 
 - (void)viewWillAppear:(BOOL)animated {

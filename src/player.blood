@@ -8,7 +8,6 @@ priv extern service Window {
     fn pointer() -> u64 = "gba_window_pointer"
     fn touch() -> u64 = "gba_window_touch"
     fn stick() -> u64 = "gba_window_stick"
-    fn drawing() -> u64 = "gba_window_drawing"
     fn sound_left() -> u64 = "gba_window_sound_left"
     fn copy_file(from: [u8], to: [u8]) -> u64 = "gba_window_copy"
     fn chosen(mut path: [u8]) -> u64 = "gba_window_chosen"
@@ -19,6 +18,7 @@ priv extern service Window {
     fn state(bits: u64) = "gba_window_state"
     fn game(path: [u8]) = "gba_window_game"
     fn title(text: [u8]) = "gba_window_title"
+    fn performance(text: [u8]) = "gba_window_performance"
     fn has_time() -> u64 = "gba_window_has_time"
     fn present(pixels: [u8]) = "gba_window_present"
     fn close() = "gba_window_close"
@@ -99,6 +99,9 @@ priv fn player<C: Console>(cart: Vec<u8>, rom_path: str, config: str, history: u
     let squeezed = Vec.new<i16>()
     let rewind = new_rewind(history)
     let pace = Pace { locked: false, speed: 1 }
+    let limit = load_limit(rom_path)
+    let ration = FULL_RATION
+    let meter = new_meter()
     let turn: u64 = 0
     let another = false
     while true {
@@ -140,6 +143,8 @@ priv fn player<C: Console>(cart: Vec<u8>, rom_path: str, config: str, history: u
             pace.speed = (pace.speed + 1) % 3
             notify(mut slots, "Fast forward at ${speed_name(pace)}")
         }
+        let told = choose_limit(mut limit, rom_path, status, edge)
+        if !told.is_empty() { notify(mut slots, told) }
         turn += 1
         let rewinding = (keys & REWIND) != 0
         let fast = false
@@ -173,8 +178,6 @@ priv fn player<C: Console>(cart: Vec<u8>, rom_path: str, config: str, history: u
             if m.is_dirty() { slots.played = true }
             flush_save_data(mut m, save_path)?
         }
-        out.clear()
-        paint(m.picture(), mut out, true)
         let paused = controls.paused || (keys & UNFOCUSED) != 0
         if !fast { hurried.clear() }
         if paused || muted || rewinding {
@@ -193,8 +196,19 @@ priv fn player<C: Console>(cart: Vec<u8>, rom_path: str, config: str, history: u
             Window.title(std.bytes.of_str(caption).view_of())
             shown = caption
         }
-        Window.state((if controls.paused { 1 } else { 0 }) | (if muted { 2 } else { 0 }) | (slots.slot << 4))
-        Window.present(out.view_of())
+        Window.state((if controls.paused { 1 } else { 0 }) | (if muted { 2 } else { 0 }) | (slots.slot << 4) | (limit << 8))
+        if picture_due(mut ration, limit, 1) || paused {
+            out.clear()
+            paint(m.picture(), mut out, true)
+            Window.present(out.view_of())
+            meter.shown += 1
+        }
+        let work = Work { clock: m.clock(), idle: m.idle_clocks(), triangles: 0 }
+        let line = measure(mut meter, std.sys.Clock.now(), work, m.frame_clocks(), m.clock_rate())
+        if !line.is_empty() {
+            line.push("   Sprites ${m.sprites()}")
+            Window.performance(std.bytes.of_str(line).view_of())
+        }
     }
     // Rewinding leaves the older battery save unwritten until play resumes.
     keep_battery(mut m, save_path)?
@@ -246,7 +260,7 @@ priv fn cart_problem(cart: Vec<u8>) -> str {
 
 /// Play cartridges until the window closes. An empty path is the built-in game.
 /// Cartridges chosen on the way are copied to the folder `games`, if it has a name.
-priv fn play_all(first: Option<str>, games: str, config: str, history: u64) -> u8 needs { std.tasks.Tasks, Window, Nearby, std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+priv fn play_all(first: Option<str>, games: str, config: str, history: u64) -> u8 needs { Chip, std.tasks.Tasks, Window, Nearby, std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
     let picking = first is .None
     let focus = ""
     let path = first.clone() ?? ""

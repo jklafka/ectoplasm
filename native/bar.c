@@ -11,7 +11,7 @@ static enum part over, held;
 static bool near;             // The pointer is on the bar.
 static uint64_t commands;
 static bool paused, muted;
-static int slot = 1;
+static int slot = 1, limit;
 
 static const char *const playIcon[rows] = {"#......", "###....", "#####..", "#######", "#####..", "###....", "#......"};
 static const char *const pauseIcon[rows] = {"##...##", "##...##", "##...##", "##...##", "##...##", "##...##", "##...##"};
@@ -27,11 +27,12 @@ static const char *const loadWord[rows] = {
     "#.....#...#.#...#.#...#", "#.....#...#.#...#.#...#", "#####..###..#...#.####."};
 
 // The player reports what the buttons should show. Bit 0 is paused, 1 muted
-// and bits 4 to 7 are the save state slot.
+// bits 4 to 7 are the save state slot and 8 to 10 the frame limit.
 void gba_window_state(uint64_t state) {
     paused = state & 1;
     muted = state & 2;
     slot = state >> 4 & 15;
+    limit = state >> 8 & 7;
 }
 
 static void extent(enum part part, int *from, int *size) {
@@ -121,6 +122,7 @@ uint64_t bar_commands(void) {
 bool bar_paused(void) { return paused; }
 bool bar_muted(void) { return muted; }
 int bar_slot(void) { return slot; }
+int bar_limit(void) { return limit; }
 double bar_volume(void) { return volume; }
 void bar_set_volume(double value) { volume = value < 0 ? 0 : value > 1 ? 1 : value; }
 // Loudness is heard by ratio, so a square spreads it evenly over the slider.

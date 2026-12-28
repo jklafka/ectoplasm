@@ -6,6 +6,7 @@
 
 #if __has_include(<SDL3/SDL.h>)
 #include <SDL3/SDL.h>
+#include "../native/device.h"
 #include "../native/bar.h"
 #ifdef __APPLE__
 #include <copyfile.h>
@@ -41,8 +42,13 @@ static int pictureWidth, pictureHeight;
 static bool narrowPixels; // The console was made for a television.
 static bool twoScreens; // One above the other, and the lower one feels touches.
 static bool television = true;
+static int lines; // Of the performance bar: 1 the console, 2 the computer.
+static char consoleLine[160], deviceLine[160];
 static bool closing;
 static bool fresh; // The game has just been opened.
+static bool starting; // In the library shown at startup, before any game.
+static bool resting;  // At its top list.
+static SDL_AtomicInt asking; // Open file dialogs.
 typedef struct { bool importing; char path[]; } Selection;
 static Selection *confirmed;
 static void *chosen; // A cartridge picked in a menu or the dialog, or dropped on the window.
@@ -55,6 +61,7 @@ static SDL_Gamepad *pads[2]; // In the order they came, so players keep their pl
 
 static void set(Uint64 *bits, unsigned code) { bits[code / 64] |= 1ULL << (code % 64); }
 
+// The volume, the pixel shape, the music and the performance bar are kept in a small text file.
 static bool musicEnabled = true;
 static char *settingsPath(void) {
     char *folder = SDL_GetPrefPath(NULL, "Ectoplasm"), *path = NULL;
@@ -66,8 +73,9 @@ static char *settingsPath(void) {
 static void loadSettings(void) {
     char *path = settingsPath(), *text = path ? SDL_LoadFile(path, NULL) : NULL;
     float volume = 1;
-    int shape = 1, enabled = 1;
-    if (text && SDL_sscanf(text, "volume %f\ntelevision %d\nmusic %d", &volume, &shape, &enabled) >= 2) {
+    int shape = 1, enabled = 1, shown = 0;
+    if (text && SDL_sscanf(text, "volume %f\ntelevision %d\nmusic %d\nperformance %d", &volume, &shape, &enabled, &shown) >= 2) {
+        lines = shown & 3;
         bar_set_volume(volume);
         television = shape;
         musicEnabled = enabled != 0;
@@ -78,8 +86,8 @@ static void loadSettings(void) {
 
 static void saveSettings(void) {
     char text[64], *path = settingsPath();
-    int length = SDL_snprintf(text, sizeof text, "volume %.3f\ntelevision %d\nmusic %d\n",
-                              bar_volume(), television, musicEnabled);
+    int length = SDL_snprintf(text, sizeof text, "volume %.3f\ntelevision %d\nmusic %d\nperformance %d\n",
+                              bar_volume(), television, musicEnabled, lines);
     if (!path || !SDL_SaveFile(path, text, (size_t)length)) SDL_Log("Settings not saved: %s", SDL_GetError());
     SDL_free(path);
 }
@@ -308,6 +316,7 @@ uint64_t gba_window_open(uint64_t width, uint64_t height, uint64_t clocks, uint6
     fillPads();
     SDL_RaiseWindow(window);
 #ifdef __APPLE__
+    menu_lines(lines);
     menu_open(narrowPixels ? televisionShape : NULL, games, choose);
 #endif
     deadline = SDL_GetTicksNS();
@@ -337,6 +346,7 @@ static unsigned keyCode(SDL_Scancode where) {
 static void SDLCALL dialogDone(void *ctx, const char *const *files, int filter) {
     (void)ctx;
     (void)filter;
+    SDL_AddAtomicInt(&asking, -1);
     if (!files) SDL_Log("No file dialog: %s", SDL_GetError());
     else if (files[0]) selectFile(files[0], true);
 }
@@ -348,11 +358,31 @@ static void openDialog(void) {
     // There is no menu with the games, so show their folder.
     if (games && SDL_GetPathInfo(games, NULL)) folder = games;
 #endif
+    SDL_AddAtomicInt(&asking, 1);
     SDL_ShowOpenFileDialog(dialogDone, NULL, window, kinds, 2, folder, false);
 }
 
 static void changeShape(void) {
     television = !television;
+    saveSettings();
+}
+
+static void measureDevice(void) {
+    int percent = -1, heat = -1;
+    SDL_PowerState power = SDL_GetPowerInfo(NULL, &percent);
+#ifdef __APPLE__
+    heat = menu_heat();
+#endif
+    device_text(deviceLine, sizeof deviceLine, SDL_GetTicksNS() / 1e9, power == SDL_POWERSTATE_NO_BATTERY ? -1 : percent,
+        power != SDL_POWERSTATE_ON_BATTERY, heat);
+}
+
+static void changeLines(int line) {
+    lines ^= line;
+#ifdef __APPLE__
+    menu_lines(lines);
+#endif
+    if (lines & 2) measureDevice();
     saveSettings();
 }
 
@@ -371,6 +401,8 @@ static bool shortcut(const SDL_KeyboardEvent *key) {
         case SDLK_O: openDialog(); return true;
         case SDLK_F: SDL_SetWindowFullscreen(window, !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN)); return true;
         case SDLK_T: changeShape(); return true;
+        case SDLK_1: changeLines(1); return true;
+        case SDLK_2: changeLines(2); return true;
         case SDLK_P: answers |= 1 << 12; return true;
         case SDLK_Q: case SDLK_W: closing = true; return true;
         default: return false;
@@ -547,6 +579,7 @@ static int waitingSamples(void) { return stream ? SDL_GetAudioStreamQueued(strea
 // pause, save state, load state and mute. Bits 12 to 16 are about other
 // devices: pair, stop pairing, yes, no and forget them all. Bit 17 undoes a
 // load. Bit 18 saves a state and 19 loads one, in the slot that bits 20 to 23 name.
+// Bits 24 to 26 choose a frame limit, counted from 1.
 uint64_t gba_window_poll(void) {
     SDL_zeroa(taps);
     Uint64 now = SDL_GetTicksNS();
@@ -576,6 +609,8 @@ uint64_t gba_window_poll(void) {
         case menuSettings: browse(true, NULL); break;
         case menuOpen: openDialog(); break;
         case menuShape: changeShape(); break;
+        case menuConsoleLine: changeLines(1); break;
+        case menuDeviceLine: changeLines(2); break;
         case menuPair: answers |= 1 << 12; break;
         case menuForget: answers |= 1 << 16; break;
         case menuPause: answers |= 1 << 8; break;
@@ -587,7 +622,8 @@ uint64_t gba_window_poll(void) {
         case menuUndo: answers |= 1 << 17; break;
         case menuNothing: break;
         default: // Bit 18 saves and 19 loads, with the slot from bit 20.
-            if (command >= menuLoad) answers |= 1 << 19 | (Uint64)(command - menuLoad) << 20;
+            if (command >= menuLimit) answers |= (Uint64)(command - menuLimit + 1) << 24;
+            else if (command >= menuLoad) answers |= 1 << 19 | (Uint64)(command - menuLoad) << 20;
             else answers |= 1 << 18 | (Uint64)(command - menuSave) << 20;
     }
     answers |= devices_take();
@@ -692,6 +728,49 @@ void gba_window_title(const uint8_t *text, size_t length) {
 #endif
 }
 
+// Comes about once a second while a game runs.
+void gba_window_performance(const uint8_t *text, size_t length) {
+    SDL_strlcpy(consoleLine, (const char *)text, SDL_min(length + 1, sizeof consoleLine));
+    if (lines & 2) measureDevice();
+}
+
+static void drawLines(void) {
+    int width = 0, pixels = 0;
+    SDL_GetWindowSize(window, &width, NULL);
+    SDL_GetRenderOutputSize(renderer, &pixels, NULL);
+    if (!lines || width == 0) return;
+    const char *const texts[] = {lines & 1 ? consoleLine : NULL, lines & 2 ? deviceLine : NULL};
+    // Each letter has 8 by 8 dots. Use the largest whole size that fits.
+    size_t longest = 60;
+    for (int i = 0; i < 2; ++i) if (texts[i]) longest = SDL_max(longest, SDL_strlen(texts[i]));
+    float dot = SDL_clamp(SDL_floorf(pixels / (longest * 8 + 8.0f)), 1, SDL_ceilf(1.5f * pixels / width));
+    size_t fits = SDL_max(pixels / (int)dot / 8 - 1, 1);
+    SDL_SetRenderScale(renderer, dot, dot);
+    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+    float y = 0;
+    for (int i = 0; i < 2; ++i) {
+        // In a narrow window a line goes on in the next row, between two values.
+        for (const char *rest = texts[i]; rest && *rest;) {
+            size_t length = SDL_strlen(rest);
+            if (length > fits) {
+                length = fits;
+                while (length && SDL_strncmp(rest + length, "  ", 2)) --length;
+                if (!length) length = fits;
+            }
+            SDL_FRect row = {0, y, pixels / dot, 12};
+            SDL_SetRenderDrawColor(renderer, 0, 0, 0, 160);
+            SDL_RenderFillRect(renderer, &row);
+            SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+            SDL_RenderDebugTextFormat(renderer, 4, y + 2, "%.*s", (int)length, rest);
+            y += row.h;
+            rest += length;
+            while (*rest == ' ') ++rest;
+        }
+    }
+    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
+    SDL_SetRenderScale(renderer, 1, 1);
+}
+
 static void drawBar(void) {
     int width = 0, height = 0, pixels = 0, lines = 0;
     SDL_GetWindowSize(window, &width, &height);
@@ -719,13 +798,13 @@ void gba_window_present(const uint8_t *pixels, size_t length) {
     SDL_SetRenderDrawColor(renderer, 64, 64, 64, 255);
     SDL_RenderClear(renderer);
     SDL_RenderTexture(renderer, texture, NULL, &picture);
+    drawLines();
     drawBar();
     SDL_RenderPresent(renderer);
 }
 
 // What is left to hear, where 1000 is the right amount.
 uint64_t gba_window_sound_left(void) { return playing ? (uint64_t)waitingSamples() * 1000 / target : 1000; }
-uint64_t gba_window_drawing(void) { return 0; } // Leave out pictures only when behind.
 
 uint64_t gba_window_audio(const int16_t *samples, size_t count) {
     if (!stream) {
@@ -775,7 +854,6 @@ uint64_t gba_window_pointer(void) { return 0; }
 uint64_t gba_window_touch(void) { return 0; }
 uint64_t gba_window_stick(void) { return 0; }
 uint64_t gba_window_sound_left(void) { return 1000; }
-uint64_t gba_window_drawing(void) { return 0; }
 uint64_t gba_window_copy(const uint8_t *from, size_t fromLength, const uint8_t *to, size_t toLength) {
     (void)from, (void)fromLength, (void)to, (void)toLength;
     return 0;
@@ -792,6 +870,7 @@ void gba_window_ask(const uint8_t *text, size_t length) { (void)text, (void)leng
 void gba_window_busy(uint64_t busy) { (void)busy; }
 void gba_window_switched(const uint8_t *path, size_t length) { (void)path, (void)length; }
 uint64_t gba_window_has_time(void) { return 0; }
+void gba_window_performance(const uint8_t *text, size_t length) { (void)text, (void)length; }
 void gba_window_title(const uint8_t *text, size_t length) { (void)text, (void)length; }
 void gba_window_present(const uint8_t *pixels, size_t length) { (void)pixels, (void)length; }
 void gba_window_close(void) {}

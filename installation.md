@@ -19,8 +19,8 @@ that release doesn't include it. The **Source code** archives are for developers
    blocks it and you trust the download, go to **System Settings → Privacy &
    Security**, find Ectoplasm and select **Open Anyway**.
 
-The Mac app checks for updates at launch. The [guide](docs/GUIDE.md#install-on-a-mac)
-also covers the Terminal installer and update settings.
+The Mac app checks for updates at launch and every few hours. The
+[guide](docs/GUIDE.md#install-on-a-mac) also covers the Terminal installer and update settings.
 
 ## iPhone
 

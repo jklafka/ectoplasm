@@ -14,7 +14,7 @@ priv struct Timing {
 }
 
 /// Run some pictures. Returns nanoseconds.
-priv fn time_frames(mut c: Ctr, count: u64) -> u64 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock } {
+priv fn time_frames(mut c: Ctr, count: u64) -> u64 needs { Chip, std.tasks.Tasks, std.sys.Fs, std.sys.Clock } {
     let start = std.sys.Clock.now()
     for _ in 0..count { if !ctr_frame(mut c) { break } }
     std.num.max(std.sys.Clock.now() - start, 1)
@@ -43,7 +43,7 @@ priv fn speed_text(t: Timing) -> str {
 }
 
 /// Measure without a window: --speed ROM.
-priv fn try_speed(path: str) -> u8 needs { std.tasks.Tasks, std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+priv fn try_speed(path: str) -> u8 needs { Chip, std.tasks.Tasks, std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let t = Timing { taken: [], hollow: [] }
     for turn in 0..2 {
         let why = ""
@@ -52,6 +52,7 @@ priv fn try_speed(path: str) -> u8 needs { std.tasks.Tasks, std.sys.Stdio, std.s
             return 2
         }
         c.gpu.hollow = turn == 1
+        c.gpu.chip = new_sheets(Chip.open())
         for _ in 0..SPEED_SECONDS {
             let taken = time_frames(mut c, SPEED_FRAMES)
             if turn == 0 { t.taken.push(taken) } else { t.hollow.push(taken) }

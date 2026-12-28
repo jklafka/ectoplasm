@@ -1,7 +1,7 @@
 namespace ectoplasm
 
 // Actions 0–9 follow the GBA keypad register. The rest are player commands.
-priv const ACTION_COUNT: u64 = 38
+priv const ACTION_COUNT: u64 = 39
 priv const MUTE: u64 = 1024
 priv const PAUSE: u64 = 2048
 priv const STEP: u64 = 4096
@@ -16,6 +16,8 @@ priv const FAST_FORWARD: u64 = 1048576
 priv const FAST_LOCK: u64 = 2097152
 priv const FAST_SPEED: u64 = 4194304
 priv const REWIND: u64 = 8388608
+/// Action 38. The light gun's bits begin there, so it moves behind them.
+priv const FRAME_LIMIT: u64 = 1 << 54
 // Not an action. The player reports it while another window has the keyboard.
 priv const UNFOCUSED: u64 = 1 << 63
 
@@ -27,7 +29,7 @@ priv const NAMED: u64 = 128
 priv const PAD: u64 = 192
 
 priv fn action_names() -> Vec<str> {
-    "a b select start right left up down r l mute pause step reset quit save_state load_state undo_load previous_slot next_slot fast_forward fast_forward_lock fast_forward_speed rewind x y p2.a p2.b p2.select p2.start p2.right p2.left p2.up p2.down p2.r p2.l p2.x p2.y".split(" ")
+    "a b select start right left up down r l mute pause step reset quit save_state load_state undo_load previous_slot next_slot fast_forward fast_forward_lock fast_forward_speed rewind x y p2.a p2.b p2.select p2.start p2.right p2.left p2.up p2.down p2.r p2.l p2.x p2.y frame_limit".split(" ")
 }
 
 priv fn named_keys() -> Vec<str> {
@@ -38,7 +40,7 @@ priv fn pad_buttons() -> Vec<str> {
     "pad.a pad.b pad.x pad.y pad.l1 pad.r1 pad.l2 pad.r2 pad.l3 pad.r3 pad.menu pad.options pad.up pad.down pad.left pad.right pad2.a pad2.b pad2.x pad2.y pad2.l1 pad2.r1 pad2.l2 pad2.r2 pad2.l3 pad2.r3 pad2.menu pad2.options pad2.up pad2.down pad2.left pad2.right".split(" ")
 }
 
-priv const WASD: str = "a = j pad.a\nb = k pad.b\nselect = shift pad.options\nstart = return pad.menu\nright = d pad.right\nleft = a pad.left\nup = w pad.up\ndown = s pad.down\nr = i pad.r1\nl = u pad.l1\nmute = m\npause = p\nstep = n\nreset = r\nquit = escape\nsave_state = t\nload_state = g\nundo_load = b\nprevious_slot = [\nnext_slot = ]\nfast_forward = tab\nfast_forward_lock = f\nfast_forward_speed = v\nrewind = `\nx = h pad.x\ny = l pad.y\np2.a = pad2.a\np2.b = pad2.b\np2.select = pad2.options\np2.start = pad2.menu\np2.right = pad2.right\np2.left = pad2.left\np2.up = pad2.up\np2.down = pad2.down\np2.r = pad2.r1\np2.l = pad2.l1\np2.x = pad2.x\np2.y = pad2.y\n"
+priv const WASD: str = "a = j pad.a\nb = k pad.b\nselect = shift pad.options\nstart = return pad.menu\nright = d pad.right\nleft = a pad.left\nup = w pad.up\ndown = s pad.down\nr = i pad.r1\nl = u pad.l1\nmute = m\npause = p\nstep = n\nreset = r\nquit = escape\nsave_state = t\nload_state = g\nundo_load = b\nprevious_slot = [\nnext_slot = ]\nfast_forward = tab\nfast_forward_lock = f\nfast_forward_speed = v\nrewind = `\nx = h pad.x\ny = l pad.y\np2.a = pad2.a\np2.b = pad2.b\np2.select = pad2.options\np2.start = pad2.menu\np2.right = pad2.right\np2.left = pad2.left\np2.up = pad2.up\np2.down = pad2.down\np2.r = pad2.r1\np2.l = pad2.l1\np2.x = pad2.x\np2.y = pad2.y\nframe_limit = o\n"
 priv const ARROWS: str = "a = x\nb = z\nselect = backspace\nstart = return\nright = right\nleft = left\nup = up\ndown = down\nr = s\nl = a\nx = d\ny = c\n"
 
 priv struct BadControls {
@@ -143,7 +145,7 @@ priv fn load_controls(text: str, controller: str) -> Vec<u64> fails { BadControl
     apply_controls(mut map, WASD, "")?
     apply_controls(mut map, text, controller)?
     let names = action_names()
-    // X, Y and the second player came later. Their default keys give way,
+    // X, Y, the second player and the frame limit came later. Their default keys give way,
     // so that controls files written earlier keep working.
     for action in 24..ACTION_COUNT {
         if sets_action(text, names[action]) { continue }
@@ -200,7 +202,7 @@ priv fn actions(map: Vec<u64>, inputs: [u64; 4]) -> u64 {
     let mask: u64 = 0
     for action in 0..ACTION_COUNT {
         for i in 0..4 {
-            if (map[action * 4 + i] & inputs[i]) != 0 { mask = mask | (1 << action) }
+            if (map[action * 4 + i] & inputs[i]) != 0 { mask = mask | (if action == 38 { FRAME_LIMIT } else { 1 << action }) }
         }
     }
     mask

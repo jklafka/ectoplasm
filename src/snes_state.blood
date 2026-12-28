@@ -194,6 +194,8 @@ impl Console for Snes {
     fn is_plausible(c: Snes) -> bool { snes_plausible(c) }
     fn state_version() -> u64 { 0x202 }
     fn clock(c: Snes) -> u64 { c.bus.clock }
+    fn idle_clocks(c: Snes) -> u64 { c.load.idle }
+    fn sprites(c: Snes) -> u64 { snes_sprites(c.bus.video) }
     fn frame_clocks(c: Snes) -> u64 { if c.bus.pal { 425568 } else { 357368 } }
     fn clock_rate(c: Snes) -> u64 { if c.bus.pal { 21281370 } else { 21477272 } }
     fn width() -> u64 { 256 }

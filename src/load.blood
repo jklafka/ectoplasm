@@ -1,0 +1,36 @@
+namespace ectoplasm
+
+// A guess at how long the processor only waits, on the consoles that do not
+// skip time while it does. It is sampled about once per scanline, is no part
+// of the hardware and stays out of save states.
+
+@derive(Copy)
+priv struct Load {
+    priv idle: u64
+    /// The clock, program counter and other registers at the last sample.
+    priv at: u64
+    priv pc: u64
+    priv first: u64
+    priv second: u64
+}
+
+priv fn new_load() -> Load { Load { idle: 0, at: 0, pc: 0, first: 0, second: 0 } }
+
+/// Whether a line has gone by, or a loaded state has turned the clock back.
+@inline
+priv fn load_due(w: Load, now: u64, line: u64) -> bool { now >= w.at + line || now < w.at }
+
+/// The time since the last sample was waiting if the processor says so, or if
+/// it is still within 16 bytes of code with its registers as they were. That is
+/// how a polling loop looks, and a copying or counting loop does not.
+priv fn load_sample(mut w: Load, now: u64, waiting: bool, pc: u64, first: u64, second: u64) {
+    let near = pc < w.pc + 16 && w.pc < pc + 16
+    if (waiting || (near && first == w.first && second == w.second)) && now > w.at {
+        // A loaded state can jump far ahead.
+        w.idle += std.num.min(now - w.at, 4096)
+    }
+    w.at = now
+    w.pc = pc
+    w.first = first
+    w.second = second
+}

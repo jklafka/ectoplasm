@@ -11,14 +11,14 @@ Ectoplasm is a multi-system emulator for macOS, Windows, Linux, and iPhone writt
 
 Compatibility reflects tests of the shared emulator core. Individual games may vary by OS.
 
-| System | Cartridge formats | Compatibility |
-| --- | --- | --- |
-| 8-bit handheld | `.gb` | Playable. One commercial game tested |
-| 8-bit color handheld | `.gbc` | Playable. One commercial game tested |
-| 32-bit handheld | `.gba` | Playable |
-| Dual-screen handheld | `.3ds`, `.cci`, `.cxi` | Experimental. Requires decrypted cartridges |
-| 8-bit home console | `.nes` | Playable with select cartridge boards |
-| 16-bit home console | `.sfc`, `.smc` | Playable for NTSC games without extra cartridge processors |
+| Console | Type | Cartridge formats | Compatibility |
+| --- | --- | --- | --- |
+| Game Boy | 8-bit handheld | `.gb` | Playable. One commercial game tested |
+| Game Boy Color | 8-bit color handheld | `.gbc` | Playable. One commercial game tested |
+| Game Boy Advance | 32-bit handheld | `.gba` | Playable |
+| Nintendo 3DS | Dual-screen handheld | `.3ds`, `.cci`, `.cxi` | Experimental. Requires decrypted cartridges |
+| NES | 8-bit home console | `.nes` | Playable with select cartridge boards |
+| Super Nintendo (SNES) | 16-bit home console | `.sfc`, `.smc` | Playable for NTSC games without extra cartridge processors |
 
 ## Installation
 

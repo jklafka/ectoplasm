@@ -32,7 +32,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
             games_folder(std.os.target_os() == 1u8, std.sys.Env.var("HOME") ?? "", std.sys.Env.var("XDG_DATA_HOME") ?? "")
         }
         let first: Option<str> = if args.len() == 2 { .Some(args[1].clone()) } else { .None }
-        provide { Window, Nearby, std.tasks.PoolTasks } {
+        provide { Window, Nearby, Chip, std.tasks.PoolTasks } {
             Window.games(std.bytes.of_str(games).view_of())
             return play_all(first, games, config, history << 20)?
         }
@@ -58,11 +58,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
         return 0
     }
     if args.len() == 2 && args[0] == "--speed" {
-        provide { std.tasks.PoolTasks } { return try_speed(args[1])? }
+        provide { Chip, std.tasks.PoolTasks } { return try_speed(args[1])? }
     }
     // Nintendo 3DS cartridges without a window.
     if args.len() >= 3 && args[0] == "--ctr" {
-        provide { std.tasks.PoolTasks } { return try_ctr(args)? }
+        provide { Chip, std.tasks.PoolTasks } { return try_ctr(args)? }
     }
     if args.len() == 1 && args[0] == "--controls" {
         let .Some(config) = read_controls()? else { return 2 }

@@ -15,6 +15,10 @@ priv trait Console {
     /// Raise this number whenever visit_state changes. Each console has its own range.
     fn state_version() -> u64
     fn clock(c: Self) -> u64
+    /// Bus clocks since power-on in which the processor only waited. An estimate.
+    fn idle_clocks(c: Self) -> u64
+    /// Sprites that touch the screen now.
+    fn sprites(c: Self) -> u64
     fn frame_clocks(c: Self) -> u64
     /// Bus clocks per second, for pacing.
     fn clock_rate(c: Self) -> u64
@@ -42,6 +46,8 @@ impl Console for Machine {
     fn is_plausible(c: Machine) -> bool { plausible(c) }
     fn state_version() -> u64 { 4 }
     fn clock(c: Machine) -> u64 { c.ticks }
+    fn idle_clocks(c: Machine) -> u64 { c.idle }
+    fn sprites(c: Machine) -> u64 { sprites_shown(c) }
     fn frame_clocks(c: Machine) -> u64 { FRAME_TICKS }
     fn clock_rate(c: Machine) -> u64 { 16777216 }
     fn width() -> u64 { 240 }

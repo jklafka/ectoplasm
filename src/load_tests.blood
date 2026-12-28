@@ -1,0 +1,102 @@
+namespace ectoplasm
+
+/// Percent of the time the processor did not wait, over thirty pictures
+/// after the first thirty.
+priv fn busy_percent<C: Console>(mut c: C) -> u64 {
+    for _ in 0..30 { assert c.play(0) }
+    let clock = c.clock()
+    let idle = c.idle_clocks()
+    for _ in 0..30 { assert c.play(0) }
+    100 - 100 * (c.idle_clocks() - idle) / (c.clock() - clock)
+}
+
+test "GBA load tells halting and polling from work, and counts sprites" {
+    // SWI Halt with no interrupt enabled.
+    let halted = boot(arm_bytes([0xef020000]))
+    assert busy_percent(mut halted) == 0
+    // LDR r1,[r0]; CMP r1,#0; BEQ back.
+    let polling = boot(arm_bytes([0xe5901000, 0xe3510000, 0x0afffffc]))
+    polling.r[0] = 0x02000000
+    assert busy_percent(mut polling) < 5
+    // ADD r2,r2,#1; B back.
+    let working = boot(arm_bytes([0xe2822001, 0xeafffffd]))
+    assert busy_percent(mut working) == 100
+    let m = boot([])
+    for n in 0..128 { store(mut m, 0x07000000 + n * 8, 2, 0x200) }
+    store(mut m, 0x07000000, 2, 10)
+    // Below the screen, then reaching down from above it.
+    store(mut m, 0x07000008, 2, 200)
+    store(mut m, 0x07000010, 2, 252)
+    // Just past the right edge.
+    store(mut m, 0x07000018, 2, 10)
+    store(mut m, 0x0700001a, 2, 240)
+    assert m.sprites() == 0
+    store(mut m, 0x04000000, 2, 0x1000)
+    assert m.sprites() == 2
+}
+
+test "Game Boy load tells polling from work, and counts sprites" {
+    let cart = zeros(0x8000)
+    // JR to itself.
+    cart[0x100] = 0x18
+    cart[0x101] = 0xfe
+    let polling = gb_boot(cart)
+    assert busy_percent(mut polling) < 5
+    // INC BC; JR back.
+    cart[0x100] = 0x03
+    cart[0x101] = 0x18
+    cart[0x102] = 0xfd
+    let working = gb_boot(cart)
+    assert busy_percent(mut working) > 95
+    let g = gb_boot(cart)
+    g.bus.oam[0] = 16
+    g.bus.oam[1] = 8
+    g.bus.oam[4] = 160
+    g.bus.oam[5] = 8
+    g.bus.oam[8] = 100
+    g.bus.oam[9] = 168
+    assert g.sprites() == 0
+    g.bus.io[0x40] = 0x82
+    assert g.sprites() == 1
+}
+
+test "NES load tells polling from work, and counts sprites" {
+    let polling = nes_boot(nes_cart(0, 1))
+    assert busy_percent(mut polling) < 5
+    // INX; JMP $C000.
+    let cart = nes_cart(0, 1)
+    let code: [u64; 4] = [0xe8, 0x4c, 0x00, 0xc0]
+    for i in 0..4 { cart[16 + i] = code[i].to_u8() }
+    let working = nes_boot(cart)
+    assert busy_percent(mut working) > 95
+    let n = nes_boot(cart)
+    for i in 0..256 { n.oam[i] = 0xff }
+    n.oam[0] = 0
+    n.oam[4] = 0xee
+    n.oam[8] = 0xef
+    assert n.sprites() == 0
+    n.mask = 16
+    assert n.sprites() == 2
+}
+
+test "SNES load tells waiting from work, and counts sprites" {
+    let waiting = snes_boot(snes_cart())
+    assert busy_percent(mut waiting) < 10
+    // INX; BRA back.
+    let cart = snes_cart()
+    let code: [u64; 3] = [0xe8, 0x80, 0xfd]
+    for i in 0..3 { cart[i] = code[i].to_u8() }
+    let working = snes_boot(cart)
+    assert busy_percent(mut working) > 95
+    let s = snes_boot(cart)
+    for i in 0..128 { s.bus.video.oam[i * 4 + 1] = 240 }
+    s.bus.video.oam[1] = 0
+    // Reaches down from above the screen.
+    s.bus.video.oam[5] = 252
+    // Just past the right edge.
+    s.bus.video.oam[9] = 0
+    s.bus.video.oam[512] = 0x10
+    assert s.sprites() == 0
+    s.bus.video.r[0x2c] = 16
+    assert s.sprites() == 2
+}

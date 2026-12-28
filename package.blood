@@ -4,25 +4,25 @@ Package {
     entry: "ectoplasm.main"
     toolchain: "0.0.25"
     ffi: .Some { value: Ffi {
-        symbols: ["gba_window_*", "gba_player_*", "gba_input_*", "gba_reference_*"]
-        common: Link { c_sources: ["native/bar.c"] }
+        symbols: ["gba_window_*", "gba_player_*", "gba_input_*", "gba_reference_*", "gba_chip_*"]
+        common: Link { c_sources: ["native/bar.c", "native/device.c"] }
         // SDL3 comes from mac/sdl.sh.
         macos: Link {
-            c_sources: ["native/reference.c", "native/nearby.c", "sdl/player.c", "mac/menu.m", "mac/update.m", "mac/devices.m"]
+            c_sources: ["native/reference.c", "native/nearby.c", "sdl/player.c", "mac/menu.m", "mac/update.m", "mac/devices.m", "native/chip.m"]
             include_dirs: ["target/sdl3/include"]
             lib_dirs: ["target/sdl3/lib"]
             c_flags: ["-fobjc-arc"]
-            frameworks: ["AppKit", "CoreImage"]
+            frameworks: ["AppKit", "CoreImage", "Metal"]
         }
         windows: Link {
-            c_sources: ["native/windows.c", "sdl/player.c"]
+            c_sources: ["native/windows.c", "native/chip_none.c", "sdl/player.c"]
             include_dirs: ["target/sdl3/include"]
             lib_dirs: ["target/sdl3/lib/x64"]
             libs: ["SDL3"]
         }
         // Without SDL3 everything but the player still builds.
         linux: Link {
-            c_sources: ["native/reference.c", "native/nearby.c", "sdl/player.c"]
+            c_sources: ["native/reference.c", "native/nearby.c", "native/chip_none.c", "sdl/player.c"]
             libs: ["optional=SDL3", "m"]
         }
     } }

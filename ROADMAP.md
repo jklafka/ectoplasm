@@ -340,6 +340,12 @@ screen. The window appears, a held key moves the paddle and Escape quits. On a
 Mac the same SDL3 code was driven with made-up events, including two gamepads.
 Fed 0.2% too fast, a real sound device settled at 15 to 44 ms of waiting sound.
 
+The installed Mac app looks for a new version at launch and every four hours. It restarts into
+it only from the top list of the library shown at startup, before any game, and only when its
+window is in front. Copies in a scratch folder and a local release server showed the restart, no
+restart with a game open, and a restart that waited until the window came to the front. The
+four hour timer itself was not waited for.
+
 Not tried: a real Linux desktop, Wayland, a real gamepad, audible sound, the
 open dialog, and the mGBA comparison on Linux.
 
@@ -347,9 +353,9 @@ open dialog, and the mGBA comparison on Linux.
 
 Opened cartridges are copied to the player's own folder with their saves.
 The library groups games by system, lists recent automatic saves and offers
-to continue or power on. Controller layouts are saved separately per system.
-Synthetic tests cover copying, equal names and button swaps. On a Mac, Fire Emblem opened as Finder does came
-back on the menu it was closed on, and the original files did not change. CI
+to continue or power on. On computers only, controller layouts are saved
+separately per system. Synthetic tests cover copying, equal names and button swaps.
+On a Mac, Fire Emblem opened as Finder does came back on the menu it was closed on, and the original files did not change. CI
 closes and continues the built-in game on Linux.
 
 Not tried: clicking the Games menu by hand. A program checked its entries and
@@ -372,8 +378,38 @@ simulator: touch in both orientations, the menus, a save state, and going on
 after the app was ended. On Linux the emulator library was called from a second
 thread, and a continued game showed the frame it had stopped on.
 
-Not tried: a real iPhone, its speed, sound and battery use, importing from the
-Files app, a gamepad, and phone calls or other interruptions.
+Gamepad remapping was taken out of the iPhone app. Customizing the layout of the
+touch controls is an idea for later.
+
+On an iPhone 16 Pro Max the player tried *Ocarina of Time 3D* by hand. See the
+[3DS plan](#nintendo-3ds-plan). Not tried: a gamepad, and phone calls or other interruptions.
+
+## Frame limits
+
+Each game remembers its own limit: automatic, 60, 30 or 20 pictures a second. In a window without a screen
+the paddle game and the start of *Ocarina of Time 3D* showed exactly that many. In the forest *Ocarina* makes 30 by itself. There a
+limit of 20 needed 29% fewer processor cycles, and one of 30 changed nothing. In the iPhone simulator the menu
+sets it. Not tried: how the limits look and how much cooler they keep a real iPhone.
+
+## 3DS drawing on the graphics chip
+
+On Apple devices the graphics chip draws the dots of 3DS triangles, with the same whole-number steps as
+`src/ctr_raster.blood`. The processor still draws where there is no such chip, in the iPhone simulator, and for small jobs. On an Apple M4,
+600 frames of the forest in *Ocarina* take 64% fewer processor cycles and a scene of *Majora's Mask* 56% fewer, at about the same speed.
+Six frames from each of 157 save states of both games were drawn both ways. *Ocarina* had at most 11 dots of a picture that differ, each by one step
+of 255, and *Majora's Mask* none. A test compares both for 60 random ways to paint, in all colour and depth formats.
+The programs that the game runs for each corner now take eight corners at once, with results equal to the last bit. With fewer
+wake-ups of other cores, 600 frames of three scenes then took 15 to 26% fewer cycles.
+Not measured: the battery's use on an iPhone, and the power that the graphics chip itself takes. Linux and Windows still use the processor.
+
+## Performance bar
+
+Two optional lines show the load of the emulated console and of the device. Waiting time is close on the
+Game Boy Advance, where the emulator notices waiting loops. The other older consoles are looked at once per line of the picture. That reads
+94 to 97% for *Harry Potter and the Chamber of Secrets*, which counts in memory while it waits.
+On the 3DS an instruction counts as one clock, so its processor looks less busy than on the console. Tests cover the
+numbers. The lines were seen in a window without a screen and in the iPhone simulator, which has no battery.
+Not tried: the battery's use on a real iPhone, and Linux or Windows.
 
 ## Save state menus
 
@@ -405,10 +441,10 @@ sound, so Ectoplasm provides those calls itself.
 5. **Majora's Mask 3D.** Playable through its opening and in Clock Town. Every other area opens too,
    but the story was not played further.
 6. **iPhone.** Playable: both screens, touch, a circle pad, all buttons, sound and
-   saves. So far this was only tried in the simulator. A game that falls behind
-   there fades out briefly and does not crackle. Nothing in the way of speed
-   needs translated code, which apps there normally cannot run. Next come longer play on a phone, with
-   its heat, and drawing on the graphics chip if the numbers call for it.
+   saves, tried by hand on an iPhone 16 Pro Max. A game that falls behind
+   fades out briefly and does not crackle. Nothing in the way of speed
+   needs translated code, which apps there normally cannot run. The phone gets
+   very hot within minutes, so using less power comes next. See [Planned](#planned).
 
 Pictures a second over the first minute of *Ocarina of Time 3D*. The console shows 60.
 
@@ -421,7 +457,11 @@ On the iPhone 16 Pro Max the forest ran at about 45 of 60, less once the phone w
 broke up. The game itself draws 30 pictures a second there. Slow devices now leave out some of
 them: on the Mac that raised the forest from 68 to 90. Only what goes straight to a screen is left out, since games
 draw some things, such as the background of a menu, just once. In a simulation with the phone's speed the forest
-then holds 59 to 60 without a break in the sound. This was not measured on a phone yet.
+then holds 59 to 60 without a break in the sound.
+
+Played by hand on the iPhone 16 Pro Max after that, *Ocarina* stayed at or close to full speed for most of the
+time. It fell to about 50 of 60 for a second when entering a large area, and the sound broke up for two split seconds in the
+opening. The phone got very hot within a few minutes and used its battery quickly.
 
 Step 3 was meant to need the graphics hardware and translated game code. A
 profile showed otherwise: game code takes a small part of the time, and most
@@ -474,6 +514,12 @@ not used again, and clocks are counted as one for each instruction. The clock al
 The work follows public documentation such as
 [3dbrew](https://www.3dbrew.org/wiki/Main_Page). Existing emulators are under the GPL and this
 project under the MIT license, so their code is not copied.
+
+## Planned
+
+1. **Cooler 3DS games on the iPhone.** With drawing on the graphics chip, an iPhone 16 Pro Max takes longer to get warm and gets less
+   warm, but still warm. The programs for corners have become cheaper since then. What remains is mostly the game's own processor.
+2. **Touch controls that can be moved** on the iPhone. An idea for later.
 
 ## Next milestones
 
