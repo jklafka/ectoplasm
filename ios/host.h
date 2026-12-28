@@ -20,6 +20,7 @@ void host_pause(BOOL paused);
 void host_hide(void (^saved)(void)); // Save everything, then stop until host_show.
 void host_show(void);
 void host_status(uint64_t bits);     // Tell the player once: see the bits below.
+void host_stop_work(void);           // Leave the game as large as it is.
 void host_code(NSString *code);      // A pairing code from another device, typed or from a link.
 NSString *host_game(void);           // The game being played, or an empty path.
 
@@ -33,6 +34,7 @@ enum { plain, television, twoScreens };
 - (void)showNotice:(NSString *)notice;
 - (void)showPerformance:(NSString *)console; // Numbers about the emulated console, once a second.
 - (void)showPaused:(BOOL)paused; // By the player, with the pause button or a gamepad.
+- (void)showProgress:(NSString *)game part:(float)part; // A game is made smaller. 1 ends it.
 - (void)tell:(NSString *)title message:(NSString *)message;
 - (void)pairing:(NSString *)code; // Show this device's code. Empty takes it away.
 - (void)ask:(NSString *)question; // Go on from another device? The first line is the question.

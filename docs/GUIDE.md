@@ -169,6 +169,18 @@ the copy. **Games > Show Games in Finder** opens the folder. Back it up to keep 
 progress, and delete a game there to take it off the list. A cartridge given on
 the command line plays from where it is and is not copied.
 
+A copy in the player's folder takes less space than the original. The first time you add or play a game,
+padding is left out and the rest is compressed, without any loss. The result is compared with the original before it
+takes over. Small games take a moment and the largest about 12 seconds on an Apple M4, with a bar that shows how far it is. **Escape**, or
+**Not Now** on an iPhone, leaves the game as it is until the next time. Saves are not touched. Such a copy only
+works in Ectoplasm. This gives back the original:
+
+```sh
+./target/ectoplasm --unpack "$HOME/Library/Application Support/Ectoplasm/Games/game.3ds" original.3ds
+```
+
+On a Mac a new copy shares its space with the original at first. To gain space there, delete the original after adding the game.
+
 The library plays a quiet, original 24-second loop that stops before gameplay.
 Select **Home music** in the desktop library or **Settings > Home Music** on
 iPhone to turn it off or back on. The app remembers your choice. To use your

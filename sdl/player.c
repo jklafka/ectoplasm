@@ -688,6 +688,47 @@ uint64_t gba_window_copy(const uint8_t *from, size_t fromLength, const uint8_t *
     return done;
 }
 
+// Making a game smaller takes seconds for the largest. Only then is there a window for it.
+uint64_t gba_window_progress(const uint8_t *name, size_t length, uint64_t part) {
+    static SDL_Window *box;
+    static SDL_Renderer *paper;
+    static Uint64 since;
+    static bool stopped;
+    if (!part) {
+        since = SDL_GetTicks();
+        stopped = false;
+    }
+    if (!stopped && part < 1000) {
+        if (!box && SDL_GetTicks() - since > 400 && ready() &&
+            (box = SDL_CreateWindow("Ectoplasm", 480, 120, SDL_WINDOW_HIGH_PIXEL_DENSITY)) &&
+            (paper = SDL_CreateRenderer(box, NULL)))
+            SDL_SetRenderLogicalPresentation(paper, 480, 120, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+        if (!paper) return 1;
+        SDL_Event e;
+        while (SDL_PollEvent(&e))
+            if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED ||
+                (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE)) stopped = true;
+        SDL_SetRenderDrawColor(paper, 0x15, 0x12, 0x2b, 255);
+        SDL_RenderClear(paper);
+        SDL_SetRenderDrawColor(paper, 255, 255, 255, 255);
+        SDL_RenderDebugText(paper, 20, 20, "Making this game take less space");
+        SDL_RenderDebugTextFormat(paper, 20, 36, "%.*s", (int)SDL_min(length, 55), (const char *)name);
+        SDL_RenderDebugText(paper, 20, 92, "Escape leaves it as it is for now");
+        SDL_SetRenderDrawColor(paper, 0x34, 0x29, 0x58, 255);
+        SDL_RenderFillRect(paper, &(SDL_FRect){20, 60, 440, 16});
+        SDL_SetRenderDrawColor(paper, 0x74, 0xec, 0xe4, 255);
+        SDL_RenderFillRect(paper, &(SDL_FRect){20, 60, 0.44f * part, 16});
+        SDL_RenderPresent(paper);
+    }
+    if (stopped || part >= 1000) {
+        SDL_DestroyRenderer(paper);
+        SDL_DestroyWindow(box);
+        paper = NULL;
+        box = NULL;
+    }
+    return !stopped;
+}
+
 void gba_window_games(const uint8_t *folder, size_t length) {
     SDL_free(games);
     games = SDL_strndup((const char *)folder, length);
@@ -858,6 +899,7 @@ uint64_t gba_window_copy(const uint8_t *from, size_t fromLength, const uint8_t *
     (void)from, (void)fromLength, (void)to, (void)toLength;
     return 0;
 }
+uint64_t gba_window_progress(const uint8_t *name, size_t length, uint64_t part) { (void)name, (void)length, (void)part; return 1; }
 uint64_t gba_input_bank(uint64_t bank) { (void)bank; return 0; }
 uint64_t gba_input_controller(uint8_t *out, size_t capacity) { (void)out, (void)capacity; return 0; }
 uint64_t gba_window_chosen(uint8_t *out, size_t capacity) { (void)out, (void)capacity; return 0; }

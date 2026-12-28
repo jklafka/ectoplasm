@@ -139,11 +139,3 @@ priv fn read_program(path: str, mut why: str) -> Option<Program> needs { std.sys
         id: id, files_at: start + word_at(head.view_of(), 0x1b0).to_u64() * UNIT, files_size: word_at(head.view_of(), 0x1b4).to_u64() * UNIT })
 }
 
-/// Up to `size` bytes of a file. A file that ends early gives fewer.
-priv fn read_part(path: str, at: u64, size: u64) -> Vec<u8> needs { std.sys.Fs } {
-    let out = std.bytes.Bytes.new()
-    let file = std.sys.Fs.open(path, .Read) catch { std.sys.IoError { .. } => return [] }
-    defer std.sys.Fs.close_quiet(move file)
-    let _ = std.sys.Fs.read_at(file, at, size, mut out) catch { std.sys.IoError { .. } => 0 }
-    std.bytes.Bytes.into_vec(move out)
-}

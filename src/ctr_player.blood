@@ -16,7 +16,7 @@ priv const STICK_REACH: i32 = 156
 priv fn read_cart(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
     let head = read_part(path, 0, UNIT)
     if head.len() == UNIT && is_ctr(head.view_of()) { return head }
-    std.sys.Fs.read(path)?
+    read_whole(path)?
 }
 
 /// An empty result means that the cartridge at `path` can be used.
@@ -47,7 +47,7 @@ priv fn own_ctr_copy(folder: str, path: str) -> str needs { Window, std.sys.Fs }
 
 /// Both begin with a signature over everything that follows.
 priv fn same_ctr(a: str, b: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.stat(a)?.len == std.sys.Fs.stat(b)?.len && read_part(a, 0, 32768) == read_part(b, 0, 32768)
+    cart_size(a)? == cart_size(b)? && read_part(a, 0, 32768) == read_part(b, 0, 32768)
 }
 
 /// Everything the game has saved, as one file.

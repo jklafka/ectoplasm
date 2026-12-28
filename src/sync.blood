@@ -335,7 +335,7 @@ priv fn obey(mut y: Sync, mut link: Link, message: Vec<u8>) needs { std.sys.Fs, 
 priv fn send_cart(y: Sync, mut link: Link, rom: Vec<u8>) needs { std.sys.Fs } {
     let .Some(last) = y.last else { return }
     if last.rom != rom || y.rom != rom || y.path.is_empty() { return }
-    let cart = std.sys.Fs.read(y.path) catch { std.sys.IoError { .. } => return }
+    let cart = read_whole(y.path) catch { std.sys.IoError { .. } => return }
     let whole = Moment { rom: rom.clone(), name: last.name.clone(), from: last.from.clone(), marks: last.marks.clone(),
         battery: last.battery.clone(), state: last.state.clone(), cart: cart }
     tell(y.now, mut link, moment_message(whole))
@@ -367,6 +367,8 @@ priv fn find_game(y: Sync, rom: Vec<u8>, name: str) -> str needs { std.sys.Fs } 
 
 priv fn same_cart(path: str, rom: Vec<u8>) -> bool needs { std.sys.Fs } {
     if !(std.sys.Fs.exists(path) ?? false) { return false }
+    let sum = packed_sum(path)
+    if !sum.is_empty() { return sum == rom }
     // Nintendo 3DS cartridges are far larger and do not go to other devices.
     let stat = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return false }
     if stat.len > 0x2000000 { return false }

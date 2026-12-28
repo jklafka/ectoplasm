@@ -1,0 +1,264 @@
+namespace ectoplasm
+
+// Cartridges in the games folder take less space. They are cut into pieces that
+// are made smaller one by one, so that a game can read from the middle without
+// unpacking all of it. Padding at the end or in between is left out. The file
+// keeps its name, since saves belong to that.
+
+priv const PACK_MARK: str = "ECTOPACK"
+priv const PACK_PIECE: u64 = 65536
+/// Before the ends of all pieces: mark, version, size of a piece, size of the
+/// cartridge, padding byte, number of pieces and SHA-256 of the cartridge.
+priv const PACK_HEAD: u64 = 64
+/// Pieces that are worked on at once.
+priv const PACK_ROUND: u64 = 128
+
+/// What the start of a packed file says.
+priv struct Pack {
+    priv piece: u64
+    priv total: u64
+    priv fill: u8
+    priv count: u64
+    priv sum: Vec<u8>
+}
+
+priv fn long_at(data: [u8], at: u64) -> u64 { word_at(data, at).to_u64() | (word_at(data, at + 4).to_u64() << 32) }
+
+/// None for every other file.
+priv fn pack_of(head: [u8]) -> Option<Pack> {
+    if head.len() < PACK_HEAD || !has_tag(head, 0, PACK_MARK) || word_at(head, 8) != 1 { return .None }
+    let p = Pack { piece: word_at(head, 12).to_u64(), total: long_at(head, 16), fill: head[24], count: word_at(head, 28).to_u64(), sum: head[32..64].to_vec() }
+    if p.piece == 0 || p.piece > 0x1000000 || p.total > 0x200000000 || p.count != (p.total + p.piece - 1) / p.piece { return .None }
+    .Some(p)
+}
+
+/// The bytes of a file from a place on, as many as there are.
+priv fn plain_part(file: std.os.Fd, at: u64, size: u64) -> Vec<u8> needs { std.sys.Fs } {
+    let out = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(file, at, size, mut out) catch { std.sys.IoError { .. } => 0 }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Part of a file as it is on the disk.
+priv fn read_plain(path: str, at: u64, size: u64) -> Vec<u8> needs { std.sys.Fs } {
+    let file = std.sys.Fs.open(path, .Read) catch { std.sys.IoError { .. } => return [] }
+    defer std.sys.Fs.close_quiet(move file)
+    plain_part(file, at, size)
+}
+
+/// One piece as it was, or none if the file is damaged.
+priv fn unpack_piece(p: Pack, which: u64, small: [u8]) -> Option<Vec<u8>> {
+    let size = std.num.min(p.piece, p.total - which * p.piece)
+    if small.is_empty() { return .Some(Vec.filled(size, p.fill)) }
+    if small.len() == size { return .Some(small.to_vec()) }
+    inflate(small, size)
+}
+
+/// Part of a cartridge, packed or not. It ends early where the file does.
+priv fn read_part(path: str, at: u64, size: u64) -> Vec<u8> needs { std.sys.Fs } {
+    let file = std.sys.Fs.open(path, .Read) catch { std.sys.IoError { .. } => return [] }
+    defer std.sys.Fs.close_quiet(move file)
+    let .Some(p) = pack_of(plain_part(file, 0, PACK_HEAD).view_of()) else { return plain_part(file, at, size) }
+    if at >= p.total || size == 0 { return [] }
+    let end = at + std.num.min(size, p.total - at)
+    let first = at / p.piece
+    let last = (end - 1) / p.piece
+    // The end of the piece before, then those of all that are wanted.
+    let ends = plain_part(file, PACK_HEAD + first * 8 - 8, (last - first + 2) * 8)
+    if ends.len() < (last - first + 2) * 8 { return [] }
+    let from = if first == 0 { PACK_HEAD + p.count * 8 } else { long_at(ends.view_of(), 0) }
+    let to = long_at(ends.view_of(), (last - first + 1) * 8)
+    if to < from || to - from > (last - first + 1) * p.piece { return [] }
+    let small = plain_part(file, from, to - from)
+    let out: Vec<u8> = Vec.with_capacity(end - at)
+    let start: u64 = 0
+    for i in 0..last - first + 1 {
+        let stop = long_at(ends.view_of(), i * 8 + 8)
+        if stop < from + start || stop - from > small.len() { return out }
+        let .Some(piece) = unpack_piece(p, first + i, small.view_of()[start..stop - from]) else { return out }
+        let begin = (first + i) * p.piece
+        if at <= begin && end >= begin + piece.len() { out.append_copy(piece) } else { out.append_copy(piece.slice(std.num.max(at, begin) - begin, std.num.min(end - begin, piece.len()))) }
+        start = stop - from
+    }
+    out
+}
+
+/// The size of a cartridge as it was, packed or not.
+priv fn cart_size(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let size = std.sys.Fs.stat(path)?.len
+    let file = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move file)
+    if pack_of(plain_part(file, 0, PACK_HEAD).view_of()) is .Some(p) { p.total } else { size }
+}
+
+/// All of a cartridge as it was. Damaged ones fail.
+priv fn read_whole(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data = std.sys.Fs.read(path)?
+    let .Some(p) = pack_of(data.view_of()) else { return data }
+    let whole = read_part(path, 0, p.total)
+    if std.crypto.sha256(whole.view_of()).to_vec() == p.sum { whole } else { [] }
+}
+
+/// The SHA-256 of a packed cartridge, which needs no unpacking. Empty for others.
+priv fn packed_sum(path: str) -> Vec<u8> needs { std.sys.Fs } {
+    let file = std.sys.Fs.open(path, .Read) catch { std.sys.IoError { .. } => return [] }
+    defer std.sys.Fs.close_quiet(move file)
+    if pack_of(plain_part(file, 0, PACK_HEAD).view_of()) is .Some(p) { p.sum } else { [] }
+}
+
+/// A piece in the least space: nothing for padding, or as it is.
+priv fn pack_piece(data: [u8], fill: u8) -> Vec<u8> {
+    let plain = true
+    for b in data { if b != fill { plain = false } }
+    if plain { return [] }
+    let small = deflate(data)
+    if small.is_empty() { data.to_vec() } else { small }
+}
+
+/// The work of making a cartridge smaller, in rounds, so that a window can tell of
+/// it. The first half writes the packed file next to the cartridge. The second reads
+/// it back and compares it with the original, before it takes over.
+priv struct Packing {
+    priv path: str
+    priv part: str
+    priv total: u64
+    priv fill: u8
+    priv round: u64
+    priv rounds: u64
+    priv at: u64
+    priv ends: Vec<u64>
+    priv sum: std.crypto.Sha256
+}
+
+/// None if there is nothing to do.
+priv fn start_packing(path: str) -> Option<Packing> needs { std.sys.Fs } {
+    try {
+        let total = std.sys.Fs.stat(path)?.len
+        if total == 0 || pack_of(read_plain(path, 0, PACK_HEAD).view_of()) is .Some(_) { return .None }
+        let last = read_plain(path, total - 1, 1)
+        if last.is_empty() { return .None }
+        let part = "$path.blood.packing"
+        std.sys.Fs.write(part, [])?
+        let count = (total + PACK_PIECE - 1) / PACK_PIECE
+        .Some(Packing { path: path.clone(), part: part, total: total, fill: last[0], round: 0, rounds: (count + PACK_ROUND - 1) / PACK_ROUND,
+            at: PACK_HEAD + count * 8, ends: [], sum: std.crypto.Sha256.new() })
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+/// Do one more round. Gives the thousandths that are done, 1000 once the packed
+/// file has taken over, or 1001 if it could not be made.
+priv fn pack_more(mut p: Packing) -> u64 needs { std.tasks.Tasks, std.sys.Fs } {
+    let good = try { pack_round(mut p)? } catch { std.sys.IoError { .. } => false }
+    if !good {
+        discard(p.part)
+        return 1001
+    }
+    p.round += 1
+    if p.round < p.rounds * 2 { return p.round * 500 / p.rounds }
+    std.sys.Fs.rename(p.part, p.path) catch { std.sys.IoError { .. } => {
+        discard(p.part)
+        return 1001
+    } }
+    1000
+}
+
+priv fn pack_round(mut p: Packing) -> bool needs { std.tasks.Tasks, std.sys.Fs } fails { std.sys.IoError } {
+    let start = (p.round % p.rounds) * PACK_ROUND * PACK_PIECE
+    let size = std.num.min(PACK_ROUND * PACK_PIECE, p.total - start)
+    let data = read_plain(p.path, start, size)
+    if data.len() != size { return false }
+    // What is really there now.
+    if p.round >= p.rounds { return read_part(p.part, start, size) == data }
+    p.sum.update(data.view_of())
+    let fill = p.fill
+    let numbers: Vec<u64> = []
+    for i in 0..(size + PACK_PIECE - 1) / PACK_PIECE { numbers.push(i) }
+    let small = std.tasks.par_map_dynamic(numbers.view_of(), 1, |i| pack_piece(data.view_of()[i * PACK_PIECE..std.num.min((i + 1) * PACK_PIECE, data.len())], fill))
+    let joined: Vec<u8> = []
+    for piece in small {
+        joined.append_copy(piece)
+        p.ends.push(p.at + joined.len())
+    }
+    let to = std.sys.Fs.open(p.part, .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move to)
+    write_everything(to, p.at, joined.view_of())?
+    p.at += joined.len()
+    if p.round + 1 < p.rounds { return true }
+    let head = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(PACK_MARK) { head.push_byte(b) }
+    head.push_u32_le(1)
+    head.push_u32_le(PACK_PIECE.to_u32())
+    head.push_u64_le(p.total)
+    head.push_u32_le(fill.to_u32())
+    head.push_u32_le(p.ends.len().to_u32())
+    for b in p.sum.finish() { head.push_byte(b) }
+    for end in p.ends { head.push_u64_le(end) }
+    write_everything(to, 0, std.bytes.Bytes.into_vec(move head).view_of())?
+    std.sys.Fs.sync(to, .Stable)?
+    true
+}
+
+/// Make a cartridge smaller in place, all at once. True if that was done.
+priv fn pack_cart(path: str) -> bool needs { std.tasks.Tasks, std.sys.Fs } {
+    let .Some(p) = start_packing(path) else { return false }
+    while true {
+        let part = pack_more(mut p)
+        if part >= 1000 { return part == 1000 }
+    }
+    false
+}
+
+priv fn write_everything(file: std.os.Fd, at: u64, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let done: u64 = 0
+    while done < bytes.len() { done += std.sys.Fs.write_at(file, at + done, bytes[done..bytes.len()])? }
+}
+
+/// Write the original of a packed cartridge to another file.
+priv fn unpack_cart(path: str, to: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(to, .CreateNew)?
+    defer std.sys.Fs.close_quiet(move file)
+    let total = cart_size(path)?
+    let sum = std.crypto.Sha256.new()
+    let at: u64 = 0
+    while at < total {
+        let data = read_part(path, at, std.num.min(PACK_ROUND * PACK_PIECE, total - at))
+        if data.is_empty() { return false }
+        sum.update(data.view_of())
+        write_everything(file, at, data.view_of())?
+        at += data.len()
+    }
+    let expected = packed_sum(path)
+    expected.is_empty() || sum.finish().to_vec() == expected
+}
+
+test "a packed cartridge reads like the original" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        // Text, noise, padding in the middle and at the end, and a rest.
+        let cart: Vec<u8> = []
+        let state: u64 = 3
+        for i in 0..10 * PACK_PIECE + 77 {
+            state = (state * 0x5deece66d + 11) & 0xffffff
+            cart.push(if i < 3 * PACK_PIECE { (i / 9 % 200).to_u8() } else if i < 5 * PACK_PIECE { (state >> 8 & 255).to_u8() } else if i == 7 * PACK_PIECE { 1 } else { 255 })
+        }
+        std.sys.Fs.make_dir_all("/g")?
+        std.sys.Fs.write("/g/a.gba", cart)?
+        assert pack_cart("/g/a.gba") && !pack_cart("/g/a.gba")
+        assert !std.sys.Fs.exists("/g/a.gba.blood.packing")?
+        let small = std.sys.Fs.read("/g/a.gba")?
+        // The noise is all that takes space.
+        assert small.len() < 3 * PACK_PIECE && cart_size("/g/a.gba")? == cart.len()
+        assert read_whole("/g/a.gba")? == cart && packed_sum("/g/a.gba") == std.crypto.sha256(cart.view_of()).to_vec()
+        for (at, size) in [(0u64, 1u64), (0, 65536), (65535, 2), (65536, 65536), (3 * PACK_PIECE - 5, 3 * PACK_PIECE), (7 * PACK_PIECE, 1), (cart.len() - 3, 100), (cart.len(), 5), (5, 0)] {
+            assert read_part("/g/a.gba", at, size) == cart.slice(std.num.min(at, cart.len()), std.num.min(at + size, cart.len()))
+        }
+        assert unpack_cart("/g/a.gba", "/g/b.gba")? && std.sys.Fs.read("/g/b.gba")? == cart && read_part("/g/b.gba", 7 * PACK_PIECE, 1) == [1]
+        // A damaged one is refused and never stops the program.
+        for i in 0..60u64 {
+            let bad = small.clone()
+            let where = if i < 30 { 8 + i * 5 } else { i * 7919 % small.len() }
+            bad[where] = bad[where] ^ 5
+            std.sys.Fs.write("/g/c.gba", bad)?
+            assert read_whole("/g/c.gba")? != cart
+        }
+    }
+}
