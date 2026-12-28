@@ -393,8 +393,9 @@ sets it. Not tried: how the limits look and how much cooler they keep a real iPh
 
 ## Performance bar
 
-Two optional lines show the load of the emulated console and of the device. Waiting time is exact on the
-Game Boy Advance, except that only loops the emulator skips count. The other older consoles are looked at once per line of the picture.
+Two optional lines show the load of the emulated console and of the device. Waiting time is close on the
+Game Boy Advance, where the emulator notices waiting loops. The other older consoles are looked at once per line of the picture. That reads
+94 to 97% for *Harry Potter and the Chamber of Secrets*, which counts in memory while it waits.
 On the 3DS an instruction counts as one clock, so its processor looks less busy than on the console. Tests cover the
 numbers. The lines were seen in a window without a screen and in the iPhone simulator, which has no battery.
 Not tried: the battery's use on a real iPhone, and Linux or Windows.

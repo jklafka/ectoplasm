@@ -12,6 +12,7 @@ priv struct Work {
     priv triangles: u64
 }
 
+@derive(Copy)
 priv struct Meter {
     priv since: u64
     priv shown: u64

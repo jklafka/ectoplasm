@@ -729,17 +729,28 @@ static void drawLines(void) {
     size_t longest = 60;
     for (int i = 0; i < 2; ++i) if (texts[i]) longest = SDL_max(longest, SDL_strlen(texts[i]));
     float dot = SDL_clamp(SDL_floorf(pixels / (longest * 8 + 8.0f)), 1, SDL_ceilf(1.5f * pixels / width));
+    size_t fits = SDL_max(pixels / (int)dot / 8 - 1, 1);
     SDL_SetRenderScale(renderer, dot, dot);
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
     float y = 0;
     for (int i = 0; i < 2; ++i) {
-        if (!texts[i]) continue;
-        SDL_FRect row = {0, y, pixels / dot, 12};
-        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 160);
-        SDL_RenderFillRect(renderer, &row);
-        SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
-        SDL_RenderDebugText(renderer, 4, y + 2, texts[i]);
-        y += row.h;
+        // In a narrow window a line goes on in the next row, between two values.
+        for (const char *rest = texts[i]; rest && *rest;) {
+            size_t length = SDL_strlen(rest);
+            if (length > fits) {
+                length = fits;
+                while (length && SDL_strncmp(rest + length, "  ", 2)) --length;
+                if (!length) length = fits;
+            }
+            SDL_FRect row = {0, y, pixels / dot, 12};
+            SDL_SetRenderDrawColor(renderer, 0, 0, 0, 160);
+            SDL_RenderFillRect(renderer, &row);
+            SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+            SDL_RenderDebugTextFormat(renderer, 4, y + 2, "%.*s", (int)length, rest);
+            y += row.h;
+            rest += length;
+            while (*rest == ' ') ++rest;
+        }
     }
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
     SDL_SetRenderScale(renderer, 1, 1);
