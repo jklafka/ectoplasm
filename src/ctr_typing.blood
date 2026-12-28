@@ -1,0 +1,355 @@
+namespace ectoplasm
+
+// The keyboard of the Nintendo 3DS. On the console it is a program of its own
+// that covers the lower screen while the game waits. Here it is drawn over the
+// picture, and answers to touches and to the keys of the computer.
+
+/// What the program asked for, and what was typed so far.
+priv struct Typing {
+    /// The memory for the text, or NEVER while nothing is asked.
+    priv block: u64
+    /// The program's description of the keyboard, which goes back to it.
+    priv words: Vec<u32>
+    priv text: Vec<u32>
+    /// Capitals for the next letter.
+    priv upper: bool
+    /// The page with signs instead of letters.
+    priv signs: bool
+    /// The key under the finger, or 0.
+    priv lit: u32
+    /// The finger is still down from before.
+    priv held: bool
+    /// Buttons and touches do not reach the program until all are let go.
+    priv quiet: bool
+}
+
+@derive(Copy)
+priv struct TypeKey {
+    priv x: u64
+    priv y: u64
+    priv wide: u64
+    priv code: u32
+}
+
+// Keys that are no letters. Three buttons follow each other.
+priv const KEY_SHIFT: u32 = 0x10001
+priv const KEY_DELETE: u32 = 0x10002
+priv const KEY_PAGE: u32 = 0x10003
+priv const KEY_LEFT: u32 = 0x10010
+priv const KEY_MIDDLE: u32 = 0x10011
+priv const KEY_RIGHT: u32 = 0x10012
+priv const KEY_HEIGHT: u64 = 34
+/// Letters that a program may ask for when it names no limit.
+priv const MOST_LETTERS: u64 = 64
+
+priv const SMALL_KEYS: str = "1234567890qwertyuiopasdfghjkl'zxcvbnm"
+priv const LARGE_KEYS: str = "1234567890QWERTYUIOPASDFGHJKL\"ZXCVBNM"
+priv const SIGN_KEYS: str = "1234567890!?.,:;-_+=@#%&*/()'\"<>[]$~^"
+
+/// The letters from the space on, 5 dots wide and 7 high, the upper left dot first.
+priv const GLYPHS: [u64; 95] = [
+    0x0, 0x108421004, 0x294a00000, 0x295f57d4a, 0x11f4717c4, 0x632222263, 0x32544564d, 0x108800000, 0x88842082, 0x208210888,
+    0x9575480, 0x84f9080, 0x3088, 0xf8000, 0x18c, 0x42222210, 0x3a33ae62e, 0x11842108e, 0x3a211111f, 0x78217043e,
+    0x8ca97c42, 0x7e1e0862e, 0x1910f462e, 0x7c2221084, 0x3a317462e, 0x3a317844c, 0x18c03180, 0x18c03088, 0x88882082, 0x1f07c00,
+    0x208208888, 0x3a2111004, 0x3a37ade0f, 0x3a31fc631, 0x7a31f463e, 0x3a308422e, 0x7a318c63e, 0x7e10f421f, 0x7e10f4210, 0x3a30bc62f,
+    0x4631fc631, 0x38842108e, 0x1c4210a4c, 0x4654c5251, 0x42108421f, 0x4775ac631, 0x47359c631, 0x3a318c62e, 0x7a31f4210, 0x3a318d64d,
+    0x7a31f5251, 0x3e107043e, 0x7c8421084, 0x46318c62e, 0x46318c544, 0x4631ad771, 0x462a22a31, 0x462a21084, 0x7c222221f, 0x39084210e,
+    0x420820821, 0x38421084e, 0x115100000, 0x1f, 0x208000000, 0xe0be2f, 0x421e8c63e, 0xf8420f, 0x42f8c62f, 0xe8fe0e,
+    0x191e42108, 0xf8bc2e, 0x421e8c631, 0x100c2108e, 0x80610a4c, 0x4212a6292, 0x30842108e, 0x1aad6b5, 0x1e8c631, 0xe8c62e,
+    0x1e8fa10, 0xf8bc21, 0x16c4210, 0xf8383e, 0x211e42106, 0x118c62f, 0x118c544, 0x11ad6aa, 0x1151151, 0x118bc2e,
+    0x1f1111f, 0x88441082, 0x108421084, 0x208411088, 0x8a8800,
+]
+
+priv fn new_typing() -> Typing { Typing { block: NEVER, words: [], text: [], upper: true, signs: false, lit: 0, held: false, quiet: false } }
+
+/// Half of the word at `at / 2` of the description.
+priv fn typing_half(t: Typing, at: u64) -> u32 {
+    if at / 2 >= t.words.len() { return 0 }
+    (t.words[at / 2] >> ((at & 1) * 16).to_u32()) & 0xffff
+}
+
+priv fn typing_limit(t: Typing) -> u64 {
+    let most = typing_half(t, 16).to_u64()
+    if most == 0 { MOST_LETTERS } else { most }
+}
+
+/// Text that the program names, up to a zero.
+priv fn typing_words(t: Typing, from: u64, most: u64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..most {
+        let letter = typing_half(t, from + i)
+        if letter == 0 { break }
+        out.push(letter)
+    }
+    out
+}
+
+/// Begin to ask. The text may start with something.
+@overflow(wrap)
+priv fn start_typing(mut c: Ctr) {
+    let from = request_word(mut c, 6)
+    let handle = request_word(mut c, 4)
+    let block = thing_of_kind(c, handle, .Block)
+    let words: Vec<u32> = []
+    for i in 0..std.num.min(request_word(mut c, 2) / 4, 256u32) { words.push(read32(mut c.cpu.memory, from + i * 4)) }
+    if block == NEVER || words.len() < 0x54 {
+        send_parcel(mut c, [10, 0])
+        return
+    }
+    let t = new_typing()
+    t.block = block
+    t.words = words.clone()
+    t.quiet = true
+    t.held = c.system.touch != 0
+    let first = words[0x48]
+    if first < 0x10000 {
+        let thing = c.things[block]
+        for i in 0..typing_limit(t) {
+            let at = first.to_u64() + i * 2
+            if at + 2 > thing.pages * 4096 { break }
+            let letter = (c.cpu.memory.words[thing.page * 1024 + at / 4] >> ((at & 2) * 8).to_u32()) & 0xffff
+            if letter == 0 { break }
+            t.text.push(letter)
+        }
+    }
+    t.upper = t.text.is_empty()
+    c.system.typing = t
+    c.gpu.skips.fresh[1] = true
+}
+
+/// Close the keyboard with one of its buttons and give the program its text.
+@overflow(wrap)
+priv fn finish_typing(mut c: Ctr, button: u32) {
+    let t = std.mem.replace(mut c.system.typing, new_typing())
+    c.system.typing.quiet = true
+    c.system.typing.held = t.held
+    let words = t.words.clone()
+    let place = if words[0x48] < 0x10000 { words[0x48] & ~3u32 } else { 0 }
+    // Each button says whether it hands over the text. The last always does.
+    let count: u64 = if button == KEY_RIGHT || (typing_half(t, 141 + (button - KEY_LEFT).to_u64() / 2) >> (((button - KEY_LEFT) & 1) * 8)) & 255 != 0 { t.text.len() } else { 0 }
+    let thing = c.things[t.block]
+    if place.to_u64() + count * 2 + 2 <= thing.pages * 4096 {
+        for i in 0..count + 1 {
+            let at = thing.page * 1024 + (place.to_u64() + i * 2) / 4
+            let shift = ((i & 1) * 16).to_u32()
+            let letter = if i < count { t.text[i] } else { 0 }
+            c.cpu.memory.words[at] = (c.cpu.memory.words[at] & ~(0xffffu32 << shift)) | (letter << shift)
+        }
+    }
+    // One button is 0, two are 1 and 2, and three are 3 to 5.
+    words[0x4e] = match words[1] {
+        0 => 0,
+        1 => if button == KEY_RIGHT { 2 } else { 1 },
+        _ => 3 + button - KEY_LEFT,
+    }
+    words[0x51] = place
+    words[0x52] = (words[0x52] & 0xffff0000) | count.to_u32()
+    let message: Vec<u32> = [10, 0]
+    for word in words { message.push(word) }
+    send_parcel(mut c, message.view_of())
+    c.gpu.skips.fresh[1] = true
+}
+
+/// Whether the program takes this letter behind the others.
+priv fn takes_letter(t: Typing, letter: u32) -> bool {
+    if letter < 32 || letter > 126 || t.text.len() >= typing_limit(t) { return false }
+    let digit = letter > 47 && letter < 58
+    // A number pad may have two signs of its own.
+    if t.words[0] == 2 && !digit && letter != typing_half(t, 70) && letter != typing_half(t, 71) { return false }
+    let rules = t.words[6]
+    if digit && (rules & 1) != 0 {
+        let have: u64 = 0
+        for old in t.text { if old > 47 && old < 58 { have += 1 } }
+        if have >= typing_half(t, 18).to_u64() { return false }
+    }
+    !((letter == 64 && (rules & 2) != 0) || (letter == 37 && (rules & 4) != 0) || (letter == 92 && (rules & 8) != 0))
+}
+
+/// Whether the text may be handed over.
+priv fn takes_text(t: Typing) -> bool {
+    let blank = true
+    for letter in t.text { if letter != 32 { blank = false } }
+    let count = t.text.len()
+    match t.words[2] {
+        1 => count > 0,
+        2 => !blank,
+        3 => count == 0 || !blank,
+        4 => count == typing_limit(t),
+        _ => true,
+    }
+}
+
+/// One key, from the screen or from the computer. Nothing happens for one that
+/// does not fit.
+priv fn type_key(mut c: Ctr, code: u32) {
+    if c.system.typing.block == NEVER { return }
+    c.gpu.skips.fresh[1] = true
+    if code == KEY_SHIFT {
+        c.system.typing.upper = !c.system.typing.upper
+    } else if code == KEY_PAGE {
+        c.system.typing.signs = !c.system.typing.signs
+    } else if code == KEY_DELETE {
+        let _ = c.system.typing.text.pop() ?? 0
+    } else if code == KEY_RIGHT {
+        if takes_text(c.system.typing) { finish_typing(mut c, code) }
+    } else if code == KEY_LEFT || code == KEY_MIDDLE {
+        finish_typing(mut c, code)
+    } else if takes_letter(c.system.typing, code) {
+        c.system.typing.text.push(code)
+        c.system.typing.upper = false
+    }
+}
+
+/// The keys as they are now. Three dots lie between two rows.
+priv fn typing_keys(t: Typing) -> Vec<TypeKey> {
+    let out: Vec<TypeKey> = []
+    let rows: [u64; 5] = [54, 91, 128, 165, 202]
+    let faces = if t.signs { SIGN_KEYS } else if t.upper { LARGE_KEYS } else { SMALL_KEYS }
+    for i in 0..faces.len() {
+        let letter = faces.byte(i).to_u32()
+        if i < 30 {
+            out.push(TypeKey { x: i % 10 * 32 + 1, y: rows[i / 10], wide: 30, code: letter })
+        } else {
+            out.push(TypeKey { x: (i - 30) * 32 + 49, y: rows[3], wide: 30, code: letter })
+        }
+    }
+    if !t.signs { out.push(TypeKey { x: 1, y: rows[3], wide: 46, code: KEY_SHIFT }) }
+    out.push(TypeKey { x: 273, y: rows[3], wide: 46, code: KEY_DELETE })
+    out.push(TypeKey { x: 1, y: rows[4], wide: 46, code: KEY_PAGE })
+    let buttons = std.num.min(t.words[1], 2u32).to_u64() + 1
+    out.push(TypeKey { x: 49, y: rows[4], wide: 270 - buttons * 68, code: 32 })
+    for i in 0..buttons {
+        // The left and the right one come first.
+        let code = if i + 1 == buttons { KEY_RIGHT } else if i == 0 { KEY_LEFT } else { KEY_MIDDLE }
+        out.push(TypeKey { x: 320 - (buttons - i) * 68 + 1, y: rows[4], wide: 66, code: code })
+    }
+    out
+}
+
+/// Follow the finger, once for each picture. A key counts when it is touched.
+priv fn follow_touch(mut c: Ctr) {
+    let touch = c.system.touch
+    if !c.system.typing.quiet { return }
+    if c.system.typing.block == NEVER {
+        if touch == 0 && c.system.keys == 0 && c.system.stick == 0 {
+            c.system.typing.quiet = false
+            c.system.typing.held = false
+        }
+        return
+    }
+    if touch == 0 {
+        if c.system.typing.lit != 0 { c.gpu.skips.fresh[1] = true }
+        c.system.typing.held = false
+        c.system.typing.lit = 0
+        return
+    }
+    if c.system.typing.held { return }
+    c.system.typing.held = true
+    let x = (touch & 0xffff).to_u64()
+    let y = (touch >> 16).to_u64()
+    for key in typing_keys(c.system.typing) {
+        if x + 1 >= key.x && x <= key.x + key.wide && y >= key.y && y < key.y + KEY_HEIGHT {
+            c.system.typing.lit = key.code
+            type_key(mut c, key.code)
+            return
+        }
+    }
+}
+
+/// A plain area of the lower screen.
+priv fn fill_area(mut out: Vec<u8>, step: u64, x: u64, y: u64, wide: u64, high: u64, color: [u8; 3]) {
+    for row in y..std.num.min(y + high, 240) {
+        for column in x..std.num.min(x + wide, 320) {
+            let at = ((row + 240) * 400 + 40 + column) * step
+            for i in 0..3 { out[at + i] = color[i] }
+        }
+    }
+}
+
+/// Text with dots of `size`, six of them for each letter.
+priv fn draw_text(mut out: Vec<u8>, step: u64, x: u64, y: u64, size: u64, text: Vec<u32>, color: [u8; 3]) {
+    for i in 0..text.len() {
+        // Letters that are not there leave a small box.
+        let shape = if text[i] > 31 && text[i] < 127 { GLYPHS[text[i].to_u64() - 32] } else { 0x1f8c6318ff & 0x7ffffffff }
+        for dot in 0..35 {
+            if (shape >> (34 - dot)) & 1 != 0 { fill_area(mut out, step, x + (i * 6 + dot % 5) * size, y + dot / 5 * size, size, size, color) }
+        }
+    }
+}
+
+priv fn plain_text(text: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..text.len() { out.push(text.byte(i).to_u32()) }
+    out
+}
+
+/// What stands on a key.
+priv fn key_face(t: Typing, code: u32) -> Vec<u32> {
+    if code < 127 { return if code == 32 { plain_text("space") } else { [code] } }
+    match code {
+        KEY_SHIFT => plain_text("shift"),
+        KEY_DELETE => plain_text("delete"),
+        KEY_PAGE => plain_text(if t.signs { "abc" } else { "#+=" }),
+        _ => {
+            let named = typing_words(t, 19 + (code - KEY_LEFT).to_u64() * 17, 10)
+            if !named.is_empty() { named } else { plain_text(if code == KEY_RIGHT { "OK" } else if code == KEY_LEFT { "Cancel" } else { "I forgot" }) }
+        },
+    }
+}
+
+/// Draw the keyboard over the lower screen.
+priv fn draw_typing(t: Typing, step: u64, mut out: Vec<u8>) {
+    let ink: [u8; 3] = [240, 240, 245]
+    let faint: [u8; 3] = [125, 125, 140]
+    fill_area(mut out, step, 0, 0, 320, 240, [28, 28, 36])
+    fill_area(mut out, step, 8, 8, 304, 38, [48, 48, 60])
+    if t.text.is_empty() {
+        draw_text(mut out, step, 18, 24, 1, typing_words(t, 72, 46), faint)
+    }
+    // The end of a long text stays in sight.
+    let from = if t.text.len() > 23 { t.text.len() - 23 } else { 0 }
+    let shown: Vec<u32> = []
+    for i in from..t.text.len() { shown.push(if t.words[3] != 0 { 42 } else { t.text[i] }) }
+    draw_text(mut out, step, 18, 20, 2, shown, ink)
+    fill_area(mut out, step, 16 + shown.len() * 12, 16, 1, 22, [120, 200, 255])
+    let ready = takes_text(t)
+    for key in typing_keys(t) {
+        let special = key.code > 126
+        let on = t.lit == key.code || (key.code == KEY_SHIFT && t.upper)
+        let back: [u8; 3] = if on { [90, 150, 220] } else if key.code == KEY_RIGHT && ready { [40, 110, 80] } else if special { [50, 50, 64] } else { [70, 70, 86] }
+        fill_area(mut out, step, key.x, key.y, key.wide, KEY_HEIGHT, back)
+        let usable = if key.code == KEY_RIGHT { ready } else { special || takes_letter(t, key.code) }
+        let face = key_face(t, key.code)
+        let size: u64 = if face.len() == 1 { 2 } else { 1 }
+        let long = (face.len() * 6 - 1) * size
+        draw_text(mut out, step, key.x + (key.wide - std.num.min(long, key.wide)) / 2, key.y + (KEY_HEIGHT - 7 * size) / 2, size, face, if usable { ink } else { faint })
+    }
+}
+
+// What each key gives together with shift, on an American keyboard.
+priv const PLAIN_SIGNS: str = "1234567890-=[];',./`\\"
+priv const SHIFT_SIGNS: str = "!@#$%^&*()_+{}:\"<>?~|"
+
+/// Keys of the computer that went down since `before`. True while they belong
+/// to the keyboard and not to the game.
+priv fn type_on_computer(mut c: Ctr, now: [u64; 3], before: [u64; 3]) -> bool {
+    if c.system.typing.block == NEVER { return false }
+    let shift = (now[2] >> 9) & 1 != 0
+    for code in 32..NAMED {
+        if ((now[code / 64] & ~before[code / 64]) >> (code % 64)) & 1 == 0 { continue }
+        let letter = code.to_u32()
+        if shift && letter > 96 && letter < 123 { letter -= 32 }
+        if shift { for i in 0..PLAIN_SIGNS.len() { if PLAIN_SIGNS.byte(i).to_u32() == letter {
+            letter = SHIFT_SIGNS.byte(i).to_u32()
+            break
+        } } }
+        type_key(mut c, letter)
+    }
+    // Space, backspace, return and escape.
+    let named = now[2] & ~before[2]
+    if (named & 64) != 0 { type_key(mut c, 32) }
+    if (named & 128) != 0 { type_key(mut c, KEY_DELETE) }
+    if (named & 16) != 0 { type_key(mut c, KEY_RIGHT) }
+    if (named & 256) != 0 && c.system.typing.block != NEVER && c.system.typing.words[1] != 0 { type_key(mut c, KEY_LEFT) }
+    true
+}

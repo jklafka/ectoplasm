@@ -4,8 +4,9 @@ namespace ectoplasm
 // the other consoles, but no picture, and hold only the pages of memory that
 // are in use. A state is always loaded into a new console, so a bad one can
 // never harm the game that runs.
-priv const CTR_STATE: u64 = 0x301
-/// The first version, without what visit_later adds at the end.
+priv const CTR_STATE: u64 = 0x302
+/// The one before had no keyboard. The first had nothing of visit_later.
+priv const SECOND_CTR_STATE: u64 = 0x301
 priv const FIRST_CTR_STATE: u64 = 0x300
 priv const ALL_PAGES: u64 = 35329
 
@@ -359,7 +360,8 @@ priv fn plausible_ctr(m: Ctr) -> bool {
     }
     for thing in m.things { if thing.page + thing.pages > ALL_PAGES { return false } }
     let s = m.system
-    for at in [s.notified, s.resumed, s.lock, s.graphics, s.ready, s.sound, s.sound_ready, s.capture, s.infrared] { if at != NEVER && at >= things { return false } }
+    if s.typing.block != NEVER && (s.typing.words.len() < 0x54 || s.typing.words.len() > 256) { return false }
+    for at in [s.notified, s.resumed, s.lock, s.graphics, s.ready, s.sound, s.sound_ready, s.capture, s.infrared, s.typing.block] { if at != NEVER && at >= things { return false } }
     for at in s.sensors { if at != NEVER && at >= things { return false } }
     m.cpu.memory.spare <= ALL_PAGES && s.graphics_page < ALL_PAGES && s.button_page < ALL_PAGES && s.sound_from <= (ALL_PAGES - 128) * 4096
         && m.linear <= MAIN_PAGES && m.heap <= MAIN_PAGES && m.gpu.held < 3 && m.gpu.shader.top <= 4096
@@ -378,11 +380,20 @@ priv fn ctr_mark(p: Program) -> [u8; 32] {
 }
 
 /// What states did not have at first.
-priv fn visit_later(mut s: System, mut c: Codec) {
+priv fn visit_later(mut s: System, mut c: Codec, keyboard: bool) {
     small(mut c, mut s.motion)
     word(mut c, mut s.capture)
     word(mut c, mut s.infrared)
     long_small(mut c, mut s.parcel)
+    if !keyboard { return }
+    word(mut c, mut s.typing.block)
+    long_small(mut c, mut s.typing.words)
+    long_small(mut c, mut s.typing.text)
+    small(mut c, mut s.typing.lit)
+    flag(mut c, mut s.typing.upper)
+    flag(mut c, mut s.typing.signs)
+    flag(mut c, mut s.typing.held)
+    flag(mut c, mut s.typing.quiet)
 }
 
 priv fn save_ctr_state(mut m: Ctr, mark: [u8; 32]) -> Vec<u8> {
@@ -391,7 +402,7 @@ priv fn save_ctr_state(mut m: Ctr, mark: [u8; 32]) -> Vec<u8> {
     put_word(mut c.data, CTR_STATE)
     for i in 0..32 { c.data.push(mark[i]) }
     visit_ctr(mut m, mut c)
-    visit_later(mut m.system, mut c)
+    visit_later(mut m.system, mut c, true)
     let sum = std.hash.xxh64(c.data.view_of(), 0)
     put_word(mut c.data, sum)
     std.mem.take(mut c.data)
@@ -401,14 +412,14 @@ priv fn save_ctr_state(mut m: Ctr, mark: [u8; 32]) -> Vec<u8> {
 priv fn load_ctr_state(mut m: Ctr, mark: [u8; 32], move file: Vec<u8>) -> str {
     if file.len() < STATE_HEADER + 8 || get_word(file, 0) != STATE_MAGIC { return "not a save state" }
     let version = get_word(file, 8)
-    if version != CTR_STATE && version != FIRST_CTR_STATE { return "made by another version" }
+    if version != CTR_STATE && version != SECOND_CTR_STATE && version != FIRST_CTR_STATE { return "made by another version" }
     for i in 0..32 { if file[16 + i] != mark[i] { return "made with another ROM" } }
     let end = file.len() - 8
     if std.hash.xxh64(file.view_of()[0..end], 0) != get_word(file, end) { return "damaged" }
     let c = Codec { data: move file, pos: STATE_HEADER, loading: true, ok: true }
     let other = start_program(m.program.clone(), m.path)
     visit_ctr(mut other, mut c)
-    if version == CTR_STATE { visit_later(mut other.system, mut c) }
+    if version != FIRST_CTR_STATE { visit_later(mut other.system, mut c, version == CTR_STATE) }
     if !c.ok || c.pos != end || !plausible_ctr(other) { return "damaged" }
     other.gpu.skips.wanted = m.gpu.skips.wanted
     other.gpu.skips.count = m.gpu.skips.count

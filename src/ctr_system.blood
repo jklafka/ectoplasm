@@ -57,6 +57,7 @@ priv struct System {
     priv infrared: u64
     /// A message to the program: what it is, a handle and the words with it.
     priv parcel: Vec<u32>
+    priv typing: Typing
     priv woken: bool
     priv files: Vec<SaveFile>
     priv formatted: bool
@@ -83,7 +84,7 @@ priv struct System {
 
 priv fn new_system() -> System {
     System { notified: NEVER, resumed: NEVER, lock: NEVER, graphics: NEVER, ready: NEVER, sensors: [NEVER; 5], sound: NEVER, sound_ready: NEVER,
-        graphics_page: 0, button_page: 0, capture: NEVER, infrared: NEVER, parcel: [], woken: false, files: [], formatted: false, changed: false, changed_at: 0, format: [0; 4], archives: [],
+        graphics_page: 0, button_page: 0, capture: NEVER, infrared: NEVER, parcel: [], typing: new_typing(), woken: false, files: [], formatted: false, changed: false, changed_at: 0, format: [0; 4], archives: [],
         shown: [Shown { at: 0, stride: 720, format: 1 }; 2], keys: 0, stick: 0, touch: 0, updates: 0, motion: 0, later: [], sound_on: false, sound_at: FOREVER, pipe: [], speech: new_speech(), sound_from: 0 }
 }
 
@@ -263,7 +264,7 @@ priv fn serve_applet(mut c: Ctr, command: u32) {
         },
         0x1e => {
             if request_word(mut c, 1) == KEYBOARD {
-                type_text(mut c)
+                start_typing(mut c)
             } else {
                 stop(mut c, "The game starts a program of the console that is not there.")
             }
@@ -315,42 +316,6 @@ priv fn capture_block(mut c: Ctr, size: u32) -> u32 {
     }
     let at = c.system.capture
     new_handle(mut c, at)
-}
-
-/// The console's keyboard, on which the owner's name is always typed. A program
-/// describes what it wants in 1024 bytes and shares memory for the text.
-@overflow(wrap)
-priv fn type_text(mut c: Ctr) {
-    let from = request_word(mut c, 6)
-    let handle = request_word(mut c, 4)
-    let block = thing_of_kind(c, handle, .Block)
-    let words: Vec<u32> = []
-    for i in 0..std.num.min(request_word(mut c, 2) / 4, 256u32) { words.push(read32(mut c.cpu.memory, from + i * 4)) }
-    if block == NEVER || words.len() < 0x54 {
-        send_parcel(mut c, [10, 0])
-        return
-    }
-    let name = OWNER
-    let most = (words[8] & 0xffff).to_u64()
-    let count = if most == 0 { name.len() } else { std.num.min(name.len(), most) }
-    // Behind a text to start with, or at the start.
-    let place = if words[0x48] < 0x10000 { words[0x48] & ~3u32 } else { 0 }
-    let thing = c.things[block]
-    if place.to_u64() + count * 2 + 2 <= thing.pages * 4096 {
-        for i in 0..count + 1 {
-            let at = thing.page * 1024 + (place.to_u64() + i * 2) / 4
-            let shift = ((i & 1) * 16).to_u32()
-            let letter = if i < count { name.byte(i).to_u32() } else { 0 }
-            c.cpu.memory.words[at] = (c.cpu.memory.words[at] & ~(0xffffu32 << shift)) | (letter << shift)
-        }
-    }
-    // The last of one, two or three buttons, and where the text is.
-    words[0x4e] = match words[1] { 0 => 0, 1 => 2, _ => 5 }
-    words[0x51] = place
-    words[0x52] = (words[0x52] & 0xffff0000) | count.to_u32()
-    let message: Vec<u32> = [10, 0]
-    for word in words { message.push(word) }
-    send_parcel(mut c, message.view_of())
 }
 
 priv fn serve_buttons(mut c: Ctr, command: u32) {
@@ -758,7 +723,10 @@ priv fn update_buttons(mut c: Ctr) {
     let base = c.system.button_page * 1024
     let slot = (c.system.updates & 7).to_u64()
     let before = c.cpu.memory.words[base + 7]
-    let keys = c.system.keys
+    // While the console's keyboard is there, the program sees nothing of it.
+    let quiet = c.system.typing.quiet
+    let keys = if quiet { 0 } else { c.system.keys }
+    let touch = if quiet { 0 } else { c.system.touch }
     let turn = c.system.updates
     c.system.updates = (c.system.updates + 1) & 31
     for part in [0u64, 42] {
@@ -775,9 +743,9 @@ priv fn update_buttons(mut c: Ctr) {
     c.cpu.memory.words[at] = keys
     c.cpu.memory.words[at + 1] = keys & ~before
     c.cpu.memory.words[at + 2] = before & ~keys
-    c.cpu.memory.words[at + 3] = c.system.stick
-    c.cpu.memory.words[base + 50 + slot * 2] = c.system.touch
-    c.cpu.memory.words[base + 51 + slot * 2] = if c.system.touch == 0 { 0 } else { 1 }
+    c.cpu.memory.words[at + 3] = if quiet { 0 } else { c.system.stick }
+    c.cpu.memory.words[base + 50 + slot * 2] = touch
+    c.cpu.memory.words[base + 51 + slot * 2] = if touch == 0 { 0 } else { 1 }
     for i in 0..2 {
         let to = c.system.sensors[i]
         signal(mut c, to)
