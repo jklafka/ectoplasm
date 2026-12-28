@@ -13,7 +13,7 @@ target/valley-test
 HOME=$(mktemp -d)
 export HOME
 unset XDG_DATA_HOME XDG_CONFIG_HOME
-clang sdl/library_test.c native/bar.c -lSDL3 -lm -o target/library-test
+clang sdl/library_test.c native/bar.c native/device.c -lSDL3 -lm -o target/library-test
 mkdir "$HOME/picker"
 touch "$HOME/picker/a.gba" "$HOME/picker/z.gba"
 SDL_VIDEO_DRIVER=dummy SDL_AUDIO_DRIVER=dummy timeout 15 target/library-test "$HOME/picker"
