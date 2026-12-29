@@ -18,6 +18,7 @@ and rewind are shared.
 | NES | Playable. Boards 0–5, 7, 9–11, 19, 24, 26, 28, 34, 66, 69 and 71. |
 | SNES (NTSC) | Playable without extra cartridge processors. |
 | Game Boy and Game Boy Color | Playable. One commercial game of each played through its opening and saved. See below. |
+| Nintendo 3DS | Experimental. The openings of three games were played. Decrypted cartridges only. See the [3DS plan](#nintendo-3ds-plan). |
 
 ### NES results
 
@@ -287,7 +288,8 @@ have only synthetic coverage.
 ## Rewind cost
 
 In 900 Skyland frames with input, 149 snapshots used 7.1 MB. The run took
-2.50 seconds with rewind and 2.44 without. Fast forward has no sound yet.
+2.50 seconds with rewind and 2.44 without. 3DS games have their own way to rewind. See the
+[3DS plan](#nintendo-3ds-plan).
 
 ## Speed
 
@@ -345,6 +347,9 @@ it only from the top list of the library shown at startup, before any game, and 
 window is in front. Copies in a scratch folder and a local release server showed the restart, no
 restart with a game open, and a restart that waited until the window came to the front. The
 four hour timer itself was not waited for.
+The library shows its own version. While a newer one downloads the library and the title of a running game say so.
+A slow local server showed every step on a Mac. A test covers a finished and a failed download. Linux, Windows and the
+iPhone show the version too, but do not update themselves. Not tried: the title during a real game.
 
 Not tried: a real Linux desktop, Wayland, a real gamepad, audible sound, the
 open dialog, and the mGBA comparison on Linux.
@@ -447,7 +452,8 @@ Games lean on the console's operating system for threads, memory, files and
 sound, so Ectoplasm provides those calls itself.
 
 1. **Start up.** Done. The cartridge, its memory, the processor, the system calls and the services.
-2. **First picture.** Done. The graphics chip's commands and vertex programs, drawn on the processor.
+2. **First picture.** Done. The graphics chip's commands and vertex programs, drawn on the processor at first. Apple devices
+   now [draw on their graphics chip](#3ds-drawing-on-the-graphics-chip).
 3. **Playable on the Mac.** Done, with rewind and sharing: both screens, touch by mouse, the circle pad and
    saves on disk. Save states work: *Ocarina* went through one at every step in the title, the
    house, a menu and the forest, and the machine stayed identical to a run without them.
@@ -457,10 +463,11 @@ sound, so Ectoplasm provides those calls itself.
 6. **iPhone.** Playable: both screens, touch, a circle pad, all buttons, sound and
    saves, tried by hand on an iPhone 16 Pro Max. A game that falls behind
    fades out briefly and does not crackle. Nothing in the way of speed
-   needs translated code, which apps there normally cannot run. The phone gets
-   very hot within minutes, so using less power comes next. See [Planned](#planned).
+   needs translated code, which apps there normally cannot run. The phone got
+   very hot within minutes at first. Now it takes longer to get warm and gets less warm. See [Planned](#planned).
 
-Pictures a second over the first minute of *Ocarina of Time 3D*. The console shows 60.
+Pictures a second over the first minute of *Ocarina of Time 3D*, measured before the graphics chip did the drawing.
+The console shows 60.
 
 | Device | Average | Slowest second | First 10 s | Last 10 s | Without dots |
 |---|---|---|---|---|---|
@@ -475,14 +482,15 @@ then holds 59 to 60 without a break in the sound.
 
 Played by hand on the iPhone 16 Pro Max after that, *Ocarina* stayed at or close to full speed for most of the
 time. It fell to about 50 of 60 for a second when entering a large area, and the sound broke up for two split seconds in the
-opening. The phone got very hot within a few minutes and used its battery quickly.
+opening. The phone got very hot within a few minutes and used its battery quickly. With drawing on the graphics chip it took
+longer to get warm and was less warm, by the player's hand. Nobody measured it since.
 
 Step 3 was meant to need the graphics hardware and translated game code. A
 profile showed otherwise: game code takes a small part of the time, and most
 went into drawing dots one by one. Textures are now unpacked once and kept,
 hidden dots are dropped before their colour is worked out, vertex programs are
-decoded once, and triangles are drawn in bands on all processor cores. All of
-it stays in Blood, and the pictures are the same dot for dot as before.
+decoded once, and triangles are drawn in bands on all processor cores. That part
+is in Blood, and its pictures are the same dot for dot as before. Linux and Windows still draw this way.
 
 On an Apple M4 the title scene, tested on its first 900 pictures, went from about 53 to over 130 pictures a
 second, and the forest outside Link's house runs at about 65. The console shows 60.
@@ -511,11 +519,13 @@ In Ikana Canyon the sky is plain white. The game asks for that colour, but nobod
 real console. The story after the first scenes, the temples and the bosses were not played through.
 
 *Fire Emblem Fates* (Special Edition, USA) goes through its first setup, the title and the main menu, and
-a new game was followed through making a character, the opening movie and into the battle of the prologue. It needed
+a new game was played by script through making a character, the opening movie, the prologue and chapters 1 and 2, to the
+first turn of chapter 3. Fights, level-ups, Dragon Veins and saving between chapters worked, and after a restart the game
+went on from that save. Nobody has played it by hand. It needed
 the list of files in a save, extra data, a second save on the memory card, which is kept in the same save file here,
-and the chip that turns the colors of movies into dots. After a restart it finds both saves. Movies that
+and the chip that turns the colors of movies into dots. Movies that
 are turned, or that use 16 bits a sample, are written but no game has used them here. The movie runs at full speed on an
-Apple M4. No chapter has been finished, and the speed on an iPhone is not measured.
+Apple M4. The speed on an iPhone is not measured.
 
 The game's own processor takes less work since instructions run in one loop. In processor cycles on an Apple M4, with
 the same machine and picture afterwards:
@@ -555,10 +565,13 @@ project under the MIT license, so their code is not copied.
 
 ## Planned
 
-1. **Cooler 3DS games on the iPhone.** With drawing on the graphics chip, an iPhone 16 Pro Max takes longer to get warm and gets less
-   warm, but still warm. The programs for corners and the game's own processor have become cheaper since then. The next step is to measure it on the phone again.
-2. **The first chapters of Fire Emblem Fates**, to find what else 3DS games need. Its prologue is under way.
-3. **Touch controls that can be moved** on the iPhone. An idea for later.
+1. **Cooler 3DS games on the iPhone.** The phone still gets warm. The programs for corners and the game's own processor have
+   become cheaper since it was last tried. The next step is to play for about ten minutes and read the performance lines.
+2. **Rewind and sharing of 3DS games on a real iPhone.** Both work on a Mac. The phone's memory use, its speed with rewind, and
+   sharing between two separate devices are not tried.
+3. **More of Fire Emblem Fates**, by hand. Its first chapters showed no further gaps beside shadows on the ground.
+4. **Shadows in 3DS games**, the one gap that *Fates* showed.
+5. **Touch controls that can be moved** on the iPhone. An idea for later.
 
 ## Next milestones
 

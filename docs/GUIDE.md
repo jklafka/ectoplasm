@@ -28,6 +28,8 @@ hours while it stays open, and downloads and installs it in the background. If t
 version is in place while you are still at the top list of the library shown at startup,
 the app restarts into it as soon as its window is in front. Once you have opened a game
 it never restarts by itself, and the new version runs the next time you open the app.
+While it downloads, the library shows **Downloading** and the new version in the corner of its
+picture, and during a game the window's title says so.
 `~/Library/Logs/Ectoplasm update.log` tells what the last look did. To
 stop this, run:
 
@@ -186,6 +188,8 @@ Select **Home music** in the desktop library or **Settings > Home Music** on
 iPhone to turn it off or back on. The app remembers your choice. To use your
 own loop, put a PCM WAV named `home.wav` (up to 16 MiB) in the games folder
 or in Ectoplasm in Files on iPhone. Remove it to restore the built-in track.
+
+The corner of the library's picture shows the version you have. A copy built from source says **dev build** there on a computer.
 
 Choose a system to see its games, or **Recently Played** for games with automatic
 states, newest first. Game Boy and Game Boy Color share a list. Use the arrows
@@ -378,7 +382,7 @@ that draw 239 lines show the middle 224.
 ./target/ectoplasm --play "$HOME/Downloads/game.3ds"
 ```
 
-This is new and has only been tried with *Ocarina of Time 3D*, *Majora's Mask 3D* and the prologue of *Fire Emblem Fates* on a Mac with Apple silicon. Other games may well stop. Tilting the console does nothing. The cartridge must be decrypted,
+This is new and has only been tried with *Ocarina of Time 3D*, *Majora's Mask 3D* and the first chapters of *Fire Emblem Fates* on a Mac with Apple silicon. Other games may well stop. Tilting the console does nothing. The cartridge must be decrypted,
 as a `.3ds`, `.cci` or `.cxi` file. The iPhone app plays them too, [with touch controls](#3ds-games-on-an-iphone).
 
 When a game asks for a name, a keyboard covers the lower screen. Click or touch its keys, or type on

@@ -131,6 +131,39 @@ static void drawBanner(void) {
     SDL_RenderTexture(renderer, banner, NULL, &(SDL_FRect){0, 0, 480, 160});
 }
 
+// Packages carry their version in a small file. Other builds have none.
+static const char *ownVersion(void) {
+    static char version[24];
+    if (version[0]) return version;
+    char *path = assetPath("version.txt"), *text = path ? SDL_LoadFile(path, NULL) : NULL;
+    char number[16] = "";
+    if (text) SDL_sscanf(text, "%15[0-9.]", number);
+    if (number[0]) SDL_snprintf(version, sizeof version, "v%s", number);
+    else SDL_strlcpy(version, "dev build", sizeof version);
+    SDL_free(text);
+    SDL_free(path);
+    return version;
+}
+
+// In the banner's lower right corner: this version, and one on its way.
+static void drawVersion(void) {
+    char text[80], news[48] = "";
+#ifdef __APPLE__
+    const char *version;
+    UpdateState update = update_state(&version);
+    if (update == updateDownloading)
+        SDL_snprintf(news, sizeof news, "Downloading v%s%-3.*s", version, (int)(SDL_GetTicks() / 400 % 4), "...");
+    else if (update == updateReady)
+        SDL_snprintf(news, sizeof news, resting ? "Restarting into v%s" : "v%s opens next time", version);
+#endif
+    SDL_snprintf(text, sizeof text, "%s%s%s", ownVersion(), news[0] ? "  " : "", news);
+    float width = 8.0f * SDL_strlen(text) + 10;
+    ink(news[0] ? 0x74ece4 : 0x342958);
+    SDL_RenderFillRect(renderer, &(SDL_FRect){474 - width, 141, width, 14});
+    ink(news[0] ? 0x15122b : 0xddd5f6);
+    SDL_RenderDebugText(renderer, 479 - width, 144, text);
+}
+
 static void beginMenu(void) {
     SDL_SetRenderLogicalPresentation(renderer, 480, 366, SDL_LOGICAL_PRESENTATION_LETTERBOX);
     char *path = assetPath("valley.bmp");
@@ -208,6 +241,7 @@ static int pickRow(const char *title, const char *const *rows, int count, int se
         ink(0xffffff);
         if (banner) drawBanner();
         else SDL_RenderDebugText(renderer, 200, 76, "Ectoplasm");
+        drawVersion();
         ink(0x74ece4);
         SDL_RenderDebugTextFormat(renderer, 18, 170, "%.43s", title);
         SDL_RenderDebugTextFormat(renderer, 382, 170, "%d / %d", selected + 1, count);

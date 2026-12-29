@@ -627,6 +627,7 @@ uint64_t gba_window_poll(void) {
             else answers |= 1 << 18 | (Uint64)(command - menuSave) << 20;
     }
     answers |= devices_take();
+    update_show(nativeWindow());
 #endif
     if (closing) return 1;
     if (SDL_GetAtomicPointer(&chosen) && confirmGame()) return 4;

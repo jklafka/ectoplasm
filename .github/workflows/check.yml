@@ -107,6 +107,7 @@ jobs:
           "$RUNNER_TEMP/Ectoplasm.app/Contents/MacOS/ectoplasm" | cmp - target/frame.ppm
           mv target/moved target/sdl3
       - run: sh mac/install_test.sh
+      - run: sh mac/update_test.sh
       - name: Play in the iPhone simulator
         run: sh ios/smoke.sh target/ios-smoke
       - run: sh packaging/iphone.sh

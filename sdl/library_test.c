@@ -19,6 +19,13 @@ static void click(float x, float y) {
 int main(int argc, char **argv) {
     assert(argc == 2);
     assert(SDL_Init(SDL_INIT_VIDEO));
+    // A package has its version in a file beside the player.
+    char *file = NULL;
+    assert(SDL_asprintf(&file, "%sversion.txt", SDL_GetBasePath()) > 0);
+    assert(!SDL_GetPathInfo(file, NULL) && SDL_SaveFile(file, "1.20.3\n", 7));
+    assert(!SDL_strcmp(ownVersion(), "v1.20.3"));
+    assert(SDL_RemovePath(file));
+    SDL_free(file);
     games = argv[1]; // Disposable directory containing a.gba and z.gba.
     musicEnabled = false;
     startMusic();

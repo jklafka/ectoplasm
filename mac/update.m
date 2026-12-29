@@ -1,7 +1,8 @@
 // Starts update.sh from the app's own folder, and restarts into what it put there.
-#import <Foundation/Foundation.h>
+#import <AppKit/AppKit.h>
 #include <fcntl.h>
 #include <spawn.h>
+#include <stdatomic.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include "update.h"
@@ -9,6 +10,10 @@
 extern char **environ;
 
 static NSString *running; // The version in memory.
+static dispatch_queue_t queue;
+static pid_t child; // The script, while it runs. Only the queue uses this.
+static _Atomic UpdateState state;
+static char coming[32]; // Written before the state that names it.
 
 // This app if it may update itself. Copies built from source are left alone.
 static NSBundle *installed(void) {
@@ -43,10 +48,52 @@ static bool shell(char **arguments, const char *output, pid_t *child) {
     return !problem;
 }
 
+static bool newer(NSString *version) {
+    return running && version && [version compare:running options:NSNumericSearch] == NSOrderedDescending;
+}
+
+static void tell(UpdateState now, NSString *version) {
+    if (now != updateNone) strlcpy(coming, version.UTF8String, sizeof coming);
+    state = now;
+}
+
+// Follow the script until it ends. It says "Updating 0.1.1 to 0.1.2" before it downloads.
+static void follow(NSBundle *app, NSString *log) {
+    if (waitpid(child, NULL, WNOHANG) != 0) {
+        child = 0;
+        NSString *version = onDisk(app);
+        tell(newer(version) ? updateReady : updateNone, version);
+        return;
+    }
+    NSString *text = [NSString stringWithContentsOfFile:log encoding:NSUTF8StringEncoding error:nil];
+    for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
+        NSArray<NSString *> *words = [line componentsSeparatedByString:@" "];
+        if (words.count == 4 && [words[0] isEqual:@"Updating"] && state != updateDownloading) tell(updateDownloading, words[3]);
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 5), queue, ^{ @autoreleasepool { follow(app, log); } });
+}
+
+UpdateState update_state(const char **version) {
+    UpdateState now = state;
+    *version = coming;
+    return now;
+}
+
+void update_show(void *window) {
+    static __weak NSWindow *last;
+    static UpdateState shown;
+    const char *version;
+    UpdateState now = update_state(&version);
+    NSWindow *here = (__bridge NSWindow *)window;
+    if (here == last && now == shown) return;
+    last = here;
+    shown = now;
+    here.subtitle = now == updateNone ? @"" : [NSString stringWithFormat:
+        now == updateReady ? @"v%s opens next time" : @"Downloading v%s", version];
+}
+
 static void check(void) {
-    static pid_t child;
-    if (child > 0 && waitpid(child, NULL, WNOHANG) == 0) return; // The last one is still at it.
-    child = 0;
+    if (child > 0) return; // The last one is still at it.
     NSBundle *app = installed();
     NSString *script = [app pathForResource:@"update" ofType:@"sh"], *path = app.bundlePath;
     // What is already in place need not be fetched again.
@@ -56,14 +103,16 @@ static void check(void) {
     NSString *log = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Logs/Ectoplasm update.log"];
     char *arguments[] = {"sh", (char *)script.fileSystemRepresentation, (char *)path.fileSystemRepresentation,
                          (char *)version.UTF8String, NULL};
-    if (!shell(arguments, log.fileSystemRepresentation, &child)) child = 0;
+    if (!shell(arguments, log.fileSystemRepresentation, &child)) { child = 0; return; }
+    follow(app, log);
 }
 
 void update_start(void) {
     static dispatch_source_t timer;
     if (timer) return;
     running = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"];
-    timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_queue_create("update", NULL));
+    queue = dispatch_queue_create("update", NULL);
+    timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
     // By the clock on the wall, so that time asleep counts.
     dispatch_source_set_timer(timer, dispatch_walltime(NULL, 0), 4 * 60 * 60 * NSEC_PER_SEC, 60 * NSEC_PER_SEC);
     dispatch_source_set_event_handler(timer, ^{ @autoreleasepool { check(); } });
@@ -82,15 +131,14 @@ bool update_restart(void) {
         NSString *new = app ? onDisk(app) : nil;
         // A restart that did not bring this version is not tried again.
         NSString *tried = NSProcessInfo.processInfo.environment[@"ECTOPLASM_RESTARTED"];
-        if (!running || !new || [new compare:running options:NSNumericSearch] != NSOrderedDescending ||
-            [new isEqualToString:tried]) return false;
+        if (!newer(new) || [new isEqualToString:tried]) return false;
         // The shell waits up to ten seconds for this app to go, then opens the new one.
         char *script = "n=0; while kill -0 \"$0\" 2>/dev/null && [ $n -lt 100 ]; do sleep 0.1; n=$((n+1)); done\n"
                        "exec /usr/bin/open -n --env \"ECTOPLASM_RESTARTED=$2\" \"$1\"";
         NSString *pid = @(getpid()).stringValue;
         char *arguments[] = {"sh", "-c", script, (char *)pid.UTF8String, (char *)app.bundlePath.fileSystemRepresentation,
                              (char *)new.UTF8String, NULL};
-        pid_t child;
-        return shell(arguments, "/dev/null", &child);
+        pid_t opener;
+        return shell(arguments, "/dev/null", &opener);
     }
 }
