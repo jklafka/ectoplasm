@@ -44,7 +44,7 @@ priv struct Controls {
 }
 
 /// Consume host commands on rising edges. Cartridge buttons remain level-triggered.
-priv fn update<C: Console>(mut m: C, mut controls: Controls, keys: u64, cart: Vec<u8>) -> bool {
+priv fn update<C: Console + std.Storable>(mut m: C, mut controls: Controls, keys: u64, cart: Vec<u8>) -> bool {
     let edge = keys & (keys ^ controls.previous)
     controls.previous = keys
     if (keys & UNFOCUSED) != 0 {
@@ -54,7 +54,7 @@ priv fn update<C: Console>(mut m: C, mut controls: Controls, keys: u64, cart: Ve
     if (edge & PAUSE) != 0 { controls.paused = !controls.paused }
     if (edge & RESET) != 0 {
         let save = m.battery().to_owned()
-        m = C.power_on(cart.clone())
+        m = Console.power_on<C>(cart.clone())
         m.set_battery(save)
         controls.paused = false
     }
@@ -75,9 +75,9 @@ priv fn bar_actions(status: u64) -> u64 {
         | (if (status & 131072) != 0 { UNDO_LOAD } else { 0 })
 }
 
-priv fn player<C: Console>(cart: Vec<u8>, rom_path: str, config: str, history: u64, mut sync: Sync) -> u8 needs { Window, Nearby, std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
-    let m = C.power_on(cart.clone())
-    if Window.open(C.width(), C.height(), m.frame_clocks(), m.clock_rate(), if C.television() { TELEVISION } else { 0 }) == 0 { return 1 }
+priv fn player<C: Console + std.Storable>(cart: Vec<u8>, rom_path: str, config: str, history: u64, mut sync: Sync) -> u8 needs { Window, Nearby, std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+    let m = Console.power_on<C>(cart.clone())
+    if Window.open(Console.width<C>(), Console.height<C>(), m.frame_clocks(), m.clock_rate(), if Console.television<C>() { TELEVISION } else { 0 }) == 0 { return 1 }
     defer Window.close()
     defer Window.stop_audio()
     let muted = false
@@ -91,7 +91,7 @@ priv fn player<C: Console>(cart: Vec<u8>, rom_path: str, config: str, history: u
         return 2
     }
     let controls = Controls { previous: 0, paused: false }
-    let out = Vec.with_capacity<u8>(4 * C.width() * C.height())
+    let out = Vec.with_capacity<u8>(4 * Console.width<C>() * Console.height<C>())
     // The caller has already checked every section of the file.
     let gamepad = ""
     let map = load_controls(config, gamepad) catch { BadControls { .. } => return 2 }
