@@ -107,8 +107,8 @@ test "the comparison allows one step per color channel" {
     assert !beyond_rounding([0, 0x0421], theirs) && beyond_rounding([0, 2], theirs)
 }
 
-priv fn simple_session<C: Console>(cart: Vec<u8>, args: Vec<str>) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let c = C.power_on(cart.clone())
+priv fn simple_session<C: Console + std.Storable>(cart: Vec<u8>, args: Vec<str>) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let c = Console.power_on<C>(cart.clone())
     for i in 2..args.len() {
         let pair = args[i].split(":")
         if pair.len() != 2 { return 2 }
@@ -126,7 +126,7 @@ priv fn simple_session<C: Console>(cart: Vec<u8>, args: Vec<str>) -> u8 needs { 
         }
     }
     std.sys.Stdio.eprintln(c.explain())
-    std.sys.Stdio.write_out(ppm(c.picture(), C.width()))?
+    std.sys.Stdio.write_out(ppm(c.picture(), Console.width<C>()))?
     0
 }
 
