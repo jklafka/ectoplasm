@@ -145,6 +145,37 @@ static const char *ownVersion(void) {
     return version;
 }
 
+// Before a restart into a new version there is time to read about it and to say no.
+enum { restartSeconds = 10, noRestart = -1 };
+static Uint64 restartAt; // Zero while nothing counts down.
+static bool postponed;   // Until the app is opened again.
+
+// The seconds left until a restart. Setting `restartAt` to zero starts over.
+static int countdown(bool ready, Uint64 now) {
+    if (!ready || postponed) {
+        restartAt = 0;
+        return noRestart;
+    }
+    if (!restartAt) restartAt = now + restartSeconds * 1000;
+    return now < restartAt ? (int)((restartAt - now + 999) / 1000) : 0;
+}
+
+static const SDL_FRect notice = {12, 162, 456, 22};
+
+static void drawNotice(int left) {
+    char text[64], version[32] = "a new version";
+#ifdef __APPLE__
+    const char *coming;
+    if (update_state(&coming) == updateReady) SDL_snprintf(version, sizeof version, "v%s", coming);
+#endif
+    SDL_snprintf(text, sizeof text, "Restarting into %s in %d s", version, left);
+    ink(0x74ece4);
+    SDL_RenderFillRect(renderer, &notice);
+    ink(0x15122b);
+    SDL_RenderDebugText(renderer, 20, 169, text);
+    SDL_RenderDebugText(renderer, 356, 169, "Esc: Not now");
+}
+
 // In the banner's lower right corner: this version, and one on its way.
 static void drawVersion(void) {
     char text[80], news[48] = "";
@@ -154,7 +185,8 @@ static void drawVersion(void) {
     if (update == updateDownloading)
         SDL_snprintf(news, sizeof news, "Downloading v%s%-3.*s", version, (int)(SDL_GetTicks() / 400 % 4), "...");
     else if (update == updateReady)
-        SDL_snprintf(news, sizeof news, resting ? "Restarting into v%s" : "v%s opens next time", version);
+        SDL_snprintf(news, sizeof news, resting && !postponed ? "v%s is ready" : "v%s opens next time", version);
+    else if (update_done() && SDL_GetTicks() < 15000) SDL_strlcpy(news, "Updated", sizeof news);
 #endif
     SDL_snprintf(text, sizeof text, "%s%s%s", ownVersion(), news[0] ? "  " : "", news);
     float width = 8.0f * SDL_strlen(text) + 10;
@@ -227,12 +259,18 @@ static int pickRow(const char *title, const char *const *rows, int count, int se
     int hover = -1;
     int first = 0;
     while (!closing && !SDL_GetAtomicPointer(&chosen)) {
+        int left = noRestart;
 #ifdef __APPLE__
         // Restart into a new version, but only in front, and not in the middle of a click or a dialog.
-        if (resting && (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) && !SDL_GetAtomicInt(&asking) &&
-            !SDL_GetMouseState(NULL, NULL) && update_restart()) {
-            closing = true;
-            break;
+        left = countdown(resting && (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) && !SDL_GetAtomicInt(&asking) &&
+                         !SDL_GetMouseState(NULL, NULL) && update_waiting(), SDL_GetTicks());
+        if (left == 0) {
+            if (update_restart()) {
+                closing = true;
+                break;
+            }
+            postponed = true;
+            left = noRestart;
         }
 #endif
         first = SDL_clamp(first, selected - visible + 1, selected);
@@ -245,6 +283,7 @@ static int pickRow(const char *title, const char *const *rows, int count, int se
         ink(0x74ece4);
         SDL_RenderDebugTextFormat(renderer, 18, 170, "%.43s", title);
         SDL_RenderDebugTextFormat(renderer, 382, 170, "%d / %d", selected + 1, count);
+        if (left != noRestart) drawNotice(left);
         for (int i = first; i < count && i < first + visible; ++i) {
             int y = top + (i - first) * height;
             ink(i == selected ? 0x62459a : i == hover ? 0x45346d : 0x241e40);
@@ -263,6 +302,9 @@ static int pickRow(const char *title, const char *const *rows, int count, int se
         SDL_Event e;
         if (!SDL_WaitEventTimeout(&e, animation ? valleyFrameMS : 200)) continue;
         SDL_Keycode key = 0;
+        // Whoever is busy in the list gets the whole time again.
+        if (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_WHEEL)
+            restartAt = 0;
         if (e.type == SDL_EVENT_KEY_DOWN) {
             key = e.key.key;
             if (e.key.repeat && key != SDLK_UP && key != SDLK_DOWN) continue;
@@ -281,6 +323,8 @@ static int pickRow(const char *title, const char *const *rows, int count, int se
             if (!SDL_ConvertEventToRenderCoordinates(renderer, &e)) continue;
             hover = click ? menuHit(e.button.x, e.button.y, first, count)
                           : menuHit(e.motion.x, e.motion.y, first, count);
+            if (click && left != noRestart && SDL_PointInRectFloat(&(SDL_FPoint){e.button.x, e.button.y}, &notice))
+                key = SDLK_ESCAPE;
             if (click && hover >= 0) {
                 if (hover < count) return hover;
                 key = buttons[hover - count].key;
@@ -301,6 +345,10 @@ static int pickRow(const char *title, const char *const *rows, int count, int se
         if (command == menuOpen) key = SDLK_O;
         if (command == menuSettings) return openSettings;
 #endif
+        if (left != noRestart && key == SDLK_ESCAPE) {
+            postponed = true;
+            continue;
+        }
         switch (key) {
             case SDLK_UP: selected = (selected + count - 1) % count; break;
             case SDLK_DOWN: selected = (selected + 1) % count; break;

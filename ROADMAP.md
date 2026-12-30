@@ -350,6 +350,8 @@ four hour timer itself was not waited for.
 The library shows its own version. While a newer one downloads the library and the title of a running game say so.
 A slow local server showed every step on a Mac. A test covers a finished and a failed download. Linux, Windows and the
 iPhone show the version too, but do not update themselves. Not tried: the title during a real game.
+Before a restart a notice counts down ten seconds and can be put off. Tests cover the count, and a copy in a scratch folder
+showed the notice, the restart and staying after Escape.
 
 Not tried: a real Linux desktop, Wayland, a real gamepad, audible sound, the
 open dialog, and the mGBA comparison on Linux.

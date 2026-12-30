@@ -90,5 +90,13 @@ int main(int argc, char **argv) {
     assert(bar_press(180, 12));
     bar_release();
     assert(bar_commands() == 4 && !gba_window_chosen(path, sizeof path));
+    // A restart waits ten seconds, again after each key, and not at all once put off.
+    assert(countdown(false, 5000) == noRestart);
+    assert(countdown(true, 5000) == 10 && countdown(true, 5001) == 10 && countdown(true, 14001) == 1);
+    restartAt = 0;
+    assert(countdown(true, 14500) == 10 && countdown(true, 24500) == 0);
+    assert(countdown(false, 24600) == noRestart && countdown(true, 30000) == 10);
+    postponed = true;
+    assert(countdown(true, 60000) == noRestart);
     SDL_Quit();
 }
