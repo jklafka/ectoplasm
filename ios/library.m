@@ -127,6 +127,10 @@ static BOOL sameGame(NSString *own, NSString *other) {
     [music stop];
     music = nil;
     if ([NSUserDefaults.standardUserDefaults boolForKey:@"HomeMusicOff"]) return;
+    // Two pieces of music at once are no use, so stay quiet if another app plays something.
+    AVAudioSession *session = AVAudioSession.sharedInstance;
+    if (session.isOtherAudioPlaying) return;
+    [session setCategory:AVAudioSessionCategoryAmbient error:nil]; // The usual one would stop other apps.
     NSString *path = [Library.folder stringByAppendingPathComponent:@"home.wav"];
     NSURL *url = [NSFileManager.defaultManager fileExistsAtPath:path] ? [NSURL fileURLWithPath:path]
         : [NSBundle.mainBundle URLForResource:@"home" withExtension:@"caf"];

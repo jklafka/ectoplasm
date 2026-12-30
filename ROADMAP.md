@@ -433,6 +433,12 @@ On the 3DS an instruction counts as one clock, so its processor looks less busy 
 numbers. The lines were seen in a window without a screen and in the iPhone simulator, which has no battery.
 Not tried: the battery's use on a real iPhone, and Linux or Windows.
 
+## Sound beside other apps on iPhone
+
+Games ask iOS to mix their sound with that of other apps, and the library's music stays off while another app plays.
+The simulator accepts this, but it does not let one app stop another even without the change, so it cannot show the
+difference. Not tried: music or an audiobook from another app on a real iPhone.
+
 ## Save state menus
 
 Synthetic tests cover the ten slots. On a Mac a program chose the menu commands in

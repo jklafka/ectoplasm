@@ -158,7 +158,7 @@ A gamepad uses the standard layout under [Controls](#controls). Changing it, the
 a hardware keyboard and the light gun are not supported on the phone.
 
 The app saves when you leave it. Choose **Continue** when you select the game again. If the game has written a newer battery save since then, it starts from
-that save instead. Games play sound in the phone's silent mode too. Use the volume buttons or **Menu > Sound On or Off**.
+that save instead. Games play sound in the phone's silent mode too, and music or an audiobook from another app plays on beside them. The library's music stays off while another app plays. Use the volume buttons or **Menu > Sound On or Off**.
 
 ## Your games
 

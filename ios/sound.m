@@ -67,10 +67,12 @@ uint64_t gba_window_audio(const int16_t *samples, size_t count) {
     if (!queue) {
         if (CACurrentMediaTime() < retryAt) return 1;
         // Without this category the phone's silent mode would silence games.
+        // Mixing lets music or a book from another app go on.
         @autoreleasepool {
             AVAudioSession *session = AVAudioSession.sharedInstance;
             NSError *error = nil;
-            if (![session setCategory:AVAudioSessionCategoryPlayback error:&error] || ![session setActive:YES error:&error])
+            if (![session setCategory:AVAudioSessionCategoryPlayback
+                         withOptions:AVAudioSessionCategoryOptionMixWithOthers error:&error] || ![session setActive:YES error:&error])
                 NSLog(@"The sound is not available: %@", error);
         }
         AudioStreamBasicDescription format = {
