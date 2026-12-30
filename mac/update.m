@@ -119,19 +119,33 @@ void update_start(void) {
     dispatch_resume(timer);
 }
 
-bool update_restart(void) {
-    static NSTimeInterval next;
+static NSString *restarted(void) { return NSProcessInfo.processInfo.environment[@"ECTOPLASM_RESTARTED"]; }
+
+bool update_done(void) { return running && [running isEqualToString:restarted()]; }
+
+// The version that a restart would bring. One that did not bring it is not tried again.
+static NSString *next(NSBundle *app) {
+    NSString *new = app ? onDisk(app) : nil;
+    return newer(new) && ![new isEqualToString:restarted()] ? new : nil;
+}
+
+bool update_waiting(void) {
+    static NSTimeInterval again;
+    static bool waiting;
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-    if (now < next) return false;
-    bool first = !next; // Leave time for a cartridge opened from Finder to arrive.
-    next = now + 1;
+    if (now < again) return waiting;
+    bool first = !again; // Leave time for a cartridge opened from Finder to arrive.
+    again = now + 1;
     if (first) return false;
+    @autoreleasepool { waiting = next(installed()) != nil; }
+    return waiting;
+}
+
+bool update_restart(void) {
     @autoreleasepool {
         NSBundle *app = installed();
-        NSString *new = app ? onDisk(app) : nil;
-        // A restart that did not bring this version is not tried again.
-        NSString *tried = NSProcessInfo.processInfo.environment[@"ECTOPLASM_RESTARTED"];
-        if (!newer(new) || [new isEqualToString:tried]) return false;
+        NSString *new = next(app);
+        if (!new) return false;
         // The shell waits up to ten seconds for this app to go, then opens the new one.
         char *script = "n=0; while kill -0 \"$0\" 2>/dev/null && [ $n -lt 100 ]; do sleep 0.1; n=$((n+1)); done\n"
                        "exec /usr/bin/open -n --env \"ECTOPLASM_RESTARTED=$2\" \"$1\"";

@@ -56,6 +56,17 @@ any remaining verification gaps. Keep the repository's PR restrictions intact.
 Agents may merge a pull request without asking for further approval once it
 is ready to merge and all applicable checks have passed on the latest commit.
 
+## Leave the computer tidy
+
+- Write nothing to Downloads, the Desktop or the home folder. Games there are the player's: read them, but run
+  copies, since saves and states appear next to the file that is opened.
+- Keep worktrees, builds, copies and logs in one folder per task, in your session's scratch folder or `target/`.
+- Copy cartridges with `cp -c` on a Mac, which takes no extra space, and delete copies, states and logs after each check.
+- Use one iPhone simulator. Shut it down afterwards, and delete any that you created.
+- When a pull request is merged, remove its worktree with `git worktree remove` and delete the task's folder.
+  Never remove a worktree with uncommitted or unmerged work, or what another session made, without asking.
+- Before you finish, look at `git worktree list` and the size of your folders, and say what you left behind.
+
 ## Releases
 
 Every merge that changes the app publishes a release from

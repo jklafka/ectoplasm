@@ -10,6 +10,9 @@ typedef enum { updateNone, updateDownloading, updateReady } UpdateState;
 UpdateState update_state(const char **version);
 // Say the same in the title of this NSWindow.
 void update_show(void *window);
-// True once a newer version is in place and will open when this app has quit.
-// Call it only while quitting would lose nothing, and then quit.
+// True while a newer version is in place that a restart would open.
+bool update_waiting(void);
+// Open the new version once this app has quit. If it returns true, quit.
 bool update_restart(void);
+// True if this app was opened by such a restart.
+bool update_done(void);

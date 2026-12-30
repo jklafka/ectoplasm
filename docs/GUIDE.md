@@ -26,7 +26,8 @@ curl -fsSL https://raw.githubusercontent.com/jklafka/ectoplasm/main/install.sh |
 The installed app looks for a newer release on GitHub when it starts and every four
 hours while it stays open, and downloads and installs it in the background. If the new
 version is in place while you are still at the top list of the library shown at startup,
-the app restarts into it as soon as its window is in front. Once you have opened a game
+the app says so and restarts into it after ten seconds, while its window is in front. Each key starts the ten
+seconds again. Press Escape or click the notice to stay, and the new version opens the next time. Once you have opened a game
 it never restarts by itself, and the new version runs the next time you open the app.
 While it downloads, the library shows **Downloading** and the new version in the corner of its
 picture, and during a game the window's title says so.
