@@ -3,7 +3,6 @@
 #include "../native/valley.h"
 
 // The library owns a separate stream, closed before the player starts.
-static bool atHome;
 static SDL_AudioStream *music;
 static Uint8 *track;
 static Uint32 trackSize, position;
@@ -87,10 +86,18 @@ static Layout loadLayout(int system) {
 }
 
 typedef struct {
-    char *path;
+    char *path, *title;
     int system;
     SDL_Time played;
 } Game;
+
+// A game's name in lists: the file's, without its folder and type.
+static char *gameTitle(const char *path) {
+    const char *name = SDL_strrchr(path, '/'), *end;
+    name = name ? name + 1 : path;
+    end = cartridgeSystem(name) >= 0 ? SDL_strrchr(name, '.') : NULL;
+    return SDL_strndup(name, end && end != name ? (size_t)(end - name) : SDL_strlen(name));
+}
 
 static SDL_Time written(const char *path, const char *ending) {
     char *own = NULL;
@@ -236,7 +243,7 @@ static void endMenu(void) {
 }
 
 // Negative results leave the current list.
-enum { goBack = -1, pickedFile = -2, openSettings = -3 };
+enum { goBack = -1, pickedFile = -2 };
 enum { visible = 9, top = 188, height = 17, footerTop = 342, buttonWidth = 92 };
 static const struct { const char *label; SDL_Keycode key; } buttons[] = {
     {"Up", SDLK_UP}, {"Down", SDLK_DOWN}, {"Enter: Go", SDLK_RETURN}, {"O: Import", SDLK_O}, {"Esc: Back", SDLK_ESCAPE}
@@ -254,6 +261,9 @@ static int menuHit(float x, float y, int first, int count) {
     int row = first + offset / height;
     return offset % height < height - 2 && row < count ? row : -1;
 }
+
+static void settings(void);
+static bool inSettings;
 
 static int pickRow(const char *title, const char *const *rows, int count, int selected) {
     int hover = -1;
@@ -291,7 +301,8 @@ static int pickRow(const char *title, const char *const *rows, int count, int se
             ink(i == selected ? 0xffffff : 0xddd5f6);
             SDL_RenderDebugTextFormat(renderer, 20, y + 4, "%s %.51s", i == selected ? ">" : " ", rows[i]);
         }
-        for (int i = 0; i < (int)SDL_arraysize(buttons); ++i) {
+        // Home has nothing to go back to.
+        for (int i = 0; i < (int)SDL_arraysize(buttons) - resting; ++i) {
             int x = 12 + i * buttonWidth;
             ink(hover == count + i ? 0x62459a : 0x342958);
             SDL_RenderFillRect(renderer, &(SDL_FRect){x, footerTop, buttonWidth - 4, 19});
@@ -343,7 +354,13 @@ static int pickRow(const char *title, const char *const *rows, int count, int se
             else SDL_PauseAudioStreamDevice(music);
         }
         if (command == menuOpen) key = SDLK_O;
-        if (command == menuSettings) return openSettings;
+        if (command == menuConsoleLine) changeLines(1);
+        if (command == menuDeviceLine) changeLines(2);
+        if (command == menuBehind) changeBehind();
+        if (command == menuSettings && !inSettings) {
+            settings();
+            continue;
+        }
 #endif
         if (left != noRestart && key == SDLK_ESCAPE) {
             postponed = true;
@@ -355,7 +372,9 @@ static int pickRow(const char *title, const char *const *rows, int count, int se
             case SDLK_PAGEUP: selected = SDL_max(0, selected - visible); break;
             case SDLK_PAGEDOWN: selected = SDL_min(count - 1, selected + visible); break;
             case SDLK_RETURN: case SDLK_KP_ENTER: return selected;
-            case SDLK_ESCAPE: return goBack;
+            case SDLK_ESCAPE:
+                if (resting) break; // Escape never closes the app.
+                return goBack;
             case SDLK_O: openDialog(); break;
         }
     }
@@ -395,15 +414,79 @@ static void controllers(void) {
     }
 }
 
-static void browse(bool settings, const char *focusGame) {
+#ifdef __APPLE__
+#define COMPUTER "Mac"
+#else
+#define COMPUTER "Computer"
+#endif
+enum { controllerRow, consoleRow, computerRow, behindRow, settingCount };
+static const char *settingRows[settingCount] = {"Controller"};
+
+// Menus and shortcuts can change these while they are on the screen.
+static void nameSettings(void) {
+    settingRows[consoleRow] = lines & 1 ? "Console performance: On" : "Console performance: Off";
+    settingRows[computerRow] = lines & 2 ? COMPUTER " performance: On" : COMPUTER " performance: Off";
+    settingRows[behindRow] = playsBehind ? "Keep playing in background: On" : "Keep playing in background: Off";
+}
+
+static void settings(void) {
+    bool rested = resting;
+    resting = false;
+    inSettings = true;
+    nameSettings();
+    int row = 0;
+    while ((row = pickRow("Settings", settingRows, settingCount, row)) >= 0) {
+        if (row == controllerRow) controllers();
+        else if (row == consoleRow) changeLines(1);
+        else if (row == computerRow) changeLines(2);
+        else changeBehind();
+    }
+    inSettings = false;
+    resting = rested;
+}
+
+// The games of one system, or with -1 those played before.
+static void pickGame(const char *title, Game *list, int count, int system, const char *focus) {
+    const char **rows = SDL_calloc(count + 1, sizeof *rows);
+    const Game **found = SDL_calloc(count + 1, sizeof *found);
+    int matches = 0, selected = 0;
+    if (count) SDL_qsort(list, count, sizeof *list, system < 0 ? newest : alphabetical);
+    for (int i = 0; rows && found && i < count; ++i) {
+        if (system < 0 ? !list[i].played : list[i].system != system) continue;
+        if (focus && !SDL_strcmp(SDL_strrchr(list[i].path, '/') + 1, focus)) selected = matches;
+        found[matches] = &list[i];
+        rows[matches++] = list[i].title;
+    }
+    if (!matches) {
+        const char *empty[] = {"No games yet. Back to library"};
+        pickRow(title, empty, 1, 0);
+    } else {
+        int row = pickRow(title, rows, matches, selected);
+        if (row >= 0) choose(found[row]->path);
+    }
+    SDL_free(rows);
+    SDL_free(found);
+}
+
+// Systems first, then the games of one. `focus` names a game to begin at.
+static void pickSystem(Game *list, int count, const char *focus) {
+    int system = focus ? cartridgeSystem(focus) : 0;
+    while (!closing && !SDL_GetAtomicPointer(&chosen)) {
+        if (!focus) system = pickRow("Library", systemNames, SystemCount, system);
+        if (system < 0) return;
+        pickGame(systemNames[system], list, count, system, focus);
+        focus = NULL;
+    }
+}
+
+static void browse(bool inSetup, const char *focusGame) {
     beginMenu();
-    if (settings) controllers();
+    if (inSetup) settings();
     else {
         int total = 0, count = 0;
         char **names = SDL_GlobDirectory(games, "*", 0, &total);
         Game *list = SDL_calloc(total + 1, sizeof *list);
-        const char **rows = SDL_calloc(total + 1, sizeof *rows);
-        for (int i = 0; i < total && list && rows; ++i) {
+        for (int i = 0; i < total && list; ++i) {
             int system = cartridgeSystem(names[i]);
             if (system < 0 || names[i][0] == '.') continue;
             char *path = NULL;
@@ -413,59 +496,36 @@ static void browse(bool settings, const char *focusGame) {
                 SDL_free(path);
                 continue;
             }
-            list[count++] = (Game){path, system, system == Nintendo3DS ? written(path, "sav") : lastPlayed(path)};
+            list[count++] = (Game){path, gameTitle(path), system, system == Nintendo3DS ? written(path, "sav") : lastPlayed(path)};
         }
         SDL_free(names);
-        enum { importFile = SystemCount + 1, settingsRow, musicRow };
-        const char *home[musicRow + 1] = {"Recently Played",
-                              [importFile] = "Import cartridge...", [settingsRow] = "Settings"};
-        for (int i = 0; i < SystemCount; ++i) home[i + 1] = systemNames[i];
-        int section = count ? 0 : importFile;
+        enum { recentRow, libraryRow, importRow, settingsRow, musicRow };
+        const char *home[] = {"Recently Played", "Library", "Import cartridge...", "Settings", NULL};
+        int section = count ? recentRow : importRow;
+        if (focusGame) section = libraryRow;
         while (!closing && !SDL_GetAtomicPointer(&chosen)) {
-            resting = starting && !focusGame;
             home[musicRow] = musicEnabled ? "Home music: On" : "Home music: Off";
-            int choice = focusGame ? cartridgeSystem(focusGame) + 1 :
-                pickRow("Library", home, musicRow + atHome, section);
+            resting = starting && !focusGame;
+            if (!focusGame) section = pickRow(starting ? "Home" : "Games", home, musicRow + starting, section);
             resting = false;
-            const char *focus = focusGame;
-            focusGame = NULL;
-            if (choice == openSettings) { controllers(); continue; }
-            if (choice < 0) break;
-            section = choice;
-            if (section == importFile) openDialog();
-            else if (section == settingsRow) controllers();
-            else if (section == musicRow) {
+            if (section < 0) break;
+            if (section == recentRow) pickGame(home[section], list, count, -1, NULL);
+            else if (section == libraryRow) pickSystem(list, count, focusGame);
+            else if (section == importRow) openDialog();
+            else if (section == settingsRow) settings();
+            else {
                 musicEnabled = !musicEnabled;
                 if (musicEnabled) startMusic();
                 else stopMusic();
                 saveSettings();
             }
-            else {
-                if (count) SDL_qsort(list, count, sizeof *list, section ? alphabetical : newest);
-                int matches = 0;
-                for (int i = 0; i < count; ++i) {
-                    if (section ? list[i].system == section - 1 : list[i].played != 0)
-                        rows[matches++] = SDL_strrchr(list[i].path, '/') + 1;
-                }
-                if (!matches) {
-                    const char *empty[] = {"No games yet. Back to library"};
-                    pickRow(home[section], empty, 1, 0);
-                } else {
-                    int selected = 0;
-                    for (int i = 0; focus && i < matches; ++i)
-                        if (!SDL_strcmp(rows[i], focus)) selected = i;
-                    int row = pickRow(home[section], rows, matches, selected);
-                    if (row >= 0) {
-                        char *path = NULL;
-                        if (SDL_asprintf(&path, "%s/%s", games, rows[row]) > 0) choose(path);
-                        SDL_free(path);
-                    }
-                }
-            }
+            focusGame = NULL;
         }
-        for (int i = 0; i < count; ++i) SDL_free(list[i].path);
+        for (int i = 0; i < count; ++i) {
+            SDL_free(list[i].path);
+            SDL_free(list[i].title);
+        }
         SDL_free(list);
-        SDL_free(rows);
     }
     endMenu();
 }
@@ -485,8 +545,9 @@ static bool confirmGame(void) {
     if (!item->importing && lastPlayed(path)) {
         const char *options[] = {"Continue where you left off", "Power On (keep battery save)", "Cancel"};
         beginMenu();
-        const char *name = SDL_strrchr(path, '/');
-        int answer = pickRow(name ? name + 1 : path, options, 3, 0);
+        char *name = gameTitle(path);
+        int answer = pickRow(name ? name : path, options, 3, 0);
+        SDL_free(name);
         endMenu();
         if (answer < 0 || answer == 2) {
             SDL_free(item);
@@ -506,7 +567,6 @@ uint64_t gba_window_library(const uint8_t *name, size_t length) {
     if (!gba_window_open(240, 183, 1, 60, 0)) return 2;
     SDL_SetWindowTitle(window, "Ectoplasm Library");
     starting = true;
-    atHome = true;
     startMusic();
     char *focus = length ? SDL_strndup((const char *)name, length) : NULL;
     do {
@@ -517,7 +577,6 @@ uint64_t gba_window_library(const uint8_t *name, size_t length) {
     } while (!closing && !confirmGame());
     starting = false;
     stopMusic();
-    atHome = false;
     bool picked = !closing && confirmed;
     gba_window_close();
     return picked;

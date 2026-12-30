@@ -130,7 +130,11 @@ priv fn player<C: Console + std.Storable>(cart: Vec<u8>, rom_path: str, config: 
         }
         let inputs: [u64; 4] = [Window.inputs(0), Window.inputs(1), Window.inputs(2), Window.inputs(3)]
         let keys = if (status & 2) != 0 { UNFOCUSED } else { actions(map, inputs) | bar_actions(status) | (Window.pointer() << 38) }
-        if (keys & QUIT) != 0 { break }
+        if (keys & QUIT) != 0 {
+            // No cartridge is chosen, so this leads to Home.
+            another = true
+            break
+        }
         if sync_step(mut sync, mut m, mut slots, status, pad_bits(keys & ~UNFOCUSED) != 0) { return OPEN_NEXT }
         let edge = keys & (keys ^ controls.previous)
         if (edge & MUTE) != 0 { muted = !muted }

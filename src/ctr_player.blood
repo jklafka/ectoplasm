@@ -235,6 +235,8 @@ priv fn play_ctr(path: str, config: str, history: u64, mut sync: Sync) -> u8 nee
         previous = keys
         if (edge & QUIT) != 0 {
             let _ = keep_saves(mut c, true)
+            // No cartridge is chosen, so this leads to Home.
+            code = OPEN_ANOTHER
             break
         }
         if sync_ctr(mut sync, mut c, slots, status, !typed && (keys != 0 || Window.stick() != 0 || Window.touch() != 0), paused) { return OPEN_NEXT }

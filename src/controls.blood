@@ -18,7 +18,7 @@ priv const FAST_SPEED: u64 = 4194304
 priv const REWIND: u64 = 8388608
 /// Action 38. The light gun's bits begin there, so it moves behind them.
 priv const FRAME_LIMIT: u64 = 1 << 54
-// Not an action. The player reports it while another window has the keyboard.
+// Not an action. The player reports it while the game waits behind another window.
 priv const UNFOCUSED: u64 = 1 << 63
 
 // Host inputs share one 256-bit space. Printable keys use their unshifted

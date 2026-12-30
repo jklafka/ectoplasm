@@ -8,6 +8,18 @@ static void key(SDL_Keycode code) {
     assert(SDL_PushEvent(&event));
 }
 
+static void quit(void) {
+    SDL_Event event = {.type = SDL_EVENT_QUIT};
+    assert(SDL_PushEvent(&event));
+}
+
+static bool titled(const char *path, const char *title) {
+    char *found = gameTitle(path);
+    bool same = !SDL_strcmp(found, title);
+    SDL_free(found);
+    return same;
+}
+
 static void click(float x, float y) {
     SDL_Event event = {.type = SDL_EVENT_MOUSE_BUTTON_DOWN};
     event.button.button = SDL_BUTTON_LEFT;
@@ -59,8 +71,12 @@ int main(int argc, char **argv) {
     uint8_t path[4096] = {0};
     assert(gba_window_chosen(path, sizeof path) == SDL_strlen(cart));
     const uint8_t name[] = "z.gba";
-    key(SDLK_ESCAPE); // Back from the imported console, then close Home.
+    key(SDLK_ESCAPE); // Back from the imported console and the library.
     key(SDLK_ESCAPE);
+    key(SDLK_ESCAPE); // Home stays open, so Return still opens its Library row.
+    key(SDLK_RETURN);
+    key(SDLK_RETURN); // The first system, which has no games.
+    quit();
     assert(gba_window_library(name, 5) == 0);
     key(SDLK_RETURN); // Choose the highlighted cartridge.
     key(SDLK_RETURN); // Only now should the resume prompt appear.
@@ -70,6 +86,9 @@ int main(int argc, char **argv) {
     assert(SDL_RemovePath(state));
     SDL_free(state);
     SDL_free(cart);
+    // Lists leave out folders and the kind of file, but no other dots.
+    assert(titled("/a.b/Dr. Example v1.1.gba", "Dr. Example v1.1") && titled("/a.b/plain", "plain"));
+    assert(titled("x.3DS", "x") && titled("Game No. 2", "Game No. 2"));
     assert(menuHit(12, 188, 3, 4) == 3);
     assert(menuHit(12, 205, 3, 4) == -1);
     assert(menuHit(470, 347, 0, 4) == -1);
@@ -84,7 +103,36 @@ int main(int argc, char **argv) {
     assert(pickRow("Test", rows, 2, 0) == 1);
     click(428, 350);
     assert(pickRow("Test", rows, 2, 0) == goBack);
+    // Settings switch the performance lines and playing on behind other apps.
+    lines = 0;
+    playsBehind = false;
+    key(SDLK_DOWN);
+    key(SDLK_RETURN);
+    key(SDLK_DOWN);
+    key(SDLK_RETURN);
+    key(SDLK_DOWN);
+    key(SDLK_RETURN);
+    key(SDLK_ESCAPE);
+    settings();
+    assert(lines == 3 && playsBehind && SDL_strstr(settingRows[behindRow], ": On"));
+    lines = 0;
+    playsBehind = false;
+    loadSettings();
+    assert(lines == 3 && playsBehind);
     endMenu();
+    // Without the keyboard the game waits, unless it may go on. A dialog always stops it.
+    SDL_Window *other = SDL_CreateWindow("Other", 64, 64, 0);
+    assert(other && SDL_RaiseWindow(other));
+    SDL_PumpEvents();
+    assert(!(SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS));
+    assert((gba_window_poll() & (2 | 1 << 27)) == 1 << 27);
+    SDL_SetAtomicInt(&asking, 1);
+    assert((gba_window_poll() & (2 | 1 << 27)) == 2);
+    SDL_SetAtomicInt(&asking, 0);
+    changeBehind();
+    assert((gba_window_poll() & (2 | 1 << 27)) == 2);
+    changeLines(3);
+    SDL_DestroyWindow(other);
     gba_window_close();
     bar_pointer(180, 12, 960, true, false, 1);
     assert(bar_press(180, 12));

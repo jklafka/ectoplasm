@@ -40,7 +40,7 @@ sleep 1
 shot() { import -window root "$out/$1.png"; }
 same() { [ "$(compare -metric AE "$out/$1.png" "$out/$2.png" null: 2>&1 | cut -d' ' -f1)" = 0 ]; }
 shot library
-xdotool key --delay 150 Down Down Return Return # Game Boy Advance, then the demo cartridge.
+xdotool key --delay 150 Down Return Down Return Return # Library, Game Boy Advance, then the demo cartridge.
 sleep 2
 window=$(xdotool search --onlyvisible --class ectoplasm | head -1)
 xdotool windowfocus --sync "$window"
@@ -71,10 +71,21 @@ sleep 1
 xdotool keyup a
 shot frozen
 same paused frozen || fail "the paddle moved while paused"
-xdotool key Escape
-sleep 2
-kill -0 $game 2>/dev/null && fail "Escape did not quit"
-wait $game || fail "the player ended with an error"
+# Escape goes Home, where it does nothing more. Quitting is Control-Q.
+leave() {
+    for _ in 1 2; do
+        xdotool key Escape
+        sleep 2
+        kill -0 $game 2>/dev/null || fail "Escape quit"
+        window=$(xdotool search --onlyvisible --class ectoplasm | head -1)
+        xdotool windowfocus --sync "$window"
+        name=$(xdotool getwindowname "$window")
+        [ "$name" = "Ectoplasm Library" ] || fail "Escape did not go Home but to $name"
+    done
+    xdotool key ctrl+q
+    wait $game || fail "the player ended with an error"
+}
+leave
 # Pick the cartridge by system, then continue it from Recently Played.
 again() {
     "${PLAYER:-./target/ectoplasm}" --play >"$out/player.txt" 2>&1 &
@@ -86,11 +97,7 @@ again() {
     window=$(xdotool search --onlyvisible --class ectoplasm | head -1)
     xdotool windowfocus --sync "$window"
 }
-leave() {
-    xdotool key Escape
-    wait $game || fail "the player ended with an error"
-}
-again Down Down Return Return Down Return # Power on after the earlier automatic save.
+again Down Return Down Return Return Down Return # Power on after the earlier automatic save.
 sleep 2
 xdotool keydown d
 sleep 1
@@ -106,6 +113,26 @@ sleep 3 # The bar shows for a moment in a new window.
 shot continued
 same left continued || fail "the game continued somewhere else"
 leave
+# Behind another window the game waits, unless a setting lets it go on.
+behind() { # Serve, let nothing have the keyboard, and take two pictures.
+    again Return Return Return
+    sleep 3
+    xdotool key j
+    sleep 0.3
+    xdotool windowfocus 1
+    sleep 0.5
+    shot "$1-early"
+    sleep 0.5
+    shot "$1-late"
+    xdotool windowfocus --sync "$window"
+    leave
+}
+behind waits
+same waits-early waits-late || fail "the game went on behind another window"
+settings="$HOME/.local/share/Ectoplasm/player.conf"
+printf 'volume 1\ntelevision 1\nmusic 1\nperformance 0\nbackground 1\n' > "$settings"
+behind goes
+same goes-early goes-late && fail "the game did not go on behind another window"
 
 # Two players pair by typing a code, and the second takes over the first's game.
 # This needs avahi-daemon, which finds devices on the network.
