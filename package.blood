@@ -2,7 +2,7 @@ Package {
     name: "ectoplasm"
     src: "src"
     entry: "ectoplasm.main"
-    toolchain: "0.0.26"
+    toolchain: "0.0.28"
     ffi: .Some { value: Ffi {
         symbols: ["gba_window_*", "gba_player_*", "gba_input_*", "gba_reference_*", "gba_chip_*"]
         common: Link { c_sources: ["native/bar.c", "native/device.c"] }
