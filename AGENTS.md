@@ -48,8 +48,10 @@ Update ROADMAP.md when a milestone or known limitation changes.
 ## Data and delivery
 
 Use disposable copies for save tests. Never overwrite a player's original
-save. Keep external ROMs, BIOS dumps, saves, captures and build output out
-of Git. Check the staged diff before committing.
+save. Do not make backups of a player's saves unless they ask. Look for saves only
+before you delete or move something that may hold them. Keep external ROMs, BIOS
+dumps, saves, captures and build output out of Git. Check the staged diff before
+committing.
 
 Use a topic branch and a pull request into `main`. Include checks run and
 any remaining verification gaps. Keep the repository's PR restrictions intact.
@@ -65,6 +67,7 @@ is ready to merge and all applicable checks have passed on the latest commit.
 - Use one iPhone simulator. Shut it down afterwards, and delete any that you created.
 - When a pull request is merged, remove its worktree with `git worktree remove` and delete the task's folder.
   Never remove a worktree with uncommitted or unmerged work, or what another session made, without asking.
+- Before you delete anything outside your own folders, show the player what it is and how large, and wait for a yes.
 - Before you finish, look at `git worktree list` and the size of your folders, and say what you left behind.
 
 ## Releases
