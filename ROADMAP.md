@@ -338,7 +338,7 @@ cartridge from Finder, played it and saved its state on quit. The first release,
 v0.1, still has the older AppKit window. v0.1.1 is the first with this one.
 
 CI builds it on Debian 13 and runs the built-in game on an invisible X11
-screen. The window appears, a held key moves the paddle and Escape quits. On a
+screen. The window appears, a held key moves the paddle and Escape returns to Home. On a
 Mac the same SDL3 code was driven with made-up events, including two gamepads.
 Fed 0.2% too fast, a real sound device settled at 15 to 44 ms of waiting sound.
 
@@ -352,6 +352,10 @@ A slow local server showed every step on a Mac. A test covers a finished and a f
 iPhone show the version too, but do not update themselves. Not tried: the title during a real game.
 Before a restart a notice counts down ten seconds and can be put off. Tests cover the count, and a copy in a scratch folder
 showed the notice, the restart and staying after Escape.
+
+A setting lets a game go on behind other apps. In a real Mac window with made-up events the built-in game kept
+its 60 pictures a second while the app was hidden, and stood still with the setting off. Hidden windows are not
+drawn. Not tried: hours in the background, and a 3DS game there.
 
 Not tried: a real Linux desktop, Wayland, a real gamepad, audible sound, the
 open dialog, and the mGBA comparison on Linux.

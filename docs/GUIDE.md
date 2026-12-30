@@ -88,8 +88,10 @@ It disappears two seconds after the pointer stops. The player remembers the volu
 Once a light gun is in use, only the bottom edge of the window brings it up.
 
 **M** toggles sound, **P** pauses or resumes, **N** advances a single paused frame, **R** resets
-and **Escape** closes the window. Switching away pauses execution and releases
-all buttons. Resize the window for integer scaling, or press Control-Command-F for full screen.
+and **Escape** saves and returns to Home. Switching to another app pauses the game and releases
+all buttons. To let the game and its sound go on, turn on **Settings > Keep playing in background**, or
+**Control > Keep Playing in Background** on a Mac. The keyboard then belongs to the other app.
+Ectoplasm's own dialogs still pause the game. Resize the window for integer scaling, or press Control-Command-F for full screen.
 **Command-O** imports another cartridge after saving the current game's state,
 and the **Games** menu goes back to one you have opened before.
 **View > Television Pixel Shape** shows NES and Super Nintendo games slightly
@@ -192,10 +194,10 @@ or in Ectoplasm in Files on iPhone. Remove it to restore the built-in track.
 
 The corner of the library's picture shows the version you have. A copy built from source says **dev build** there on a computer.
 
-Choose a system to see its games, or **Recently Played** for games with automatic
-states, newest first. Game Boy and Game Boy Color share a list. Use the arrows
+Home, the first screen, has **Library** for all systems and **Recently Played** for games with automatic
+states, newest first. In the library, choose a system to see its games. Game Boy and Game Boy Color share a list. Use the arrows
 and Return, click a row or a button along the bottom, or use the D-pad and the bottom face button. Escape
-or the right face button goes back. **O** opens a file. During play, return to
+or the right face button goes back as far as Home, and never closes the app. **O** opens a file. During play, return to
 the library with **Games > Library** on Mac or **Ctrl-G** on Linux.
 
 Closing the window or switching games saves the exact moment. When you pick
@@ -276,7 +278,7 @@ the choices above it, so put it first.
   save_state load_state undo_load previous_slot next_slot
   fast_forward fast_forward_lock fast_forward_speed rewind x y frame_limit`. The second
   player's are `p2.a p2.b p2.select p2.start p2.up p2.down p2.left p2.right p2.l
-  p2.r p2.x p2.y`.
+  p2.r p2.x p2.y`. `quit` leaves the game for Home.
 - **Keys:** any unshifted character, or `up down left right return tab space
   backspace escape shift control option` and `f1` to `f12`.
 - **Gamepad:** `pad.a b x y l1 r1 l2 r2 l3 r3 menu options up down left right`,
@@ -497,7 +499,7 @@ picture to make them look see-through, and a limit can make those vanish.
 
 Two lines at the top of the picture can show how hard everything works. Each has its own switch:
 **View > Console Performance** and **Mac Performance** on a Mac, **Menu > Performance** on an iPhone, and
-Ctrl-1 and Ctrl-2 on Linux and Windows. They change once a second.
+Ctrl-1 and Ctrl-2 on Linux and Windows. **Settings** on a computer has both too. They change once a second.
 
 | Console | Meaning |
 |---|---|

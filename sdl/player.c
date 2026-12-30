@@ -44,9 +44,11 @@ static bool twoScreens; // One above the other, and the lower one feels touches.
 static bool television = true;
 static int lines; // Of the performance bar: 1 the console, 2 the computer.
 static char consoleLine[160], deviceLine[160];
+static bool playsBehind; // Go on while another app is in front.
+static bool stale;   // The newest picture came while the window could not be seen.
 static bool closing;
 static bool fresh; // The game has just been opened.
-static bool starting; // In the library shown at startup, before any game.
+static bool starting; // In the library shown at startup and after a game: Home.
 static bool resting;  // At its top list.
 static SDL_AtomicInt asking; // Open file dialogs.
 typedef struct { bool importing; char path[]; } Selection;
@@ -61,7 +63,7 @@ static SDL_Gamepad *pads[2]; // In the order they came, so players keep their pl
 
 static void set(Uint64 *bits, unsigned code) { bits[code / 64] |= 1ULL << (code % 64); }
 
-// The volume, the pixel shape, the music and the performance bar are kept in a small text file.
+// These settings are kept in a small text file.
 static bool musicEnabled = true;
 static char *settingsPath(void) {
     char *folder = SDL_GetPrefPath(NULL, "Ectoplasm"), *path = NULL;
@@ -73,9 +75,10 @@ static char *settingsPath(void) {
 static void loadSettings(void) {
     char *path = settingsPath(), *text = path ? SDL_LoadFile(path, NULL) : NULL;
     float volume = 1;
-    int shape = 1, enabled = 1, shown = 0;
-    if (text && SDL_sscanf(text, "volume %f\ntelevision %d\nmusic %d\nperformance %d", &volume, &shape, &enabled, &shown) >= 2) {
+    int shape = 1, enabled = 1, shown = 0, behind = 0;
+    if (text && SDL_sscanf(text, "volume %f\ntelevision %d\nmusic %d\nperformance %d\nbackground %d", &volume, &shape, &enabled, &shown, &behind) >= 2) {
         lines = shown & 3;
+        playsBehind = behind != 0;
         bar_set_volume(volume);
         television = shape;
         musicEnabled = enabled != 0;
@@ -85,9 +88,9 @@ static void loadSettings(void) {
 }
 
 static void saveSettings(void) {
-    char text[64], *path = settingsPath();
-    int length = SDL_snprintf(text, sizeof text, "volume %.3f\ntelevision %d\nmusic %d\nperformance %d\n",
-                              bar_volume(), television, musicEnabled, lines);
+    char text[96], *path = settingsPath();
+    int length = SDL_snprintf(text, sizeof text, "volume %.3f\ntelevision %d\nmusic %d\nperformance %d\nbackground %d\n",
+                              bar_volume(), television, musicEnabled, lines, playsBehind);
     if (!path || !SDL_SaveFile(path, text, (size_t)length)) SDL_Log("Settings not saved: %s", SDL_GetError());
     SDL_free(path);
 }
@@ -246,6 +249,7 @@ void gba_window_close(void) {
 #ifdef __APPLE__
     if (window) devices_end(nativeWindow());
     menu_game("");
+    menu_awake(false);
 #endif
     for (int i = 0; i < 2; ++i) {
         SDL_CloseGamepad(pads[i]);
@@ -295,7 +299,7 @@ uint64_t gba_window_open(uint64_t width, uint64_t height, uint64_t clocks, uint6
     frameTime = (Uint64)((double)clocks / hertz * SDL_NS_PER_SECOND);
     narrowPixels = shape == 1;
     twoScreens = shape == 2;
-    closing = false;
+    closing = stale = false;
     fresh = true;
     int across = (int)SDL_ceilf(width * pixelWidth());
     float zoom = zoomFor(across, (int)height, height > 300 ? 2 : height > 200 ? 3 : 4);
@@ -317,6 +321,7 @@ uint64_t gba_window_open(uint64_t width, uint64_t height, uint64_t clocks, uint6
     SDL_RaiseWindow(window);
 #ifdef __APPLE__
     menu_lines(lines);
+    menu_behind(playsBehind);
     menu_open(narrowPixels ? televisionShape : NULL, games, choose);
 #endif
     deadline = SDL_GetTicksNS();
@@ -377,16 +382,29 @@ static void measureDevice(void) {
         power != SDL_POWERSTATE_ON_BATTERY, heat);
 }
 
+static void nameSettings(void);
+
 static void changeLines(int line) {
     lines ^= line;
 #ifdef __APPLE__
     menu_lines(lines);
 #endif
     if (lines & 2) measureDevice();
+    nameSettings();
     saveSettings();
 }
 
-static void browse(bool settings, const char *focusGame);
+static void changeBehind(void) {
+    playsBehind = !playsBehind;
+#ifdef __APPLE__
+    menu_behind(playsBehind);
+    menu_awake(playsBehind && !starting);
+#endif
+    nameSettings();
+    saveSettings();
+}
+
+static void browse(bool inSetup, const char *focusGame);
 
 // Commands that a menu bar would hold. True when the game should not see the key.
 static bool shortcut(const SDL_KeyboardEvent *key) {
@@ -573,13 +591,31 @@ static void readInput(void) {
 
 static int waitingSamples(void) { return stream ? SDL_GetAudioStreamQueued(stream) / (int)sizeof(int16_t) : 0; }
 
+// Drawing a window that cannot be seen may wait for the display and slow the game.
+static bool unseen(void) {
+    return SDL_GetWindowFlags(window) & (SDL_WINDOW_OCCLUDED | SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN);
+}
+
+// Only another app counts. A dialog of this one still pauses the game.
+static bool goesOnBehind(void) {
+    if (!playsBehind || SDL_GetAtomicInt(&asking) > 0) return false;
+#ifdef __APPLE__
+    return !menu_in_front();
+#else
+    return true;
+#endif
+}
+
+static void draw(void);
+
 // Bit 0 asks the player to quit. Bit 1 reports that the window lost focus.
 // Bit 2 switches games or exits to Home. Bit 4 asks once for each
 // game to go on from its automatic state. Bits 8 to 11 are clicks on the bar:
 // pause, save state, load state and mute. Bits 12 to 16 are about other
 // devices: pair, stop pairing, yes, no and forget them all. Bit 17 undoes a
 // load. Bit 18 saves a state and 19 loads one, in the slot that bits 20 to 23 name.
-// Bits 24 to 26 choose a frame limit, counted from 1.
+// Bits 24 to 26 choose a frame limit, counted from 1. Bit 27 reports that
+// another app is in front while the game goes on.
 uint64_t gba_window_poll(void) {
     SDL_zeroa(taps);
     Uint64 now = SDL_GetTicksNS();
@@ -611,6 +647,7 @@ uint64_t gba_window_poll(void) {
         case menuShape: changeShape(); break;
         case menuConsoleLine: changeLines(1); break;
         case menuDeviceLine: changeLines(2); break;
+        case menuBehind: changeBehind(); break;
         case menuPair: answers |= 1 << 12; break;
         case menuForget: answers |= 1 << 16; break;
         case menuPause: answers |= 1 << 8; break;
@@ -630,6 +667,7 @@ uint64_t gba_window_poll(void) {
     update_show(nativeWindow());
 #endif
     if (closing) return 1;
+    if (stale && !unseen()) draw();
     if (SDL_GetAtomicPointer(&chosen) && confirmGame()) return 4;
     uint64_t also = answers | (fresh ? 16 : 0);
     fresh = false;
@@ -637,6 +675,7 @@ uint64_t gba_window_poll(void) {
     if (!(SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)) {
         clearInput();
         bar_hide();
+        if (goesOnBehind()) return also | 1 << 27;
         // The player ignores these while another window has the keyboard.
         answers = also & (15 << 8 | 1 << 17);
         return (also ^ answers) | 2;
@@ -751,6 +790,7 @@ void gba_window_game(const uint8_t *path, size_t length) {
     startOver = false;
 #ifdef __APPLE__
     if (text) menu_game(text);
+    menu_awake(playsBehind);
 #endif
     SDL_free(text);
 }
@@ -833,16 +873,22 @@ static void drawBar(void) {
     SDL_RenderTexture(renderer, barTexture, NULL, &at);
 }
 
-void gba_window_present(const uint8_t *pixels, size_t length) {
-    if (length != (size_t)pictureWidth * pictureHeight * 4) return;
+static void draw(void) {
+    stale = false;
     SDL_FRect picture = place();
-    SDL_UpdateTexture(texture, NULL, pixels, pictureWidth * 4);
     SDL_SetRenderDrawColor(renderer, 64, 64, 64, 255);
     SDL_RenderClear(renderer);
     SDL_RenderTexture(renderer, texture, NULL, &picture);
     drawLines();
     drawBar();
     SDL_RenderPresent(renderer);
+}
+
+void gba_window_present(const uint8_t *pixels, size_t length) {
+    if (length != (size_t)pictureWidth * pictureHeight * 4) return;
+    SDL_UpdateTexture(texture, NULL, pixels, pictureWidth * 4);
+    if (unseen()) stale = true;
+    else draw();
 }
 
 // What is left to hear, where 1000 is the right amount.

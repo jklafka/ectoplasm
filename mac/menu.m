@@ -11,6 +11,7 @@ static NSString *games, *cartridge = @"";
 static NSMenu *control, *states, *saveTo, *loadFrom;
 static NSSlider *volume;
 static int lines; // Of the performance bar.
+static bool behind; // Games go on in the background.
 static void (*playGame)(const char *path);
 
 @interface PlayerMenu : NSObject <NSMenuItemValidation, NSMenuDelegate>
@@ -47,6 +48,7 @@ static void add(NSMenu *list, NSString *command, NSString *key, NSInteger tag) {
     if (item.tag == menuPause) item.title = bar_paused() ? @"Resume" : @"Pause";
     if (item.tag == menuConsoleLine) item.state = lines & 1;
     if (item.tag == menuDeviceLine) item.state = lines >> 1 & 1;
+    if (item.tag == menuBehind) item.state = behind;
     if (item.tag == menuMute) item.state = bar_muted();
     if (item.tag == menuUndo) return cartridge.length > 0;
     if (item.tag >= menuLimit) item.state = item.tag - menuLimit == bar_limit();
@@ -153,6 +155,7 @@ void menu_open(bool (*shape)(void), const char *folder, void (*play)(const char 
     control = addMenu(@"Control", 3);
     control.delegate = menu;
     add(control, @"Pause", @"p", menuPause);
+    add(control, @"Keep Playing in Background", @"", menuBehind);
     [control addItem:NSMenuItem.separatorItem];
     add(control, @"Mute", @"", menuMute);
     [control addItemWithTitle:@"Volume" action:nil keyEquivalent:@""].view = volumeRow();
@@ -182,6 +185,22 @@ void menu_open(bool (*shape)(void), const char *folder, void (*play)(const char 
 bool menu_reduce_motion(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion; }
 
 void menu_lines(int shown) { lines = shown; }
+
+void menu_behind(bool on) { behind = on; }
+
+void menu_awake(bool on) {
+    static id<NSObject> activity;
+    if (on == (activity != nil)) return;
+    if (activity) {
+        [NSProcessInfo.processInfo endActivity:activity];
+        activity = nil;
+    } else {
+        activity = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
+                                                                reason:@"A game goes on in the background"];
+    }
+}
+
+bool menu_in_front(void) { return NSApp.active; }
 
 int menu_heat(void) { return (int)NSProcessInfo.processInfo.thermalState; }
 

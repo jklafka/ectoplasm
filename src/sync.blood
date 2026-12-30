@@ -28,6 +28,8 @@ priv const STOP_PAIRING: u64 = 1 << 13
 priv const YES: u64 = 1 << 14
 priv const NO: u64 = 1 << 15
 priv const FORGET: u64 = 1 << 16
+/// Another app is in front, whether or not the game goes on behind it.
+priv const AWAY: u64 = 2 | (1 << 27)
 
 // The first byte of a message.
 priv const NAME: u8 = 1
@@ -825,7 +827,7 @@ priv fn sync_listen(mut y: Sync, status: u64, playing: bool) needs { Nearby, std
             y.changed = true
         }
     }
-    let away = (status & 2) != 0
+    let away = (status & AWAY) != 0
     if y.away && !away {
         y.opened = now
         y.look = true
