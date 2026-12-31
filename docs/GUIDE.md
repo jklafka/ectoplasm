@@ -160,7 +160,8 @@ A gamepad uses the standard layout under [Controls](#controls). Changing it, the
 a hardware keyboard and the light gun are not supported on the phone.
 
 The app saves when you leave it. Choose **Continue** when you select the game again. If the game has written a newer battery save since then, it starts from
-that save instead. Games play sound in the phone's silent mode too, and music or an audiobook from another app plays on beside them. The library's music stays off while another app plays. Use the volume buttons or **Menu > Sound On or Off**.
+that save instead. Games play sound in the phone's silent mode too, and music or an audiobook from another app plays on beside them. The library's music stays off while another app plays. Use the volume buttons, **Menu > Sound On or Off**, or **Menu > Volume**, which
+changes only the games, so that they fit beside the other app. The app remembers it.
 
 ## Your games
 
@@ -414,7 +415,7 @@ The bar at the bottom stays away, because games have touch buttons there.
 Import the cartridge under **Games**, or copy it into the Ectoplasm folder with the
 Files app. Both screens show one above the other, upright or sideways. Touch the lower one
 as on the console. Slide the round pad on the left to move. The small D-pad is
-next to it, or below it when the phone lies sideways. With a gamepad, the left stick
+next to it, or below it and larger when the phone lies sideways. With a gamepad, the left stick
 is the circle pad.
 
 The game pauses while the app is out of sight. The app then writes the automatic

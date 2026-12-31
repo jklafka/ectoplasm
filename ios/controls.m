@@ -69,15 +69,18 @@ static void place(PadButton *b, CGFloat x, CGFloat y, CGFloat width, CGFloat hei
     CGFloat edge = wide ? 4 : 14;
 
     base.hidden = knob.hidden = !self.circle;
-    cross = CGRectMake(left + edge, middle - size / 2, size, size);
+    // Sideways it may cover part of the picture, which shows through.
+    CGFloat arrow = wide ? MIN(190, area.size.height * 0.5) : size;
+    cross = CGRectMake(left + edge, middle - arrow / 2, arrow, arrow);
     round = CGRectNull;
     if (self.circle) {
         // The stick takes the place of the direction pad, which is less used.
         size = wide ? MIN(140, area.size.height * 0.36) : MIN(MIN(140, area.size.width * 0.34), area.size.height - 100);
-        CGFloat small = wide ? size * 0.8 : MIN(size * 0.8, area.size.width - 2 * size - 2 * edge - 20);
-        CGFloat upper = wide ? top + 52 + size / 2 : middle;
+        // Sideways the direction pad gets all the height between the stick and the bottom row.
+        CGFloat small = wide ? MIN(146, area.size.height - 48 - size - 10 - 44) : MIN(size * 0.8, area.size.width - 2 * size - 2 * edge - 20);
+        CGFloat upper = wide ? top + 48 + size / 2 : middle;
         round = CGRectMake(left + edge, upper - size / 2, size, size);
-        cross = wide ? CGRectMake(left + edge + (size - small) / 2, CGRectGetMaxY(round) + 14, small, small)
+        cross = wide ? CGRectMake(left + edge + MAX(0, (size - small) / 2), CGRectGetMaxY(round) + 10, small, small)
             : CGRectMake(CGRectGetMidX(area) - small / 2, middle - small / 2, small, small);
         if (wide) middle = upper;
         base.frame = round;
@@ -189,7 +192,7 @@ static void place(PadButton *b, CGFloat x, CGFloat y, CGFloat width, CGFloat hei
             [self movePen];
             continue;
         }
-        if (self.circle && !thumb && CGRectContainsPoint(CGRectInset(round, -14, -14), p)) {
+        if (self.circle && !thumb && !CGRectContainsPoint(cross, p) && CGRectContainsPoint(CGRectInset(round, -14, -14), p)) {
             thumb = touch;
             [self moveKnob];
             continue;

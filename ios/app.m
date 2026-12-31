@@ -23,7 +23,7 @@
 }
 @end
 
-@interface PlayerScreen : UIViewController <HostScreen>
+@interface PlayerScreen : UIViewController <HostScreen, UIPopoverPresentationControllerDelegate>
 - (void)openFile:(NSURL *)file;
 - (void)enterCode:(NSString *)code;
 @property (nonatomic) BOOL active;
@@ -66,6 +66,7 @@ enum { sameSize, largeTop, oneScreen };
     lower.accessibilityLabel = @"Lower screen";
     lower.hidden = YES;
     NSUserDefaults *settings = NSUserDefaults.standardUserDefaults;
+    if ([settings objectForKey:@"Volume"]) bar_set_volume([settings floatForKey:@"Volume"]);
     layout = (int)MAX(sameSize, MIN(oneScreen, [settings integerForKey:@"Screens"]));
     pad = [ControlPad new];
     notice = [UILabel new];
@@ -175,6 +176,40 @@ enum { sameSize, largeTop, oneScreen };
     return [UIMenu menuWithTitle:title image:[UIImage systemImageNamed:symbol] identifier:nil options:0 children:@[list]];
 }
 
+// Only for games, so that they fit beside music from another app. The game goes on, to hear the change.
+- (void)showVolume {
+    UIViewController *box = [UIViewController new];
+    __block BOOL quiet = bar_muted();
+    UISlider *slider = [UISlider new];
+    slider.value = quiet ? 0 : bar_volume();
+    slider.minimumValueImage = [UIImage systemImageNamed:@"speaker.fill"];
+    slider.maximumValueImage = [UIImage systemImageNamed:@"speaker.wave.3.fill"];
+    slider.accessibilityLabel = @"Game Volume";
+    [slider addAction:[UIAction actionWithHandler:^(UIAction *action) {
+        float value = ((UISlider *)action.sender).value;
+        bar_set_volume(value);
+        [NSUserDefaults.standardUserDefaults setFloat:value forKey:@"Volume"];
+        if (quiet && value > 0) host_tap('m');
+        if (value > 0) quiet = NO;
+    }] forControlEvents:UIControlEventValueChanged];
+    slider.frame = CGRectMake(16, 8, 248, 40);
+    slider.autoresizingMask = UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
+    box.view.frame = CGRectMake(0, 0, 280, 56);
+    [box.view addSubview:slider];
+    box.preferredContentSize = CGSizeMake(280, 56);
+    box.modalPresentationStyle = UIModalPresentationPopover;
+    box.popoverPresentationController.delegate = self;
+    box.popoverPresentationController.sourceView = menu;
+    box.popoverPresentationController.sourceRect = menu.bounds;
+    [self presentViewController:box animated:YES completion:nil];
+}
+
+// Phones would fill the screen with it.
+- (UIModalPresentationStyle)adaptivePresentationStyleForPresentationController:(UIPresentationController *)controller
+                                                               traitCollection:(UITraitCollection *)traits {
+    return UIModalPresentationNone;
+}
+
 - (int)layout { return layout; }
 
 - (void)useLayout:(int)way {
@@ -191,6 +226,7 @@ enum { sameSize, largeTop, oneScreen };
 
 // These press the keys that the default controls give each command.
 - (UIMenu *)commands {
+    __weak PlayerScreen *weak = self;
     UIAction *(^press)(NSString *, NSString *, unsigned) = ^(NSString *title, NSString *symbol, unsigned key) {
         return [UIAction actionWithTitle:title image:[UIImage systemImageNamed:symbol] identifier:nil
             handler:^(UIAction *_) { host_tap(key); }];
@@ -215,11 +251,12 @@ enum { sameSize, largeTop, oneScreen };
     UIAction *lock = press(@"Lock Fast Forward", @"forward", 'f');
     UIMenu *speeds = group(two ? @[lock, limit, [self performanceMenu]]
         : @[lock, press(@"Fast Forward Speed", @"speedometer", 'v'), limit, [self performanceMenu]]);
-    UIMenu *sound = group(@[press(@"Sound On or Off", @"speaker.wave.2", 'm')]);
+    UIAction *volume = [UIAction actionWithTitle:@"Volume" image:[UIImage systemImageNamed:@"slider.horizontal.3"] identifier:nil
+        handler:^(UIAction *_) { [weak showVolume]; }];
+    UIMenu *sound = group(@[press(@"Sound On or Off", @"speaker.wave.2", 'm'), volume]);
     UIMenu *others = group(@[tell(@"Pair with Other Device", @"link", statusPair), tell(@"Forget Paired Devices", @"xmark.circle", statusForget)]);
     // Nintendo 3DS games cannot go to other devices yet.
     // Their fast forward has one speed.
-    __weak PlayerScreen *weak = self;
     UIAction *home = [UIAction actionWithTitle:@"Exit to Home" image:[UIImage systemImageNamed:@"house"] identifier:nil
         handler:^(UIAction *_) {
             host_status(statusSave);
