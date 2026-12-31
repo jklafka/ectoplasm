@@ -111,6 +111,7 @@ static int differing(NSData *a, NSData *b) {
     sleep(2);
     [self keep:@"landscape"];
     [self checkLayout:@"Landscape"];
+    XCTAssertGreaterThan([self control:@"Left"].frame.size.width, 52, @"The direction pad is small in landscape");
     NSData *wide = [self look];
     [[self control:@"Right"] pressForDuration:0.7];
     XCTAssertGreaterThan(differing(wide, [self look]), 10, @"The paddle ignored the touch in landscape");
@@ -137,6 +138,35 @@ static int differing(NSData *a, NSData *b) {
         sleep(2);
     }
 }
+
+- (XCUIElement *)openVolume {
+    [app.buttons[@"Menu"] tap];
+    XCTAssert([app.buttons[@"Volume"] waitForExistenceWithTimeout:5]);
+    [app.buttons[@"Volume"] tap];
+    XCUIElement *slider = app.sliders[@"Game Volume"];
+    XCTAssert([slider waitForExistenceWithTimeout:5], @"There is no volume slider");
+    return slider;
+}
+
+- (void)testVolumeIsRemembered {
+    [[self openVolume] adjustToNormalizedSliderPosition:0.3];
+    [self keep:@"volume"];
+    double chosen = [self openedVolume];
+    XCTAssert(chosen > 0.1 && chosen < 0.5, @"The slider shows %f", chosen);
+    [app terminate];
+    [app launch];
+    XCTAssert([app.staticTexts[@"paddle"].firstMatch waitForExistenceWithTimeout:10]);
+    [app.staticTexts[@"paddle"].firstMatch tap];
+    if ([app.buttons[@"Power On"] waitForExistenceWithTimeout:1]) [app.buttons[@"Power On"] tap];
+    XCTAssert([[self picture] waitForExistenceWithTimeout:20]);
+    sleep(2);
+    XCUIElement *slider = [self openVolume];
+    XCTAssertEqualWithAccuracy([self openedVolume], chosen, 0.02, @"The volume was forgotten");
+    [slider adjustToNormalizedSliderPosition:1];
+}
+
+// The slider gives its value as a text such as 30%.
+- (double)openedVolume { return [[app.sliders[@"Game Volume"].value description] doubleValue] / 100; }
 
 - (void)testMenusAndContinuing {
     [app.buttons[@"Menu"] tap];

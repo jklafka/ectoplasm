@@ -498,6 +498,12 @@ one. Now whole areas count. Over 2,240 pictures from power-on, with every second
 forth 737 times before and 35 times after, as it does with none left out (36). Each picture shown there, and in 1,608 of
 *Ocarina of Time 3D*, was also in the run with none left out.
 
+On an iPhone the sound of *Fates* also skips, reported by a player and not measured there. The sound itself is whole: 35 seconds
+from power-on had no gap, step or clipping. The game is heavy. On an Apple M4 a picture took 8.9 ms on average from 900 to 1,460
+with every second one left out, and about 60% of a busy stretch went into waiting for the graphics chip. A picture needs 6 to 10 rounds on the
+chip, and each costs about 0.35 ms besides 0.16 of drawing. Watching for the end of a round instead of sleeping was slower (11.5 ms).
+Next: measure it on the phone, and send fewer rounds.
+
 Played by hand on the iPhone 16 Pro Max after that, *Ocarina* stayed at or close to full speed for most of the
 time. It fell to about 50 of 60 for a second when entering a large area, and the sound broke up for two split seconds in the
 opening. The phone got very hot within a few minutes and used its battery quickly. With drawing on the graphics chip it took
