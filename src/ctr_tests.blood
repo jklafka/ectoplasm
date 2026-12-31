@@ -212,6 +212,38 @@ test "a 3DS picture that is left out leaves the last one on the screen" {
     }
 }
 
+test "leaving out a 3DS picture keeps screens apart that are drawn in one place" {
+    provide { std.sys.MemFs, Chip, std.tasks.PoolTasks } {
+        let c = ctr_program([0xeafffffe])
+        // The upper screen's area holds the smaller lower one, a little further in.
+        let drawn: u32 = 0x1f000000
+        let inside = drawn + 0x14000
+        let end = drawn + 0x64000
+        let shown: [[u32; 2]; 2] = [[0x1f300000, 0x1f380000], [0x1f400000, 0x1f480000]]
+        let out: Vec<u8> = []
+        c.gpu.skips.wanted = true
+        for turn in 0..9u64 {
+            let bright = turn.to_u32() + 1
+            for screen in 0..2 {
+                let lower = 1 - screen
+                fill_memory(mut c, drawn, end, (bright + (if lower == 1 { 100 } else { 0 })) * 0x01010101, 0x200)
+                show_transfer(mut c, if lower == 1 { inside } else { drawn }, shown[turn % 2][lower],
+                    if lower == 1 { 0x014000f0 } else { 0x019000f0 }, if lower == 1 { 0x014000f0 } else { 0x019000f0 }, 0)
+            }
+            for screen in 0..2 {
+                c.system.shown[screen] = Shown { at: shown[turn % 2][screen], stride: 960, format: 0 }
+                screen_turned(mut c.gpu, screen, shown_place(shown[turn % 2][screen]))
+            }
+            let _ = next_picture(mut c, mut out)
+            let upper = out[0].to_u64()
+            let low = out[(240 * 400 + 40) * 4].to_u64()
+            // The lower one never shows the upper one, and both are from the same turn.
+            assert low == upper + 100 && upper + 1 >= turn && upper <= turn + 1
+        }
+        assert c.gpu.skips.count >= 4 && c.gpu.skips.old.len() > 0
+    }
+}
+
 test "a packed 3DS program unpacks from its end" {
     // One plain byte. Then, read backwards: marks, three bytes and an order to
     // copy eighteen from three places on. The end gives the lengths.

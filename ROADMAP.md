@@ -492,6 +492,12 @@ them: on the Mac that raised the forest from 68 to 90. Only what goes straight t
 draw some things, such as the background of a menu, just once. In a simulation with the phone's speed the forest
 then holds 59 to 60 without a break in the sound.
 
+*Fire Emblem Fates* draws both screens in the same place, one after the other. Leaving out pictures compared only where they
+start, and the lower screen starts a little further in, so on an iPhone it flickered between its own picture and the upper
+one. Now whole areas count. Over 2,240 pictures from power-on, with every second one left out, the lower screen went back and
+forth 737 times before and 35 times after, as it does with none left out (36). Each picture shown there, and in 1,608 of
+*Ocarina of Time 3D*, was also in the run with none left out.
+
 Played by hand on the iPhone 16 Pro Max after that, *Ocarina* stayed at or close to full speed for most of the
 time. It fell to about 50 of 60 for a second when entering a large area, and the sound broke up for two split seconds in the
 opening. The phone got very hot within a few minutes and used its battery quickly. With drawing on the graphics chip it took

@@ -57,7 +57,8 @@ priv struct Skips {
     /// Where the screens take their pictures from, and what gets copied there.
     priv screens: Vec<u64>
     priv sources: Vec<u64>
-    /// Sources that lack something, and screens that still hold an older picture.
+    /// Areas that lack something, and screens that still hold an older picture.
+    /// An area has its end in the upper half. Older save states have none there.
     priv missed: Vec<u64>
     priv old: Vec<u64>
     /// The dots of each list in the last whole picture. Without drawing, lists
@@ -110,11 +111,35 @@ priv fn screen_turned(mut g: Pica, screen: u64, place: u64) {
     g.skips.turn = 0
 }
 
-/// Whether drawing to this place is left out now.
-priv fn leaves_out(mut g: Pica, place: u64) -> bool {
-    if !g.skips.now || !has_place(g.skips.sources, place) { return false }
-    add_place(mut g.skips.missed, place)
+/// Whether drawing to this area is left out now, because a screen takes its
+/// picture from it. A smaller screen may start further inside.
+priv fn leaves_out(mut g: Pica, from: u64, to: u64) -> bool {
+    if !g.skips.now { return false }
+    let shown = false
+    for source in g.skips.sources { if source >= from && source < to { shown = true } }
+    if !shown { return false }
+    add_place(mut g.skips.missed, from | (to << 32))
     true
+}
+
+/// Forget the areas that this place is in. Returns whether there were any.
+priv fn drop_area(mut areas: Vec<u64>, place: u64) -> bool {
+    let left: Vec<u64> = []
+    for one in areas {
+        let from = one & 0xffffffff
+        if place != from && (place < from || place >= (one >> 32)) { left.push(one) }
+    }
+    let found = left.len() < areas.len()
+    areas = left
+    found
+}
+
+/// Where the triangles go, from and to.
+priv fn drawn_area(g: Pica) -> (u64, u64) {
+    let from = picture_place(g.regs[0x11d] << 3)
+    let size = g.regs[0x11e]
+    let dots = ((size & 0x7ff) * (((size >> 12) & 0x3ff) + 1)).to_u64()
+    (from, from + std.num.max(dots * dot_size((g.regs[0x117] >> 16) & 7).to_u64() / 4, 1))
 }
 
 priv fn new_pica() -> Pica {
@@ -141,8 +166,8 @@ priv fn shown_place(at: u32) -> u64 {
 priv fn fill_memory(mut c: Ctr, from: u32, to: u32, value: u32, control: u32) {
     let first = shown_place(from)
     if first == 0 || to <= from || shown_place(to - 4) == 0 { return }
-    if leaves_out(mut c.gpu, first) { return }
     let count = ((to - from) / 4).to_u64()
+    if leaves_out(mut c.gpu, first, first + count) { return }
     let kind = (control >> 8) & 3
     if kind == 0 || kind == 2 {
         let word = if kind == 0 { (value & 0xffff) | ((value & 0xffff) << 16) } else { value }
@@ -214,8 +239,7 @@ priv fn show_transfer(mut c: Ctr, from: u32, to: u32, size_in: u32, size_out: u3
     if source == 0 || target == 0 { return }
     if has_place(c.gpu.skips.screens, target) {
         add_place(mut c.gpu.skips.sources, source)
-        if has_place(c.gpu.skips.missed, source) {
-            drop_place(mut c.gpu.skips.missed, source)
+        if drop_area(mut c.gpu.skips.missed, source) {
             add_place(mut c.gpu.skips.old, target)
             return
         }
@@ -400,8 +424,8 @@ priv fn fixed_value(mut c: Ctr, value: u32) needs { Chip, std.tasks.Tasks } {
     c.gpu.fixed_count += 1
     if c.gpu.fixed_count > (c.gpu.regs[0x2b9] & 15).to_u64() {
         c.gpu.fixed_count = 0
-        let place = picture_place(c.gpu.regs[0x11d] << 3)
-        if leaves_out(mut c.gpu, place) { return }
+        let area = drawn_area(c.gpu)
+        if leaves_out(mut c.gpu, area.0, area.1) { return }
         settle_program(mut c.gpu.shader)
         let r = new_runner(c.gpu.shader)
         let out: Vec<Corner> = [Corner { v: [0.0; 24] }]
@@ -519,8 +543,8 @@ priv fn draw(mut c: Ctr, listed: bool) needs { Chip, std.tasks.Tasks } {
         let reg = input_register(c, i)
         for j in 0..4 { c.gpu.shader.values[reg * 4 + j] = c.gpu.fixed[i * 4 + j] }
     }
-    let place = picture_place(c.gpu.regs[0x11d] << 3)
-    if leaves_out(mut c.gpu, place) { return }
+    let area = drawn_area(c.gpu)
+    if leaves_out(mut c.gpu, area.0, area.1) { return }
     if c.logging {
         note(mut c, "draw lit ${c.gpu.regs[0x8f] & 1} units ${hex(c.gpu.regs[0x80].to_u64())} kinds ${c.gpu.regs[0x83] >> 28} ${c.gpu.regs[0x8e]} ${c.gpu.regs[0x96]} ${c.gpu.regs[0x9e]} fog ${hex(c.gpu.regs[0xe0].to_u64())} geometry ${hex(c.gpu.regs[0x229].to_u64())} mode ${c.gpu.regs[0x100] & 3} light ${hex(c.gpu.regs[0x1c3].to_u64())} ${hex(c.gpu.regs[0x1c4].to_u64())} count ${c.gpu.regs[0x1c2]} block ${c.gpu.regs[0x11b]}")
     }
